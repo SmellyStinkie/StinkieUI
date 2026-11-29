@@ -585,6 +585,8 @@ ns.defaults = {
 		stacks = true, stackSize = 20,
 		buffs = false, buffsMine = false, -- buffs beside each ally; only the ones you cast
 		buffMax = 4, buffSize = 18, buffSide = "RIGHT",
+		atonement = true, atonementSize = 0, -- your Atonement on the row (Priests only); 0 = fits the row
+		atonementAnchor = "CENTER", atonementX = 0, atonementY = 0, -- LEFT | CENTER | RIGHT inside the row
 		header = true,
 		targetHighlight = true, targetThickness = 2, targetColor = { 1, 1, 1 },
 		rightClick = "focus",

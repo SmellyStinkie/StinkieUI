@@ -2989,6 +2989,57 @@ do
 end
 flushErrors("ally buffs")
 
+-- teammates' rows are that player to the game (mouseover macros), and your Atonement on them
+do
+	local BG, c = ns.BGEnemies, ns.db.bgAllies
+	local A, E = BG.allies, BG.enemies
+	local row, erow = A.rows[1], E.rows[1]
+	local e = { fullName = "Healbot-Realm", baseName = "Healbot", classToken = "PRIEST" }
+	local oldEntry, oldEEntry = row.entry, erow.entry
+	A:FillRow(row, e)
+	check("a teammate's row is that player, by name", row:GetAttribute("unit") == "Healbot-Realm" and row:GetAttribute("macrotext1") == "/targetexact Healbot-Realm")
+	E:FillRow(erow, { fullName = "Foe-Realm", baseName = "Foe", classToken = "MAGE" })
+	check("an enemy's row has no unit: click to target only", erow:GetAttribute("unit") == nil and erow:GetAttribute("macrotext1") == "/targetexact Foe-Realm")
+	row.entry, erow.entry = oldEntry, oldEEntry
+	row:SetAttribute("unit", nil)
+
+	check("Atonement: on by default, in the middle, sized to the row", c.atonement == true and c.atonementSize == 0 and c.atonementAnchor == "CENTER"
+		and c.atonementX == 0 and c.atonementY == 0)
+	check("only the Atonement buff", BG.ATONEMENT[194384] == true)
+	check("size: fits the row, or your own", BG.AtonementSize({ height = 20, atonementSize = 0 }) == 16 and BG.AtonementSize({ height = 20, atonementSize = 30 }) == 30)
+	local function pt(t) local p, x, y = BG.AtonementPoint(t); return p .. " " .. x .. " " .. y end
+	check("middle of the row", pt({ height = 20, atonementSize = 0, atonementAnchor = "CENTER" }) == "TOP -8 -2")
+	check("left and right, moved by X / Y", pt({ height = 20, atonementSize = 10, atonementAnchor = "LEFT", atonementX = 3, atonementY = 1 }) == "TOPLEFT 5 -4"
+		and pt({ height = 20, atonementSize = 10, atonementAnchor = "RIGHT" }) == "TOPRIGHT -12 -5")
+	local oldPriest = BG.IsPriest
+	check("the mock player is no Priest", BG.IsPriest() == false)
+	A:LayoutRow(row)
+	check("not a Priest: no icon is even made", row.Atonement == nil)
+	BG.IsPriest = function() return true end
+	A:LayoutRow(row)
+	local a = row.Atonement
+	check("a Priest: the row gets one", a ~= nil and a:IsShown())
+	check("enemy rows never do", (E:LayoutRow(erow) or true) and erow.Atonement == nil)
+	local unit, enabled
+	a.SetUnit = function(_, u) unit = u end
+	a.GetUnit = function() return unit end
+	a.SetEnabled = function(_, on) enabled = on end
+	a.UpdateAllAuras = function() end
+	row.unit = "raid4"
+	A:UpdateBuffs(row)
+	check("it watches that teammate, with buffs off", c.buffs == false and enabled == true and unit == "raid4", unit)
+	c.atonement = false
+	A:LayoutRow(row)
+	check("off: hidden and watching nobody", not a:IsShown() and enabled == false)
+	c.atonement = true
+	row.unit = nil
+	A:LayoutRow(row)
+	check("an unbound row watches nobody", enabled == false and a:IsShown())
+	BG.IsPriest = oldPriest
+	A:LayoutRow(row)
+end
+flushErrors("ally mouseover and atonement")
+
 -- /rl reloads
 do
 	local old, reloaded = ReloadUI, false

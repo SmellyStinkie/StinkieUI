@@ -1,5 +1,10 @@
 # Stinkie UI changelog
 
+## 0.53.0
+- Battleground frames: mouseover macros and mouseover casts now work on your teammates' rows, so you can heal a teammate by pointing at their row. Enemy rows stay click to target: the game gives addons nothing to aim a mouseover at for an enemy there.
+- Battleground frames: Priests get an icon with its timer on each teammate who has their Atonement. On by default, with options for its size, left / middle / right, and X / Y, under "Atonement on allies (Priests)".
+- Ready for patch 12.1.7: the Inspect window keeps its Stinkie UI look after the patch, and the addon is marked as up to date for it.
+
 ## 0.52.0
 - Party Frames: an icon in the middle of the health bar when a summon is pending, accepted or declined, or a resurrection is on its way. On by default, with a size slider. Raid Frames already had these.
 

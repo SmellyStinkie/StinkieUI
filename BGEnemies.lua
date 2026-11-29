@@ -160,10 +160,64 @@ function BG.BuffFilter(c)
 	return c.buffsMine and "HELPFUL|PLAYER" or "HELPFUL"
 end
 
+-- Your Atonement on a teammate (Discipline Priests): one icon on the row itself, with its timer.
+-- The game's own aura container picks the spell out, so it keeps working in live matches where
+-- addons can't read auras.
+BG.ATONEMENT = { [194384] = true }
+
+function BG.IsPriest()
+	local _, class = UnitClass("player")
+	return class == "PRIEST"
+end
+
+function BG.AtonementSize(c)
+	local size = tonumber(c.atonementSize) or 0
+	return size > 0 and size or math.max(8, (c.height or 20) - 4)
+end
+
+-- Where the icon's top left corner goes: the row's corner it's measured from, then x, y.
+-- LEFT, CENTER or RIGHT inside the row, centred top to bottom, then moved by X / Y.
+function BG.AtonementPoint(c)
+	local size = BG.AtonementSize(c)
+	local dx, dy = tonumber(c.atonementX) or 0, tonumber(c.atonementY) or 0
+	local y = -((c.height or 20) - size) / 2 + dy
+	if c.atonementAnchor == "LEFT" then return "TOPLEFT", 2 + dx, y end
+	if c.atonementAnchor == "RIGHT" then return "TOPRIGHT", -size - 2 + dx, y end
+	return "TOP", -size / 2 + dx, y
+end
+
+-- Made the first time it's wanted (a Priest with the option on), then kept.
+function Side:LayoutAtonement(row)
+	if self.enemy then return end
+	local c = self:cfg()
+	local want = c.atonement and BG.IsPriest() and true or false
+	if want and not row.Atonement then
+		local size = BG.AtonementSize(c)
+		row.Atonement = ns.CreateAuraContainer(row, { { filter = "HELPFUL|PLAYER", max = 1 } }, {
+			size = size, spacing = 0, anchor = "TOPLEFT", growthX = "RIGHT", growthY = "DOWN", maxWidth = size, disableMouse = true,
+		})
+		ns.SetAuraGroupCandidates(row.Atonement, 1, { includeSpellIDs = BG.ATONEMENT })
+		ns.SetAuraUnit(row.Atonement, nil)
+	end
+	local a = row.Atonement
+	if not a then return end
+	local point, x, y = BG.AtonementPoint(c)
+	a:ClearAllPoints()
+	a:SetPoint("TOPLEFT", row, point, x, y)
+	a:SetFrameLevel(row:GetFrameLevel() + 5)
+	ns.RestyleAuraButtons(a, nil, BG.AtonementSize(c))
+	a:SetShown(want)
+end
+
 -- Ally rows only. In test mode there's no unit, so the icons show your own buffs.
 function Side:UpdateBuffs(row)
+	local c = self:cfg()
+	local unit = row.preview and "player" or row.unit
+	if row.Atonement then
+		ns.SetAuraUnit(row.Atonement, c.atonement and BG.IsPriest() and unit or nil)
+	end
 	if not row.Buffs then return end
-	ns.SetAuraUnit(row.Buffs, self:cfg().buffs and (row.preview and "player" or row.unit) or nil)
+	ns.SetAuraUnit(row.Buffs, c.buffs and unit or nil)
 end
 
 function Side:Unbind(row)
@@ -583,6 +637,7 @@ function Side:LayoutRow(row)
 		row.Buffs:SetShown(c.buffs)
 		ns.SetAuraGroupFilter(row.Buffs, 1, BG.BuffFilter(c))
 		ns.SetAuraGroupMax(row.Buffs, 1, c.buffMax)
+		self:LayoutAtonement(row)
 		self:UpdateBuffs(row)
 	end
 
@@ -655,6 +710,11 @@ function Side:FillRow(row, e)
 		row.Spec.tex:SetAtlas("classicon-" .. e.classToken:lower())
 	end
 	self:UpdateRowPower(row)
+	-- Teammates: the row is that player to the game, so [@mouseover] macros and mouseover casts
+	-- work on it. By name, not by raid slot: slots shift when someone leaves, and this can only
+	-- be set out of combat, so a slot could end up pointing at somebody else. Enemies have no
+	-- unit the game will take here, so their rows stay click-to-target only.
+	if not self.enemy then row:SetAttribute("unit", e.fullName) end
 	row:SetAttribute("macrotext1", "/targetexact " .. e.fullName)
 	local rc = c.rightClick or "focus"
 	if rc == "focus" then
@@ -746,6 +806,7 @@ function Side:ApplyRoster()
 			else
 				self:Unbind(row)
 				row.entry = nil
+				row:SetAttribute("unit", nil)
 				row:Hide()
 			end
 		end

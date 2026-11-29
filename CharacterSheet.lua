@@ -1377,15 +1377,20 @@ local function HookInspect()
 	hooksecurefunc("InspectPaperDollItemSlotButton_Update", function()
 		if cfg().inspect and _G.InspectFrame and _G.InspectFrame.unit then Queue("Inspect", _G.InspectFrame.unit) end
 	end)
+	local function OnShow()
+		if cfg().inspect then
+			ApplyBackground(_G.InspectModelFrame)
+			CS.ApplySkin("Inspect")
+			CS.ApplyScale()
+			CS.ApplyLayout()
+		end
+	end
+	-- Up to 12.1.5 the Inspect page's show handler is a global function. 12.1.7 moved it onto
+	-- the frame, so there the frame's own show is hooked instead.
 	if _G.InspectPaperDollFrame_OnShow then
-		hooksecurefunc("InspectPaperDollFrame_OnShow", function()
-			if cfg().inspect then
-				ApplyBackground(_G.InspectModelFrame)
-				CS.ApplySkin("Inspect")
-				CS.ApplyScale()
-				CS.ApplyLayout()
-			end
-		end)
+		hooksecurefunc("InspectPaperDollFrame_OnShow", OnShow)
+	elseif _G.InspectPaperDollFrame and _G.InspectPaperDollFrame.HookScript then
+		_G.InspectPaperDollFrame:HookScript("OnShow", OnShow)
 	end
 end
 
