@@ -1,5 +1,8 @@
 # Stinkie UI changelog
 
+## 0.53.1
+- Character Sheet: shortened the "Flat look" option label so it no longer overlaps the next column.
+
 ## 0.53.0
 - Battleground frames: mouseover macros and mouseover casts now work on your teammates' rows, so you can heal a teammate by pointing at their row. Enemy rows stay click to target: the game gives addons nothing to aim a mouseover at for an enemy there.
 - Battleground frames: Priests get an icon with its timer on each teammate who has their Atonement. On by default, with options for its size, left / middle / right, and X / Y, under "Atonement on allies (Priests)".
