@@ -10,4 +10,6 @@ ignore:
   - .gitignore
   - "*.py"
   - dev
+  - GEMINI.md
+  - LOCAL_HANDOFF.md
   - Media/__pycache__

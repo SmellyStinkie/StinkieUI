@@ -7,4 +7,5 @@ Thumbs.db
 # Personal AI assistant notes and settings: kept on this machine only
 CLAUDE.md
 CLAUDE.local.md
+LOCAL_HANDOFF.md
 .claude/
