@@ -1065,12 +1065,13 @@ local function BuildPlateAurasPage(page)
 	page:TextList("Units", 140, function() return table.concat(imp().units, "\n") end,
 		function(t) imp().units = SplitLines(t) end,
 		"English unit names or NPC IDs, one per line. Important plates are drawn on top, at the size above.")
-	page:Note("Rated PvP can hide unit names and NPC IDs from addons. Then the list above can't match, and nothing can recolor or resize the plate. What still works there: a big glowing icon for units carrying one of these auras.", 62)
+	page:Note("Rated PvP can hide unit names and NPC IDs from addons. While Guardians / minor pets is off, the option below highlights all enemy totems so Grounding, Tremor and Psyfiend still stand out. Units carrying one of the listed auras also get a glowing icon.", 74)
+	page:Check("Highlight enemy totems when names are hidden", Getter(imp, "secretTotems"), Setter(imp, "secretTotems"))
 	page:Check("Aura icon on important units (works when names are hidden)", Getter(imp, "auraMarker"), Setter(imp, "auraMarker"))
 	page:Slider("Aura icon size", 16, 80, 1, Getter(imp, "auraSize"), Setter(imp, "auraSize"))
 	page:TextList("Auras (spell IDs)", 60, function() return table.concat(imp().auraIDs or {}, "\n") end,
 		function(t) imp().auraIDs = SplitLines(t); if ns.Nameplates.RefreshImportantAuras then ns.Nameplates.RefreshImportantAuras() end end,
-		"One spell ID per line. 8178 = Grounding Totem Effect. /stinkie plates on a targeted totem shows whether its name is hidden.")
+		"One spell ID per line. 8178 = Grounding Totem Effect. /stinkie auras on a targeted totem shows whether its name is hidden.")
 end
 
 local function BuildActionBarPage(page)

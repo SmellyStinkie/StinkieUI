@@ -5848,6 +5848,74 @@ do
 	flushErrors("raid frames")
 end
 
+-- important unit fallback when rated PvP hides names / NPC IDs, and ImpAura under secret UnitIsPlayer
+do
+	local NP, np = ns.Nameplates, ns.db.nameplates
+	local imp, ut = np.important, np.unitTypes
+	check("secretTotems default is on", imp.secretTotems == true)
+
+	local saved = {}
+	local function stub(k, fn) saved[#saved + 1] = { k, rawget(_G, k) }; rawset(_G, k, fn) end
+	local oldGet, oldPlates = C_NamePlate.GetNamePlateForUnit, C_NamePlate.GetNamePlates
+	local plate = MOCK.NewObj("Frame", nil, UIParent)
+	rawset(C_NamePlate, "GetNamePlateForUnit", function(u) return u == "nameplate_imp" and plate or nil end)
+	rawset(C_NamePlate, "GetNamePlates", function() return { plate } end)
+
+	local isPlayer, id, name, minion, otherPet = false, { __secret = true }, { __secret = true }, true, false
+	stub("UnitCanAttack", function() return true end)
+	stub("UnitIsPlayer", function() return isPlayer end)
+	stub("UnitCreatureID", function() return id end)
+	stub("UnitName", function() return name end)
+	stub("UnitIsMinion", function() return minion end)
+	stub("UnitIsOtherPlayersPet", function() return otherPet end)
+
+	local oldGuardians, oldFallback = ut.guardians, imp.secretTotems
+	ut.guardians, imp.secretTotems = false, true
+	NP.BuildImportant()
+
+	NP.SetupPlate("nameplate_imp")
+	local f = plate.SUIFrame
+	check("secret totem highlighted as important", f.important == true and f.HealthFrame:GetHeight() > np.height)
+	check("ImpAura shown on enemy totem", f.ImpAura:IsShown() == true)
+
+	otherPet = true
+	check("enemy main pet is not highlighted by totem fallback", NP.IsImportant("nameplate_imp") == false)
+	otherPet = { __secret = true }
+	check("secret pet check fails closed (not highlighted)", NP.IsImportant("nameplate_imp") == false)
+	otherPet = false
+
+	minion = false
+	check("non-minion NPC is not highlighted by totem fallback", NP.IsImportant("nameplate_imp") == false)
+	minion = true
+
+	NP.SetUnitType("guardians", true)
+	check("fallback holds back while Guardians are enabled", f.important == false)
+	NP.SetUnitType("guardians", false)
+	check("fallback resumes once Guardians are off again", f.important == true)
+
+	imp.secretTotems = false
+	check("secretTotems off disables fallback", NP.IsImportant("nameplate_imp") == false)
+	imp.secretTotems = true
+
+	id, name = 3527, "Healing Stream Totem"
+	check("readable non-important totem is not highlighted", NP.IsImportant("nameplate_imp") == false)
+	id, name = { __secret = true }, { __secret = true }
+
+	isPlayer = { __secret = true }
+	NP.SetupPlate("nameplate_imp")
+	check("ImpAura still watches when UnitIsPlayer is secret", f.ImpAura:IsShown() == true)
+	check("secret UnitIsPlayer is not highlighted as totem", f.important == false)
+	isPlayer = true
+	NP.SetupPlate("nameplate_imp")
+	check("ImpAura hidden on known enemy player", f.ImpAura:IsShown() == false)
+
+	ut.guardians, imp.secretTotems = oldGuardians, oldFallback
+	rawset(C_NamePlate, "GetNamePlateForUnit", oldGet)
+	rawset(C_NamePlate, "GetNamePlates", oldPlates)
+	for i = #saved, 1, -1 do rawset(_G, saved[i][1], saved[i][2]) end
+	flushErrors("important totem fallback")
+end
+
 -- calls to names the mock doesn't know: any that match one of our own local functions means a
 -- function used before (or outside) its definition, which is a real error in the game
 local locals = {}

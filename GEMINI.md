@@ -26,8 +26,9 @@ local only.
   the addon, the repo, commit messages, changelogs or shared documents. Before every release, scan
   the staged diff for personal information. Commits are authored as "Stinkie" with a GitHub
   no-reply address.
-- **Don't tag or push until Stinkie says so.** Commit locally as often as is useful. He tests in
-  game first, then says "commit" or "push and tag".
+- **Edit and test only by default.** By default, only edit files and run `python dev/tests/run.py`
+  so Stinkie can test live with `/reload`. Never commit, push, bump versions, or tag unless
+  Stinkie explicitly asks.
 - **Releases are batched.** Don't bump the version, edit the changelog or suggest a release after
   each change. Wait until Stinkie calls for one.
 - **How to report.** Plain words, conclusion first, precise and direct. Make the change rather

@@ -460,8 +460,9 @@ ns.defaults = {
 			color = { 1.00, 0.40, 0.80 },
 			clickPad = 14,
 			widthScale = 1.5, heightScale = 1.5, border = true, -- size vs a normal enemy plate
-			-- where the game hides names and NPC IDs (rated PvP): a big glowing icon for units that
-			-- carry one of these auras on themselves. 8178 = Grounding Totem Effect
+			-- where the game hides names and NPC IDs (rated PvP): highlight enemy totems while
+			-- Guardians are off, and show a big glowing icon for units carrying a listed self-aura
+			secretTotems = true,
 			auraMarker = true, auraSize = 34, auraIDs = { "8178" },
 			units = {
 				"Grounding Totem", "Tremor Totem", "Spirit Link Totem", "Capacitor Totem",

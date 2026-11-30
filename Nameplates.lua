@@ -59,26 +59,40 @@ function NP.BuildImportant()
 	end
 end
 
-local function IsImportant(unit)
-	local imp = ns.db.nameplates.important
-	if not imp.enabled then return false end
-	local isPlayer = UnitIsPlayer(unit)
-	if issecret(isPlayer) or isPlayer then return false end
-	if UnitCreatureID then
-		local id = UnitCreatureID(unit)
-		if not issecret(id) and id ~= nil and importantIDs[id] then return true end
-	end
-	local name = UnitName(unit)
-	if not issecret(name) and name ~= nil and importantNames[strlower(name)] then return true end
-	return false
-end
-NP.IsImportant = IsImportant
-
 local function IsMinion(unit)
 	if not UnitIsMinion then return false end
 	local m = UnitIsMinion(unit)
 	return not issecret(m) and m == true
 end
+
+local function IsOtherPet(unit)
+	if not UnitIsOtherPlayersPet then return false end
+	local p = UnitIsOtherPlayersPet(unit)
+	return issecret(p) or p == true
+end
+
+local function IsImportant(unit)
+	local imp = ns.db.nameplates.important
+	if not imp.enabled then return false end
+	local isPlayer = UnitIsPlayer(unit)
+	if issecret(isPlayer) or isPlayer then return false end
+	local id = UnitCreatureID and UnitCreatureID(unit) or nil
+	local idSecret = issecret(id)
+	if not idSecret and id ~= nil and importantIDs[id] then return true end
+	local name = UnitName(unit)
+	local nameSecret = issecret(name)
+	if not nameSecret and name ~= nil and importantNames[strlower(name)] then return true end
+	-- When rated PvP hides both name and NPC ID, totems can't be matched by name.
+	-- While Guardians are off, any non-pet enemy minion plate is a totem, so highlight it
+	-- instead of missing Grounding / Tremor / Psyfiend.
+	local hidden = (idSecret or nameSecret) and (idSecret or id == nil) and (nameSecret or name == nil)
+	if hidden and imp.secretTotems and not ns.db.nameplates.unitTypes.guardians
+		and IsMinion(unit) and not IsOtherPet(unit) then
+		return true
+	end
+	return false
+end
+NP.IsImportant = IsImportant
 
 local plateEvents = {
 	"UNIT_HEALTH", "UNIT_MAXHEALTH", "UNIT_ABSORB_AMOUNT_CHANGED",
@@ -1069,12 +1083,13 @@ local function OnPlateAdded(unit, isRecheck)
 
 	f.Castbar:SetUnit(not f.friendly and unit or nil)
 	local _, itype = IsInInstance()
-	local isPlayer = UnitIsPlayer(unit)
-	if issecret(isPlayer) then isPlayer = true end -- unknown: watch anyway, the aura filter decides
-	local flagWatch = f.friendly and itype == "pvp" and ns.db.nameplates.carrierIcon and isPlayer
+	local rawPlayer = UnitIsPlayer(unit)
+	local knownPlayer = not issecret(rawPlayer) and rawPlayer == true
+	local maybePlayer = issecret(rawPlayer) or rawPlayer == true
+	local flagWatch = f.friendly and itype == "pvp" and ns.db.nameplates.carrierIcon and maybePlayer
 	ns.SetAuraUnit(f.FlagAura, flagWatch and unit or nil)
 	f.FlagAura:SetShown(flagWatch and true or false)
-	local impWatch = not f.friendly and not isPlayer and ns.db.nameplates.important.enabled and ns.db.nameplates.important.auraMarker
+	local impWatch = not f.friendly and not knownPlayer and ns.db.nameplates.important.enabled and ns.db.nameplates.important.auraMarker
 	ns.SetAuraUnit(f.ImpAura, impWatch and unit or nil)
 	f.ImpAura:SetShown(impWatch and true or false)
 	ns.SetAuraUnit(f.Auras, not f.friendly and unit or nil)
@@ -1130,6 +1145,7 @@ function NP.DebugTarget()
 	show("name (secret = hidden by the game)", UnitName("target"))
 	show("NPC ID (secret = hidden by the game)", UnitCreatureID and UnitCreatureID("target"))
 	show("minion (pet / totem / guardian)", UnitIsMinion and UnitIsMinion("target"))
+	show("other player's pet", UnitIsOtherPlayersPet and UnitIsOtherPlayersPet("target"))
 	show("plate scale (below 1 = shrunk by the game)", plate.GetScale and plate:GetScale())
 	show("game shrinks pet / totem plates", Enum.NamePlateSimplifiedType and GetCVarBitfield
 		and GetCVarBitfield("nameplateSimplifiedTypes", Enum.NamePlateSimplifiedType.Minion))
@@ -1204,6 +1220,11 @@ end
 function NP.SetUnitType(key, on)
 	ns.db.nameplates.unitTypes[key] = on and true or false
 	NP.WriteUnitTypes()
+	if key == "guardians" then
+		for _, plate in ipairs(C_NamePlate.GetNamePlates()) do
+			if plate.SUIFrame and plate.SUIFrame.unit then NP.RecheckImportant(plate.SUIFrame) end
+		end
+	end
 end
 
 -- Stacking: the game moves overlapping plates apart until their boxes (SetNamePlateSize) stop
