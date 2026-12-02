@@ -29,7 +29,6 @@ RegisterStateDriver  # secure state drivers, out of combat
 UnregisterStateDriver  # secure state drivers, out of combat
 RegisterUnitWatch  # unit frames show and hide with their unit
 UnregisterUnitWatch  # unit frames show and hide with their unit
-StaticPopup_Show  # our own popups (STINKIEUI_*)
 StaticPopup_Hide  # hides the vendor confirm popup after we answer it, from a hook
 Settings.RegisterCanvasLayoutCategory  # registers our page in the game's AddOns settings
 Settings.RegisterAddOnCategory  # registers our page in the game's AddOns settings
@@ -48,6 +47,3 @@ QuestUtil.ShareQuest  # Share quest in our row's right-click menu
 
 # --- not in the game's lists, with the reason ---
 Fetch  # LibSharedMedia method (another addon's library, tested for before use)
-List  # LibSharedMedia method (another addon's library, tested for before use)
-HasSwingTimer  # method of Forever's swing timer frames; only called on those frames, which retail doesn't have
-IsOutOfRange  # method of Forever's swing timer frames; only called on those frames, which retail doesn't have

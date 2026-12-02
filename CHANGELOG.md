@@ -1,5 +1,9 @@
 # Stinkie UI changelog
 
+## 0.54.0
+- Nameplates: in rated PvP where the game hides unit names and NPC IDs, enemy totems (Grounding, Tremor, Psyfiend...) are now highlighted while "Guardians / minor pets" is off. On by default, with a toggle under Nameplates > Auras & Important Units. Also fixed the glowing aura marker on important units when the game hides whether a unit is a player.
+- Minimap: fixed "Hide header art" on patch 12.1.7, included the new event button under "Hide buttons", and prevented a hidden zone-text bar from briefly reappearing after loading screens.
+
 ## 0.53.1
 - Character Sheet: shortened the "Flat look" option label so it no longer overlaps the next column.
 

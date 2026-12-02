@@ -3131,14 +3131,23 @@ do
 	local MM, c = ns.MinimapSkin, ns.db.minimap
 	local old, oldHide = MinimapCluster, c.hideHeaderArt
 	local function Tex() return MOCK.NewObj("Texture", nil, UIParent) end
-	-- retail: its own texture
+	-- retail 12.1.5: BorderTop directly on the cluster
 	MinimapCluster = { BorderTop = Tex() }
 	c.hideHeaderArt = true
 	MM.ApplyHeaderArt()
-	check("retail bar hidden", MinimapCluster.BorderTop:GetAlpha() == 0)
+	check("retail 12.1.5 bar hidden", MinimapCluster.BorderTop:GetAlpha() == 0)
 	c.hideHeaderArt = false
 	MM.ApplyHeaderArt()
-	check("retail bar back", MinimapCluster.BorderTop:GetAlpha() == 1)
+	check("retail 12.1.5 bar back", MinimapCluster.BorderTop:GetAlpha() == 1)
+	-- retail 12.1.7: BorderTop moved onto ZoneTextButton
+	local zone1217 = { BorderTop = Tex() }
+	MinimapCluster = { ZoneTextButton = zone1217 }
+	c.hideHeaderArt = true
+	MM.ApplyHeaderArt()
+	check("retail 12.1.7 bar hidden", zone1217.BorderTop:GetAlpha() == 0)
+	c.hideHeaderArt = false
+	MM.ApplyHeaderArt()
+	check("retail 12.1.7 bar back", zone1217.BorderTop:GetAlpha() == 1)
 	-- WoW Forever: the zone button's art, relit by Blizzard on hover
 	local zone = { StateTexture = Tex(), AddTexture = Tex() }
 	zone.OnButtonStateChanged = function(self) self.AddTexture:SetAlpha(0.1) end
@@ -3154,6 +3163,20 @@ do
 	zone:OnButtonStateChanged()
 	check("Forever hover works again", zone.AddTexture:GetAlpha() == 0.1)
 	MinimapCluster, c.hideHeaderArt = old, oldHide
+end
+do
+	local MM, c = ns.MinimapSkin, ns.db.minimap
+	local oldBD, oldButtons, oldMM = _G.MinimapBackdrop, c.buttons, Minimap
+	local promo = MOCK.NewObj("Button", nil, UIParent)
+	_G.MinimapBackdrop = { ExternalEventURLButton = promo }
+	Minimap = MOCK.NewObj("Frame", "MinimapBtnTest", UIParent)
+	c.buttons = "hide"
+	MM:UpdateButtons()
+	check("12.1.7 event button hidden", promo:GetAlpha() == 0)
+	c.buttons = "show"
+	MM:UpdateButtons()
+	check("12.1.7 event button shown", promo:GetAlpha() == 1)
+	_G.MinimapBackdrop, c.buttons, Minimap = oldBD, oldButtons, oldMM
 end
 check("Omnium Folio follows the client", ns.HAS_FOLIO == not ns.IS_FOREVER)
 

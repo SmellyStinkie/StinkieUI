@@ -20,6 +20,7 @@ local function BlizzardButtons()
 	add(cluster and cluster.Tracking)
 	add(_G.AddonCompartmentFrame)
 	if not cfg().folio then add(_G.ExpansionLandingPageMinimapButton) end
+	add(_G.MinimapBackdrop and _G.MinimapBackdrop.ExternalEventURLButton)
 	add(Minimap and Minimap.ZoomIn)
 	add(Minimap and Minimap.ZoomOut)
 	return list
@@ -132,7 +133,6 @@ function MM.PinSquare()
 		MM.pinnedHeader = true
 	elseif MM.pinnedHeader and top then
 		MM.pinnedHeader = nil
-		if ResetFramePoints then ResetFramePoints(top) end
 		if cluster.SetHeaderUnderneath and (MM.headerUnder or not cluster.BorderTop) then
 			pcall(cluster.SetHeaderUnderneath, cluster, MM.headerUnder and true or false)
 		end
@@ -177,14 +177,16 @@ function MM.PinSquare()
 	MM.pinning = nil
 end
 
--- The bar behind the zone name. Retail: its own texture. WoW Forever: the zone button's art, which
--- Blizzard lights up again on hover, so that's put back after each of its updates.
+-- The bar behind the zone name. Up to 12.1.5 retail put BorderTop on the cluster; 12.1.7 moved it
+-- onto ZoneTextButton. WoW Forever draws it on ZoneTextButton.StateTexture and relights AddTexture
+-- on hover, so that's put back after each update.
 function MM.ApplyHeaderArt()
 	local cluster = MinimapCluster
 	if not cluster then return end
 	local alpha = cfg().hideHeaderArt and 0 or 1
-	if cluster.BorderTop then cluster.BorderTop:SetAlpha(alpha) end
 	local zone = cluster.ZoneTextButton
+	local border = cluster.BorderTop or (zone and zone.BorderTop)
+	if border then border:SetAlpha(alpha) end
 	if not (zone and zone.StateTexture) then return end
 	zone.StateTexture:SetAlpha(alpha)
 	if zone.OnButtonStateChanged and not zone.SUIHeaderHook then
@@ -330,7 +332,10 @@ function MM:Init()
 			return
 		end
 		MM:UpdateVisibility()
-		if event == "PLAYER_ENTERING_WORLD" then C_Timer.After(2, function() MM:Refresh() end) end
+		if event == "PLAYER_ENTERING_WORLD" then
+			C_Timer.After(0, function() MM:Refresh() end)
+			C_Timer.After(2, function() MM:Refresh() end)
+		end
 	end)
 	-- button fade polling runs only in mouseover mode (its own frame, hidden otherwise)
 	local elapsed = 0
