@@ -17,18 +17,6 @@ local PRESET = {
 			size = 14,
 		},
 		macroText = true,
-		mouseover = {
-			BagsBar = true,
-			MainActionBar = true,
-			MainStatusTrackingBarContainer = true,
-			MicroMenuContainer = true,
-			MultiBarBottomLeft = true,
-			MultiBarBottomRight = true,
-			MultiBarLeft = true,
-			MultiBarRight = true,
-			PetActionBar = true,
-			SecondaryStatusTrackingBarContainer = true,
-		},
 	},
 	arena = {
 		castbar = {

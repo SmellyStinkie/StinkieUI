@@ -889,12 +889,347 @@ local function InitAuto()
 end
 
 ---------------------------------------------------------------------------
+-- Talent Loadout Sync: snapshots every character's saved talent loadouts in
+-- StinkieUIDB.talentLoadouts[classToken][charKey] so another character of the
+-- same class can copy them for its active specialization. Pure C_ClassTalents
+-- and C_Traits calls only (no Blizzard talent UI frames touched -> no taint).
+---------------------------------------------------------------------------
+local TS = {}
+ns.TalentSync = TS
+
+local function TalentAPIsReady()
+	return C_ClassTalents and C_Traits
+		and C_ClassTalents.GetConfigIDsBySpecID and C_ClassTalents.GetTraitTreeForSpec
+		and C_ClassTalents.ImportLoadout and C_ClassTalents.RequestNewConfig
+		and C_Traits.GetConfigInfo and C_Traits.GetTreeNodes and C_Traits.GetNodeInfo
+		and true or false
+end
+TS.Available = TalentAPIsReady
+
+local function PlayerClass()
+	local _, token = UnitClass("player")
+	return (not ns.issecret(token) and type(token) == "string" and token ~= "") and token or nil
+end
+
+local function TalentStore(create)
+	if not StinkieUIDB then return nil end
+	local class = PlayerClass()
+	if not class then return nil end
+	if create then
+		StinkieUIDB.talentLoadouts = StinkieUIDB.talentLoadouts or {}
+		StinkieUIDB.talentLoadouts[class] = StinkieUIDB.talentLoadouts[class] or {}
+	end
+	return StinkieUIDB.talentLoadouts and StinkieUIDB.talentLoadouts[class] or nil
+end
+
+local function SpecAPIs()
+	local C = C_SpecializationInfo
+	return (C and C.GetNumSpecializations) or _G.GetNumSpecializations,
+		(C and C.GetSpecializationInfo) or _G.GetSpecializationInfo,
+		(C and C.GetSpecialization) or _G.GetSpecialization
+end
+
+local function ActiveSpec()
+	local _, getInfo, getSpec = SpecAPIs()
+	if not (getInfo and getSpec) then return nil end
+	local ok, idx = pcall(getSpec)
+	if not ok or type(idx) ~= "number" or idx <= 0 then return nil end
+	local ok2, specID, specName = pcall(getInfo, idx)
+	if not ok2 or type(specID) ~= "number" or specID <= 0 then return nil end
+	return specID, specName or ("Spec " .. specID)
+end
+TS.ActiveSpec = ActiveSpec
+
+local function ReadConfigEntries(configID, treeID)
+	local out = {}
+	local nodeIDs = C_Traits.GetTreeNodes(treeID)
+	if type(nodeIDs) ~= "table" then return out end
+	local subTreeType = Enum and Enum.TraitNodeType and Enum.TraitNodeType.SubTreeSelection
+	for _, nodeID in ipairs(nodeIDs) do
+		local ni = C_Traits.GetNodeInfo(configID, nodeID)
+		if type(ni) == "table" then
+			local ranks = ni.ranksPurchased or 0
+			if ranks == 0 and subTreeType and ni.type == subTreeType and ni.activeRank and ni.activeRank > 0 then
+				ranks = ni.activeRank
+			end
+			if ranks > 0 then
+				local entry = { nodeID = nodeID, ranksPurchased = ranks }
+				if ni.activeEntry and ni.activeEntry.entryID then
+					entry.selectionEntryID = ni.activeEntry.entryID
+				end
+				out[#out + 1] = entry
+			end
+		end
+	end
+	return out
+end
+TS.ReadConfigEntries = ReadConfigEntries
+
+-- Saves all of this character's talent loadouts (across every spec) into StinkieUIDB.
+function TS.Snapshot()
+	if not TalentAPIsReady() then return false, 0 end
+	local byClass = TalentStore(true)
+	if not byClass then return false, 0 end
+	local numFn, infoFn = SpecAPIs()
+	if not (numFn and infoFn) then return false, 0 end
+	local okN, n = pcall(numFn)
+	if not okN or type(n) ~= "number" or n <= 0 then return false, 0 end
+
+	local specs, total = {}, 0
+	for i = 1, n do
+		local okS, specID, specName = pcall(infoFn, i)
+		if okS and type(specID) == "number" and specID > 0 then
+			local treeID = C_ClassTalents.GetTraitTreeForSpec(specID)
+			local configIDs = C_ClassTalents.GetConfigIDsBySpecID(specID)
+			local list = {}
+			if treeID and type(configIDs) == "table" then
+				for _, cid in ipairs(configIDs) do
+					local info = C_Traits.GetConfigInfo(cid)
+					if type(info) == "table" and type(info.name) == "string" and info.name ~= "" then
+						list[#list + 1] = {
+							name = info.name,
+							entries = ReadConfigEntries(cid, treeID),
+						}
+						total = total + 1
+					end
+				end
+			end
+			specs[specID] = { name = specName or ("Spec " .. specID), loadouts = list }
+		end
+	end
+
+	local me = ns.CharKey()
+	byClass[me] = {
+		updated = time and time() or 0,
+		specs = specs,
+	}
+	return true, total
+end
+
+-- Other characters of the same class that have saved loadouts.
+function TS.OtherCharacters()
+	local byClass = TalentStore(false)
+	local out = {}
+	if not byClass then return out end
+	local me = ns.CharKey()
+	local activeID = ActiveSpec()
+	for charKey, data in pairs(byClass) do
+		if charKey ~= me and type(data) == "table" and type(data.specs) == "table" then
+			local total, activeCount = 0, 0
+			for specID, sp in pairs(data.specs) do
+				local c = sp.loadouts and #sp.loadouts or 0
+				total = total + c
+				if specID == activeID then activeCount = c end
+			end
+			out[#out + 1] = { charKey = charKey, total = total, activeCount = activeCount, data = data }
+		end
+	end
+	table.sort(out, function(a, b) return a.charKey < b.charKey end)
+	return out
+end
+
+function TS.RemoveCharacter(charKey)
+	local byClass = TalentStore(false)
+	if not (byClass and charKey and charKey ~= ns.CharKey() and byClass[charKey]) then return false end
+	byClass[charKey] = nil
+	return true
+end
+
+function TS.Summary(charKey)
+	local byClass = TalentStore(false)
+	local data = byClass and charKey and byClass[charKey]
+	if not (data and data.specs) then return "No saved loadouts yet." end
+	local activeID = ActiveSpec()
+	local ids = {}
+	for sid in pairs(data.specs) do ids[#ids + 1] = sid end
+	table.sort(ids)
+	local lines = {}
+	for _, sid in ipairs(ids) do
+		local sp = data.specs[sid]
+		local names = {}
+		for _, lo in ipairs(sp.loadouts or {}) do names[#names + 1] = lo.name end
+		local tag = (sid == activeID) and " (active)" or ""
+		local body = #names > 0 and table.concat(names, ", ") or "none"
+		lines[#lines + 1] = (sp.name or ("Spec " .. sid)) .. tag .. " [" .. #names .. "]: " .. body
+	end
+	return #lines > 0 and table.concat(lines, "\n") or "No saved loadouts yet."
+end
+
+-- Sequential copy queue so new-config creation (TRAIT_CONFIG_CREATED) never races or drops.
+local copyJob
+
+local function FinishJob()
+	local job = copyJob
+	copyJob = nil
+	if not job then return end
+	TS.Snapshot()
+	local parts = {}
+	if job.created > 0 then parts[#parts + 1] = "created " .. job.created end
+	if job.updated > 0 then parts[#parts + 1] = "updated " .. job.updated end
+	if job.skipped > 0 then parts[#parts + 1] = "skipped " .. job.skipped end
+	if job.failed > 0 then parts[#parts + 1] = "failed " .. job.failed end
+	local msg = "Talent loadouts (" .. job.specName .. " from " .. job.from .. "): "
+		.. (#parts > 0 and table.concat(parts, ", ") or "nothing to change") .. "."
+	if #job.otherSpecs > 0 then
+		msg = msg .. " Switch to " .. table.concat(job.otherSpecs, " or ") .. " and copy again for those."
+	end
+	ns:Print(msg)
+	if job.onDone then job.onDone(job, msg) end
+end
+
+local function StepJob()
+	local job = copyJob
+	if not job or job.pending then return end
+	if job.index > #job.queue then
+		FinishJob()
+		return
+	end
+	local item = job.queue[job.index]
+	job.index = job.index + 1
+	if item.action == "update" then
+		local ok, res = pcall(C_ClassTalents.ImportLoadout, item.configID, item.entries, item.name)
+		if ok and res ~= false then
+			job.updated = job.updated + 1
+		else
+			job.failed = job.failed + 1
+		end
+		C_Timer.After(0.1, StepJob)
+	else
+		if C_ClassTalents.CanCreateNewConfig and not C_ClassTalents.CanCreateNewConfig() then
+			job.failed = job.failed + 1
+			C_Timer.After(0.05, StepJob)
+			return
+		end
+		job.pending = item
+		local token = job.index
+		local ok, requested = pcall(C_ClassTalents.RequestNewConfig, item.name)
+		if not ok or not requested then
+			job.pending = nil
+			job.failed = job.failed + 1
+			C_Timer.After(0.1, StepJob)
+			return
+		end
+		C_Timer.After(4, function()
+			if copyJob == job and job.pending == item and job.index == token then
+				job.pending = nil
+				job.failed = job.failed + 1
+				StepJob()
+			end
+		end)
+	end
+end
+
+function TS.OnConfigCreated(_, configInfo)
+	local job = copyJob
+	if not (job and job.pending) then return end
+	local newID = type(configInfo) == "table" and configInfo.ID or configInfo
+	if type(newID) ~= "number" then return end
+	local item = job.pending
+	job.pending = nil
+	local ok, res = pcall(C_ClassTalents.ImportLoadout, newID, item.entries, item.name)
+	if ok and res ~= false then
+		job.created = job.created + 1
+	else
+		job.failed = job.failed + 1
+	end
+	C_Timer.After(0.1, StepJob)
+end
+
+-- Copies all saved loadouts for the active spec from another character of the same class.
+function TS.CopyFrom(charKey, overwrite, onDone)
+	if not TalentAPIsReady() then return false, "Talent loadouts aren't available on this game client." end
+	if copyJob then return false, "Already copying talent loadouts." end
+	if InCombatLockdown() then return false, "Leave combat before copying talent loadouts." end
+	if C_ClassTalents.CanEditTalents then
+		local can, reason = C_ClassTalents.CanEditTalents()
+		if can == false then return false, reason or "Can't edit talents right now." end
+	end
+	local byClass = TalentStore(false)
+	local source = byClass and charKey and byClass[charKey]
+	if not (source and source.specs) then return false, "No saved loadouts found for that character." end
+	local specID, specName = ActiveSpec()
+	if not specID then return false, "Could not read your active specialization." end
+	local sp = source.specs[specID]
+	local loadouts = sp and sp.loadouts
+	if not (loadouts and #loadouts > 0) then
+		return false, charKey .. " has no saved " .. specName .. " loadouts."
+	end
+
+	local existing = {}
+	for _, cid in ipairs(C_ClassTalents.GetConfigIDsBySpecID(specID) or {}) do
+		local info = C_Traits.GetConfigInfo(cid)
+		if type(info) == "table" and info.name then existing[info.name] = cid end
+	end
+
+	local queue, skipped = {}, 0
+	for _, lo in ipairs(loadouts) do
+		local cid = existing[lo.name]
+		if cid then
+			if overwrite ~= false then
+				queue[#queue + 1] = { action = "update", configID = cid, name = lo.name, entries = lo.entries }
+			else
+				skipped = skipped + 1
+			end
+		else
+			queue[#queue + 1] = { action = "create", name = lo.name, entries = lo.entries }
+		end
+	end
+
+	local otherSpecs = {}
+	for sid, osp in pairs(source.specs) do
+		if sid ~= specID and osp.loadouts and #osp.loadouts > 0 then
+			otherSpecs[#otherSpecs + 1] = (osp.name or ("Spec " .. sid)) .. " (" .. #osp.loadouts .. ")"
+		end
+	end
+	table.sort(otherSpecs)
+
+	copyJob = {
+		from = charKey,
+		specID = specID,
+		specName = specName,
+		queue = queue,
+		index = 1,
+		created = 0,
+		updated = 0,
+		skipped = skipped,
+		failed = 0,
+		otherSpecs = otherSpecs,
+		onDone = onDone,
+	}
+	StepJob()
+	return true
+end
+
+local snapQueued
+local function QueueSnapshot()
+	if snapQueued or copyJob then return end
+	snapQueued = true
+	C_Timer.After(0.5, function()
+		snapQueued = false
+		if not copyJob then TS.Snapshot() end
+	end)
+end
+
+local function InitTalents()
+	if not TalentAPIsReady() then return end
+	ns:On("TRAIT_CONFIG_CREATED", function(ev, info)
+		if copyJob then TS.OnConfigCreated(ev, info) else QueueSnapshot() end
+	end)
+	ns:On("TRAIT_CONFIG_UPDATED", QueueSnapshot)
+	ns:On("TRAIT_CONFIG_DELETED", QueueSnapshot)
+	ns:On("TRAIT_CONFIG_LIST_UPDATED", QueueSnapshot)
+	ns:On("PLAYER_ENTERING_WORLD", QueueSnapshot)
+	QueueSnapshot()
+end
+
+---------------------------------------------------------------------------
 function MISC:Init()
 	InitGCD()
 	InitAPM()
 	InitDecor()
 	InitQuickBuy()
 	InitAuto()
+	InitTalents()
 end
 
 function MISC:Refresh()

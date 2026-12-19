@@ -260,6 +260,8 @@ local HEALER_CLASSES = { PRIEST = true, PALADIN = true, DRUID = true, SHAMAN = t
 ns.HEALER_CLASSES = HEALER_CLASSES
 
 function ns.CanHeal(unit)
+	local okP, isPlayer = pcall(UnitIsPlayer, unit)
+	if okP and readable(isPlayer) and not isPlayer then return false end
 	local ok, _, token = pcall(UnitClass, unit)
 	if not ok or not readable(token) or token == nil then return true end -- unknown: let the role sources decide
 	return HEALER_CLASSES[token] and true or false
@@ -1169,6 +1171,20 @@ function NP.DebugTarget()
 	show("show CC", cfg.showCC)
 	show("aura mode", cfg.auraMode)
 	show("only mine", cfg.auraOnlyMine)
+	show("is player", UnitIsPlayer(f.unit))
+	show("class", select(2, UnitClass(f.unit)))
+	show("healer cross shown", f.Healer and f.Healer:IsShown())
+	show("secret role layer shown", f.SecretRoles and f.SecretRoles:IsShown())
+	if f.SecretRoles then
+		show("secret role unit alpha", f.SecretRoles.unit and f.SecretRoles.unit:GetAlpha())
+		show("secret role text", f.SecretRoles.text and f.SecretRoles.text:GetText())
+	end
+	show("Roles.GetRole", ns.Roles and ns.Roles.GetRole(f.unit))
+	show("UnitGroupRolesAssigned", UnitGroupRolesAssigned(f.unit))
+	if ns.BGEnemies then
+		show("BGEnemies.RoleForUnit", ns.BGEnemies.RoleForUnit and ns.BGEnemies.RoleForUnit(f.unit))
+		show("BGEnemies.RawRoleForUnit", ns.BGEnemies.RawRoleForUnit and ns.BGEnemies.RawRoleForUnit(f.unit))
+	end
 end
 
 local function OnPlateRemoved(unit)

@@ -1,4 +1,4 @@
-# Stinkie UI 0.54.0
+# Stinkie UI 0.55.0
 
 Flat PvP UI for WoW: Midnight (12.1.7, Interface 120107) and WoW Forever (Interface 16001), from one build: unit, party, raid, boss, arena and battleground frames, nameplates, castbars, class resource bar, cooldown bars, chat, minimap, match history and more. No library dependencies.
 
@@ -73,6 +73,7 @@ Unzip so the folders are `World of Warcraft/_retail_/Interface/AddOns/StinkieUI/
 - **Boss Warnings**: the game's own boss warnings, switched on or off from Stinkie UI, with which ones show, your font, outline and a text size per warning level. Long warnings wrap instead of being cut off.
 - **Error Catcher** (replaces BugGrabber and BugSack): Lua errors from any addon are kept quietly instead of popping up. `/st errors` (or `/st e`) opens a window to read and copy them by session. Optional chat line, sound with its own volume, and opening the window on an error. Stinkie UI's own errors go into the support report (`/stinkie report`).
 - **Quick Buy** (replaces BuyEmAll): Shift + right click a vendor item to buy any number of it: type a number, use the arrows, or press Stack or Max. It shows the total cost. Options to skip the purchase confirmation and the warband bank "can no longer be refunded" question.
+- **Talent Loadouts** (Quality of Life): saves each character's talent loadouts automatically so you can copy them to another character of the same class (active spec at a time, with an option to overwrite matching names).
 
 Settings marked `*` need a reload.
 

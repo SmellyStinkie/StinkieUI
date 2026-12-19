@@ -2248,14 +2248,15 @@ flushErrors("queue column")
 -- 0.33
 ---------------------------------------------------------------------------
 -- healer cross never on classes without a healing spec
-local oldClass = UnitClass
+local oldClass, oldPlayer = UnitClass, UnitIsPlayer
+UnitIsPlayer = function() return true end
 UnitClass = function() return "Mage", "MAGE", 8 end
 check("mage can't heal", ns.CanHeal("nameplate1") == false)
 UnitClass = function() return "Priest", "PRIEST", 5 end
 check("priest can heal", ns.CanHeal("nameplate1") == true)
 UnitClass = function() return { __secret = true }, { __secret = true }, 0 end
 check("hidden class falls back to role sources", ns.CanHeal("nameplate1") == true)
-UnitClass = oldClass
+UnitClass, UnitIsPlayer = oldClass, oldPlayer
 
 -- queue: equal columns, N/A for unrated, unknown without a match
 MOCK.instanceType = "none"
@@ -2317,10 +2318,11 @@ check("vehicle exit ignores bar fade", ign == true)
 
 -- unticking a bar the preset hides: the choice survives a reload
 do
-	local db = ns.CopyDefaults(ns.defaults, { actionBars = { mouseover = { MainActionBar = false } } })
-	check("preset hides Action Bar 1", ns.defaults.actionBars.mouseover.MainActionBar == true)
+	check("preset does not auto-hide action bars", next(ns.defaults.actionBars.mouseover) == nil)
+	local fakeDefaults = { actionBars = { mouseover = { MainActionBar = true, MultiBarLeft = true } } }
+	local db = ns.CopyDefaults(fakeDefaults, { actionBars = { mouseover = { MainActionBar = false } } })
 	check("unticked bar stays unticked after reload", db.actionBars.mouseover.MainActionBar == false)
-	check("other preset bars keep their default", db.actionBars.mouseover.MultiBarLeft == true)
+	check("other default bars keep their default", db.actionBars.mouseover.MultiBarLeft == true)
 end
 
 -- lock buttons: the game's own setting
@@ -2773,10 +2775,16 @@ do
 	QA.Update()
 	check("corpse: marker shows", h:IsShown() and blizzard.Icon:GetAlpha() == 0)
 	check("corpse: named", h.Name:GetText() == "Your corpse", h.Name:GetText())
+	distance = nil
+	QA.Update()
+	check("corpse without distance: marker shows, no yards", h:IsShown() and h.Distance:GetText() == "", h.Distance:GetText())
 	kind = 1
 	inArea = false
 	QA.Update()
+	check("quest without distance: marker shows, no yards", h:IsShown() and h.Distance:GetText() == "", h.Distance:GetText())
 	check("alive again: back to the quest", h.Name:GetText() == "Quest 88", h.Name:GetText())
+	distance = 42.4
+	QA.Update()
 
 	-- a map pin or anything else: Blizzard's own marker comes back
 	kind = 2
@@ -5937,6 +5945,118 @@ do
 	rawset(C_NamePlate, "GetNamePlates", oldPlates)
 	for i = #saved, 1, -1 do rawset(_G, saved[i][1], saved[i][2]) end
 	flushErrors("important totem fallback")
+end
+
+-- non-player units (NPCs/pets) with a healing class never get a healer cross
+do
+	local oldIsPlayer, oldClass = UnitIsPlayer, UnitClass
+	UnitClass = function() return "Paladin", "PALADIN", 2 end
+	UnitIsPlayer = function() return false end
+	check("NPC paladin can't heal", ns.CanHeal("nameplate1") == false)
+	UnitIsPlayer = function() return true end
+	check("player paladin can heal", ns.CanHeal("nameplate1") == true)
+	UnitIsPlayer, UnitClass = oldIsPlayer, oldClass
+end
+
+-- talent loadout sync across characters of the same class
+do
+	local TS = ns.TalentSync
+	local saved = {}
+	local function stub(k, v) saved[#saved + 1] = { k, rawget(_G, k) }; rawset(_G, k, v) end
+	local configs = {
+		[267] = { 101 },
+		[265] = {},
+	}
+	local configInfo = {
+		[101] = { ID = 101, name = "PvP Shuffle" },
+	}
+	local nodes = {
+		[101] = {
+			[10] = { ranksPurchased = 1, activeEntry = { entryID = 1001 } },
+			[11] = { ranksPurchased = 2 },
+			[12] = { ranksPurchased = 0 },
+		},
+	}
+	local imported, nextID = {}, 200
+	local inCombat = false
+	stub("InCombatLockdown", function() return inCombat end)
+	stub("C_ClassTalents", {
+		GetConfigIDsBySpecID = function(sid) return configs[sid] or {} end,
+		GetTraitTreeForSpec = function(sid) return sid * 10 end,
+		CanEditTalents = function() return true end,
+		CanCreateNewConfig = function() return true end,
+		RequestNewConfig = function(name)
+			nextID = nextID + 1
+			configInfo[nextID] = { ID = nextID, name = name }
+			table.insert(configs[267], nextID)
+			nodes[nextID] = {}
+			C_Timer.After(0.05, function() TS.OnConfigCreated("TRAIT_CONFIG_CREATED", { ID = nextID }) end)
+			return true
+		end,
+		ImportLoadout = function(cid, entries, name)
+			imported[#imported + 1] = { cid = cid, name = name, count = #entries }
+			return true
+		end,
+	})
+	stub("C_Traits", {
+		GetConfigInfo = function(cid) return configInfo[cid] end,
+		GetTreeNodes = function() return { 10, 11, 12 } end,
+		GetNodeInfo = function(cid, nid) return nodes[cid] and nodes[cid][nid] end,
+	})
+	stub("C_SpecializationInfo", {
+		GetNumSpecializations = function() return 2 end,
+		GetSpecialization = function() return 1 end,
+		GetSpecializationInfo = function(i)
+			if i == 1 then return 267, "Destruction" end
+			return 265, "Affliction"
+		end,
+	})
+
+	local ok, count = TS.Snapshot()
+	check("talent snapshot saves active character's loadouts", ok and count == 1, count)
+	-- add another character of the same class (WARLOCK in mock)
+	StinkieUIDB.talentLoadouts.WARLOCK["Altlock - Area 52"] = {
+		updated = 100,
+		specs = {
+			[267] = {
+				name = "Destruction",
+				loadouts = {
+					{ name = "PvP Shuffle", entries = { { nodeID = 10, ranksPurchased = 1, selectionEntryID = 1001 } } },
+					{ name = "Blitz", entries = { { nodeID = 10, ranksPurchased = 1 }, { nodeID = 11, ranksPurchased = 2 } } },
+				},
+			},
+			[265] = {
+				name = "Affliction",
+				loadouts = { { name = "Aff Blitz", entries = { { nodeID = 10, ranksPurchased = 1 } } } },
+			},
+		},
+	}
+	local others = TS.OtherCharacters()
+	check("other characters of same class listed", #others == 1 and others[1].charKey == "Altlock - Area 52" and others[1].total == 3)
+
+	inCombat = true
+	local cok, cerr = TS.CopyFrom("Altlock - Area 52", true)
+	check("copy blocked in combat", not cok and cerr ~= nil)
+	inCombat = false
+
+	local doneJob
+	local started = TS.CopyFrom("Altlock - Area 52", true, function(j) doneJob = j end)
+	check("copy started", started == true)
+	for _ = 1, 6 do MOCK.Advance(0.2) end
+	check("copy updated existing and created missing", doneJob and doneJob.updated == 1 and doneJob.created == 1 and doneJob.failed == 0,
+		doneJob and (doneJob.updated .. "/" .. doneJob.created .. "/" .. doneJob.failed))
+	check("both loadouts imported", #imported == 2 and imported[1].cid == 101 and imported[2].name == "Blitz" and imported[2].count == 2)
+	check("mentions other specs to sync", doneJob and #doneJob.otherSpecs == 1)
+
+	-- overwrite = false skips matching names
+	imported, doneJob = {}, nil
+	TS.CopyFrom("Altlock - Area 52", false, function(j) doneJob = j end)
+	for _ = 1, 4 do MOCK.Advance(0.2) end
+	check("overwrite off skips matching loadouts", doneJob and doneJob.skipped == 2 and doneJob.updated == 0 and #imported == 0)
+
+	check("forget removes saved alt", TS.RemoveCharacter("Altlock - Area 52") and #TS.OtherCharacters() == 0)
+	for i = #saved, 1, -1 do rawset(_G, saved[i][1], saved[i][2]) end
+	flushErrors("talent loadout sync")
 end
 
 -- calls to names the mock doesn't know: any that match one of our own local functions means a

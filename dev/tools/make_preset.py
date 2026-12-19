@@ -97,6 +97,7 @@ HOLD = [
     ("errors", "sound"), ("errors", "chat"), ("errors", "volume"),
     ("queueInfo", "popSound"), ("queueInfo", "popSoundName"), ("queueInfo", "popVolume"),
     ("raid", "enabled"),
+    ("actionBars", "mouseover"),
 ]
 
 def remove(d, path):

@@ -1251,6 +1251,84 @@ local function BuildAutomationPage(page)
 	page:Check("Say in chat what was done", Getter(auto, "announce"), Setter(auto, "announce"))
 end
 
+local function BuildTalentsPage(page)
+	local TS = ns.TalentSync
+	local function tcfg() return ns.db.misc.talentSync end
+	local selected
+	local function PickDefault()
+		local list = TS and TS.OtherCharacters() or {}
+		if selected then
+			for _, item in ipairs(list) do
+				if item.charKey == selected then return selected end
+			end
+		end
+		selected = list[1] and list[1].charKey or nil
+		return selected
+	end
+
+	page:Column(1)
+	page:Header("Talent Loadout Sync")
+	page:Note("Saves every character's talent loadouts automatically so you can copy them to another character of the same class. The game only edits loadouts for your active spec, so switch specs and copy again for your other specs.", 72)
+	local dd = page:Dropdown("Copy from character", function()
+		local items = {}
+		for _, item in ipairs(TS and TS.OtherCharacters() or {}) do
+			items[#items + 1] = { item.charKey, item.charKey .. " (" .. item.total .. ")" }
+		end
+		if #items == 0 then items[1] = { "", "No other characters of this class saved" } end
+		return items
+	end, function() return PickDefault() or "" end, function(v)
+		selected = (v and v ~= "") and v or nil
+		page:SyncAll()
+	end)
+	page:Check("Overwrite loadouts with the same name", Getter(tcfg, "overwrite"), Setter(tcfg, "overwrite"))
+	page:Button("Copy active spec loadouts", function()
+		if not TS then return end
+		local who = PickDefault()
+		if not who then ns:Print("Log into another character of this class first so its loadouts are saved.") return end
+		local ok, err = TS.CopyFrom(who, tcfg().overwrite, function()
+			page:SyncAll()
+		end)
+		if not ok and err then ns:Print(err) end
+	end)
+	page:Button("Save this character's loadouts now", function()
+		if not TS then return end
+		local ok, n = TS.Snapshot()
+		if ok then
+			ns:Print("Saved " .. n .. " talent loadout" .. (n == 1 and "" or "s") .. " for " .. ns.CharKey() .. ".")
+		else
+			ns:Print("Talent loadouts aren't available on this game client.")
+		end
+		page:SyncAll()
+	end)
+	page:Button("Forget selected character", function()
+		if not TS then return end
+		local who = PickDefault()
+		if who and TS.RemoveCharacter(who) then
+			ns:Print("Forgot saved talent loadouts for " .. who .. ".")
+			selected = nil
+			page:SyncAll()
+		end
+	end)
+
+	page:Column(2)
+	page:Header("This character")
+	local myNote = page:Note("", 140)
+	myNote.Sync = function()
+		if TS and TS.Available() then TS.Snapshot() end
+		myNote:SetText(TS and TS.Summary(ns.CharKey()) or "Not available.")
+	end
+	page:Add(myNote)
+
+	page:Header("Selected character")
+	local otherNote = page:Note("", 140)
+	otherNote.Sync = function()
+		local who = PickDefault()
+		otherNote:SetText(who and (who .. "\n" .. TS.Summary(who)) or "Log into another character of the same class to save its loadouts here.")
+	end
+	page:Add(otherNote)
+	if dd and dd.Sync then dd.Sync() end
+end
+
 local function BuildErrorsPage(page)
 	local E = ns.Errors
 	local fallback = {}
@@ -2758,6 +2836,7 @@ local pages = {
 	{ "Quality of Life", children = {
 		{ "GCD History & APM", BuildMiscPage },
 		{ "Automation", BuildAutomationPage },
+		{ "Talent Loadouts", BuildTalentsPage },
 		{ "Quest Marker", BuildQuestMarkerPage },
 		{ "Cursor", BuildCursorPage },
 		{ "Error Catcher", BuildErrorsPage },

@@ -4,6 +4,7 @@
 -- that one jumps to a small oval around the middle of the screen as the spot goes off screen, which
 -- would drag the plate there for a moment. Blizzard's own diamond is hidden while the marker shows.
 local _, ns = ...
+local issecret = ns.issecret
 
 local QA = {}
 ns.QuestArrow = QA
@@ -34,6 +35,7 @@ end
 
 -- Smaller the further away, like a distant nameplate. A straight line between the two sizes.
 function QA.DistanceScale(yards)
+	if not yards or issecret(yards) then return 1 end
 	local t = math.max(0, math.min(1, (yards - NEAR_YARDS) / (FAR_YARDS - NEAR_YARDS)))
 	return 1 - t * (1 - FAR_SCALE)
 end
@@ -53,7 +55,8 @@ end
 -- you move. A finished quest still points at wherever it's turned in.
 function QA.InQuestArea(questID)
 	if questID == CORPSE or C_QuestLog.IsComplete(questID) then return false end
-	if C_Navigation.GetDistance() < cfg().hideYards then return true end
+	local yards = C_Navigation.GetDistance()
+	if yards and not issecret(yards) and yards < cfg().hideYards then return true end
 	local M = C_Minimap
 	return (M and M.IsInsideQuestBlob and M.IsInsideQuestBlob(questID)) and true or false
 end
@@ -167,8 +170,13 @@ function QA.Update(settle)
 		LayoutMarker(clamped)
 	end
 	local yards = C_Navigation.GetDistance()
-	h.Distance:SetText(math.floor(yards + 0.5) .. " yd")
-	h:SetScale(clamped and 1 or QA.DistanceScale(yards)) -- the edge arrow stays easy to see
+	if yards and not issecret(yards) then
+		h.Distance:SetText(math.floor(yards + 0.5) .. " yd")
+		h:SetScale(clamped and 1 or QA.DistanceScale(yards)) -- the edge arrow stays easy to see
+	else
+		h.Distance:SetText("")
+		h:SetScale(1)
+	end
 	if clamped then QA.UpdateEdge() end
 	if target ~= QA.target then
 		QA.target = target
@@ -180,7 +188,7 @@ end
 -- /stinkie quest: each thing the marker needs, in order, as the game reports it
 function QA.Debug()
 	local function show(label, v)
-		if ns.issecret(v) then v = "<secret>" end
+		if issecret(v) then v = "<secret>" end
 		ns:Print(label .. ": " .. tostring(v))
 	end
 	local f, N, S = _G.SuperTrackedFrame, C_Navigation, C_SuperTrack

@@ -729,6 +729,10 @@ ns.defaults = {
 			hideErrors = false, -- red messages like "Not enough mana"
 			announce = true,
 		},
+		-- copy talent loadouts between characters of the same class
+		talentSync = {
+			overwrite = true, -- update an existing loadout if it already has the same name
+		},
 	},
 	cursor = {
 		-- size: cursorSizePreferred (-1 default, 0..4 = 32/48/64/96/128); read from the game on first load

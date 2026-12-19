@@ -1,5 +1,11 @@
 # Stinkie UI changelog
 
+## 0.55.0
+- Talent Loadouts (Quality of Life): copy saved talent loadouts between characters of the same class. Every character snapshots its loadouts automatically; pick another character of your class under Quality of Life > Talent Loadouts to copy your active spec's loadouts (with an option to overwrite matching names).
+- Action Bars: new setups no longer auto-hide action bars by default. Existing profiles keep their settings.
+- Quest Marker: fixed Lua errors when the game reports no distance for the tracked quest or your corpse.
+- Nameplates: non-player units (NPCs and pets) can no longer receive a healer cross, and `/st plates` now reports role detection details on your target for troubleshooting.
+
 ## 0.54.0
 - Nameplates: in rated PvP where the game hides unit names and NPC IDs, enemy totems (Grounding, Tremor, Psyfiend...) are now highlighted while "Guardians / minor pets" is off. On by default, with a toggle under Nameplates > Auras & Important Units. Also fixed the glowing aura marker on important units when the game hides whether a unit is a player.
 - Minimap: fixed "Hide header art" on patch 12.1.7, included the new event button under "Hide buttons", and prevented a hidden zone-text bar from briefly reappearing after loading screens.
