@@ -216,6 +216,11 @@ function Side:UpdateBuffs(row)
 	if row.Atonement then
 		ns.SetAuraUnit(row.Atonement, c.atonement and BG.IsPriest() and unit or nil)
 	end
+	if row.DispelTint then
+		local on = c.dispelColor and unit ~= nil and not row.preview
+		ns.SetAuraUnit(row.DispelTint, on and unit or nil)
+		row.DispelTint:SetShown(on)
+	end
 	if not row.Buffs then return end
 	ns.SetAuraUnit(row.Buffs, c.buffs and unit or nil)
 end
@@ -520,6 +525,9 @@ function Side:CreateRow(i)
 
 	-- teammates: their buffs, through the same container, so it keeps working in live matches
 	if not self.enemy then
+		row.DispelTint = ns.CreateDispelTint(row, health, c.width, c.height)
+		ns.SetAuraUnit(row.DispelTint, nil)
+		row.DispelTint:Hide()
 		row.Buffs = ns.CreateAuraContainer(row, { { filter = BG.BuffFilter(c), max = c.buffMax } }, {
 			size = c.buffSize, spacing = 2, anchor = "TOPLEFT", growthX = "RIGHT", growthY = "DOWN",
 			maxWidth = (c.buffSize + 2) * BG.MAX_BUFFS, disableMouse = true,
@@ -622,6 +630,9 @@ function Side:LayoutRow(row)
 		row.SUIOrbStacks = nil
 	end
 
+	if row.DispelTint then
+		ns.ResizeDispelTint(row.DispelTint, c.width, c.height)
+	end
 	if row.Buffs then
 		-- beyond the carrier and stack icons when they're on the same side
 		local past = c.carrierSide == c.buffSide and (cs + c.stackSize + 5) or 0

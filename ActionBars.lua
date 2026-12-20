@@ -188,6 +188,19 @@ local function BarHovered(bar)
 	return false
 end
 
+-- Whether ticked mouseover bars should hide right now (always, or only under chosen conditions).
+function AB.ShouldFadeNow(cfg)
+	cfg = cfg or ns.db.actionBars
+	if cfg.fadeWhen ~= "conditions" then return true end
+	if cfg.fadeCombat and UnitAffectingCombat("player") then return true end
+	local _, kind = IsInInstance()
+	if cfg.fadeArena and kind == "arena" then return true end
+	if cfg.fadeBG and kind == "pvp" then return true end
+	if cfg.fadeDungeon and kind == "party" then return true end
+	if cfg.fadeRaid and kind == "raid" then return true end
+	return false
+end
+
 local function UpdateFade()
 	local cfg = ns.db.actionBars
 	-- no bar set to mouseover and none left faded: nothing to do
@@ -196,12 +209,13 @@ local function UpdateFade()
 	for _, v in pairs(cfg.mouseover) do if v then anyMouseover = true break end end
 	if not anyMouseover and not AB.anyFaded then return end
 	AB.anyFaded = anyMouseover
+	local shouldFade = AB.ShouldFadeNow(cfg)
 	local editing = EditModeManagerFrame and EditModeManagerFrame.IsEditModeActive and EditModeManagerFrame:IsEditModeActive()
 	for _, def in ipairs(AB.BARS) do
 		local bar = GetBar(def[1])
 		if bar then
 			local alpha = 1
-			if cfg.mouseover[def[1]] and not editing and not ns.unlocked and not BarHovered(bar) then
+			if cfg.mouseover[def[1]] and shouldFade and not editing and not ns.unlocked and not BarHovered(bar) then
 				alpha = cfg.fadeAlpha or 0
 			end
 			if bar:GetAlpha() ~= alpha then bar:SetAlpha(alpha) end

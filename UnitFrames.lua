@@ -544,6 +544,9 @@ function UF:Init()
 			if cfg.auras and cfg.auras.enabled then
 				BuildAuras(f, cfg.auras, cfg)
 			end
+			if unit == "player" then
+				f.DispelTint = ns.CreateDispelTint(f, f.Health, cfg.width, cfg.height)
+			end
 
 			if cfg.castbar and cfg.castbar.enabled then
 				ns:HideBlizzardCastbar(unit)
@@ -578,6 +581,12 @@ function UF:Refresh()
 			f:SetScale(ns.db.scale)
 			UF.Layout(f, cfg)
 			ns:ApplyPoint(f, cfg.point)
+			if f.DispelTint then
+				ns.ResizeDispelTint(f.DispelTint, cfg.width, cfg.height)
+				local on = cfg.dispelColor and true or false
+				ns.SetAuraUnit(f.DispelTint, on and unit or nil)
+				f.DispelTint:SetShown(on)
+			end
 			if f.Auras then
 				local a = cfg.auras
 				f.Auras:ClearAllPoints()

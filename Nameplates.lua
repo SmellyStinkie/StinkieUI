@@ -219,6 +219,7 @@ local function UpdateSecretRole(f, color)
 	if not f.friendly and InArena() and U and U.UpdateArenaOpponentSpecDisplay then
 		for i = 1, 5 do
 			local tex = roles.arena[i]
+			tex:SetTexture(nil)
 			tex:SetVertexColor(color[1], color[2], color[3], 1)
 			if pcall(U.UpdateArenaOpponentSpecDisplay, { roleIcon = tex }, i, ARENA_ROLE_MAP) then
 				local ok, same = pcall(UnitIsUnit, unit, "arena" .. i)
@@ -1173,11 +1174,19 @@ function NP.DebugTarget()
 	show("only mine", cfg.auraOnlyMine)
 	show("is player", UnitIsPlayer(f.unit))
 	show("class", select(2, UnitClass(f.unit)))
+	show("CanHeal", ns.CanHeal(f.unit))
+	show("in arena", InArena())
 	show("healer cross shown", f.Healer and f.Healer:IsShown())
 	show("secret role layer shown", f.SecretRoles and f.SecretRoles:IsShown())
 	if f.SecretRoles then
 		show("secret role unit alpha", f.SecretRoles.unit and f.SecretRoles.unit:GetAlpha())
 		show("secret role text", f.SecretRoles.text and f.SecretRoles.text:GetText())
+		local a = {}
+		for i = 1, 5 do
+			local t = f.SecretRoles.arena and f.SecretRoles.arena[i]
+			a[i] = t and tostring(t:GetAlpha()) or "nil"
+		end
+		show("secret role arena alphas", table.concat(a, ", "))
 	end
 	show("Roles.GetRole", ns.Roles and ns.Roles.GetRole(f.unit))
 	show("UnitGroupRolesAssigned", UnitGroupRolesAssigned(f.unit))

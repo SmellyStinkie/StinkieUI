@@ -280,6 +280,7 @@ local function BuildAuras(f)
 	f.DispelGlow = ns.CreateAuraContainer(f, { { filter = F.dispellable, max = 1 } },
 		{ outlineOnly = true, outlineWidth = c.width, outlineHeight = f.SUIHeight or c.height,
 			size = c.height, spacing = 0, anchor = "TOPLEFT", growthX = "RIGHT", growthY = "DOWN", maxWidth = c.width + 1 })
+	f.DispelTint = ns.CreateDispelTint(f, f.Health, c.width, f.SUIHeight or c.height)
 	Raid.PlaceAuras(f)
 end
 
@@ -304,6 +305,11 @@ function Raid.PlaceAuras(f)
 	f.Defensives:SetPoint("CENTER", f.Health, "CENTER", 0, 0)
 	f.DispelGlow:ClearAllPoints()
 	f.DispelGlow:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
+	if f.DispelTint then
+		f.DispelTint:ClearAllPoints()
+		f.DispelTint:SetPoint("TOPLEFT", f.Health, "TOPLEFT", 0, 0)
+		ns.ResizeDispelTint(f.DispelTint, cfg().width, f.SUIHeight or cfg().height)
+	end
 end
 
 local function WatchAuras(f)
@@ -318,6 +324,7 @@ local function WatchAuras(f)
 	watch(f.Buffs, c.buffs)
 	watch(f.Defensives, c.defensiveIcon)
 	watch(f.DispelGlow, c.dispelHighlight)
+	watch(f.DispelTint, c.dispelColor)
 	-- "dispellable only" keeps crowd control and what you can dispel, and drops the rest
 	ns.SetAuraGroupEnabled(f.Debuffs, 3, c.debuffs == "all")
 end

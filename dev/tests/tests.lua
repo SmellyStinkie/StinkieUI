@@ -6059,6 +6059,67 @@ do
 	flushErrors("talent loadout sync")
 end
 
+-- dispel health bar color tint on friendly unit frames
+do
+	local uf = ns.UF.frames.player
+	check("player frame has dispel tint, off by default", uf and uf.DispelTint ~= nil and ns.defaults.units.player.dispelColor == false and not uf.DispelTint:IsShown())
+	ns.db.units.player.dispelColor = true
+	ns.UF:Refresh()
+	check("player dispel tint shows when enabled", uf.DispelTint:IsShown())
+	ns.db.units.player.dispelColor = false
+	ns.UF:Refresh()
+	check("player dispel tint hides when disabled", not uf.DispelTint:IsShown())
+
+	local pf = ns.Party.frames[1]
+	check("party frame has dispel tint, off by default", pf and pf.DispelTint ~= nil and ns.defaults.party.dispelColor == false)
+	check("raid default dispelColor off", ns.defaults.raid.dispelColor == false)
+	check("bgAllies default dispelColor off", ns.defaults.bgAllies.dispelColor == false)
+	flushErrors("dispel health tint")
+end
+
+-- action bar conditional hide (combat / arena / BG / dungeon / raid)
+do
+	local AB = ns.ActionBars
+	local c = ns.db.actionBars
+	local oldCombat, oldInst = UnitAffectingCombat, MOCK.instanceType
+	local combat = false
+	UnitAffectingCombat = function() return combat end
+	MOCK.instanceType = "none"
+
+	c.fadeWhen = "always"
+	check("always fades everywhere", AB.ShouldFadeNow(c) == true)
+
+	c.fadeWhen = "conditions"
+	c.fadeCombat, c.fadeArena, c.fadeBG, c.fadeDungeon, c.fadeRaid = false, false, false, false, false
+	check("conditions with none ticked: stays visible", AB.ShouldFadeNow(c) == false)
+
+	c.fadeCombat = true
+	check("combat condition: visible out of combat", AB.ShouldFadeNow(c) == false)
+	combat = true
+	check("combat condition: fades in combat", AB.ShouldFadeNow(c) == true)
+	combat = false
+	c.fadeCombat = false
+
+	c.fadeArena = true
+	MOCK.instanceType = "arena"
+	check("arena condition: fades in arena", AB.ShouldFadeNow(c) == true)
+	MOCK.instanceType = "pvp"
+	check("arena condition: visible in BG", AB.ShouldFadeNow(c) == false)
+	c.fadeBG = true
+	check("BG condition: fades in BG", AB.ShouldFadeNow(c) == true)
+	MOCK.instanceType = "party"
+	c.fadeDungeon = true
+	check("dungeon condition: fades in dungeon", AB.ShouldFadeNow(c) == true)
+	MOCK.instanceType = "raid"
+	c.fadeRaid = true
+	check("raid condition: fades in raid", AB.ShouldFadeNow(c) == true)
+
+	c.fadeWhen = "always"
+	c.fadeCombat, c.fadeArena, c.fadeBG, c.fadeDungeon, c.fadeRaid = false, false, false, false, false
+	UnitAffectingCombat, MOCK.instanceType = oldCombat, oldInst
+	flushErrors("action bar hide conditions")
+end
+
 -- calls to names the mock doesn't know: any that match one of our own local functions means a
 -- function used before (or outside) its definition, which is a real error in the game
 local locals = {}

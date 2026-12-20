@@ -49,9 +49,16 @@ for _, e in ipairs({ "ADDON_RESTRICTION_STATE_CHANGED", "PLAYER_ENTERING_WORLD",
 	ns:On(e, FlushSoon)
 end
 
--- An aura "icon" that's only an outline in the debuff's dispel color, the size of the frame it's
--- on: nothing else is drawn. Blizzard's code picks the color, so it works while aura details are
--- hidden from addons.
+ns.DISPEL_COLORS = {
+	Magic = { 0.20, 0.60, 1.00 },
+	Curse = { 0.60, 0.00, 1.00 },
+	Disease = { 0.60, 0.40, 0.00 },
+	Poison = { 0.00, 0.60, 0.00 },
+}
+
+-- An aura "icon" that's only an outline (or full-bar color tint) in the debuff's dispel color,
+-- the size of the frame it's on: nothing else is drawn. Blizzard's code picks the color, so it
+-- works while aura details are hidden from addons.
 local function StyleOutlineBody(opts, button)
 	local w, h = opts.outlineWidth or 1, opts.outlineHeight or 1
 	button:SetSize(w, h)
@@ -62,14 +69,31 @@ local function StyleOutlineBody(opts, button)
 	icon:SetAlpha(0)
 	button.Icon = icon
 	button:SetIcon(icon)
-	local border = button:CreateTexture(nil, "OVERLAY")
-	border:SetAllPoints()
-	button.DispelBorder = border
-	button:AddDispelTypeTexture(border, {
-		style = Enum.CustomAuraButtonDispelTypeTextureStyle.Border,
-		showWhenHarmful = true,
-		showWhenHelpful = false,
-	})
+	if opts.tintOnly then
+		local a = opts.tintAlpha or 0.55
+		button.DispelTints = {}
+		for kind, col in pairs(ns.DISPEL_COLORS) do
+			local tex = button:CreateTexture(nil, "OVERLAY")
+			tex:SetAllPoints()
+			tex:SetVertexColor(col[1], col[2], col[3], a)
+			button:AddDispelTypeTexture(tex, {
+				style = Enum.CustomAuraButtonDispelTypeTextureStyle.CustomAsset,
+				showWhenHarmful = true,
+				showWhenHelpful = false,
+				customDispelAssetMap = { [kind] = { asset = ns.FLAT } },
+			})
+			button.DispelTints[kind] = tex
+		end
+	else
+		local border = button:CreateTexture(nil, "OVERLAY")
+		border:SetAllPoints()
+		button.DispelBorder = border
+		button:AddDispelTypeTexture(border, {
+			style = Enum.CustomAuraButtonDispelTypeTextureStyle.Border,
+			showWhenHarmful = true,
+			showWhenHelpful = false,
+		})
+	end
 	local owner = opts.owner
 	if owner then
 		owner.SUIButtons = owner.SUIButtons or {}
@@ -78,7 +102,7 @@ local function StyleOutlineBody(opts, button)
 end
 
 local function StyleButtonBody(size, opts, button)
-	if opts.outlineOnly then return StyleOutlineBody(opts, button) end
+	if opts.outlineOnly or opts.tintOnly then return StyleOutlineBody(opts, button) end
 	button:SetSize(size, size)
 	button.SUISize = size -- our own record: an aura button's GetWidth can be a secret value
 	button:EnableMouse(not opts.disableMouse)
@@ -289,6 +313,30 @@ function ns.RestyleAuraButtons(container, glowCfg, size, assistCountdown)
 		for _, b in ipairs(container.SUIButtons) do
 			local ok, err = pcall(RestyleOne, b, glowCfg, size, assistCountdown)
 			if not ok then ns.Error(err); return end
+		end
+	end)
+end
+
+-- Full-bar dispel color overlay over a health bar (Magic/Curse/Disease/Poison).
+function ns.CreateDispelTint(parent, healthBar, width, height, alpha)
+	local container = ns.CreateAuraContainer(parent, { { filter = "HARMFUL|RAID_PLAYER_DISPELLABLE", max = 1 } }, {
+		tintOnly = true, tintAlpha = alpha or 0.55,
+		outlineWidth = width, outlineHeight = height,
+		size = height, spacing = 0, anchor = "TOPLEFT", growthX = "RIGHT", growthY = "DOWN",
+		maxWidth = width + 1,
+	})
+	container:SetFrameLevel(healthBar:GetFrameLevel() + 2)
+	container:SetPoint("TOPLEFT", healthBar, "TOPLEFT", 0, 0)
+	return container
+end
+
+function ns.ResizeDispelTint(container, width, height)
+	if not container then return end
+	container:SetFlowLayoutMaximumLineSize(width + 1)
+	if not container.SUIButtons then return end
+	ns.WhenAurasOpen(container, function()
+		for _, b in ipairs(container.SUIButtons) do
+			pcall(b.SetSize, b, width, height)
 		end
 	end)
 end

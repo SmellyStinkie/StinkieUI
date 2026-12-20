@@ -1,5 +1,10 @@
 # Stinkie UI changelog
 
+## 0.56.0
+- Friendly unit frames (Player, Party, Raid, Battleground Allies): new "Color health bar when dispellable" option tints the health bar in the debuff's dispel color (Magic blue, Curse purple, Disease brown, Poison green) whenever you can dispel it. Off by default.
+- Action Bars: ticked mouseover bars can now hide only under chosen conditions (in combat, arena, battlegrounds, dungeons or raids) instead of always.
+- Nameplates: cleared stale arena role textures between rounds so a healer cross from a previous Solo Shuffle round can't linger on a DPS slot, and expanded `/st auras` with arena role diagnostics.
+
 ## 0.55.0
 - Talent Loadouts (Quality of Life): copy saved talent loadouts between characters of the same class. Every character snapshots its loadouts automatically; pick another character of your class under Quality of Life > Talent Loadouts to copy your active spec's loadouts (with an option to overwrite matching names).
 - Action Bars: new setups no longer auto-hide action bars by default. Existing profiles keep their settings.

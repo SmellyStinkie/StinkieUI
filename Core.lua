@@ -317,6 +317,7 @@ ns.defaults = {
 	units = {
 		player = unit({
 			width = 150, height = 24, showPower = false, powerHeight = 6,
+			dispelColor = false, -- tint the health bar when you have a debuff you can dispel
 			point = { "BOTTOM", -230, 240 },
 			castbar = castbar(true, 220, 18, { "BOTTOM", 0, 190 }, 12),
 		}),
@@ -358,6 +359,7 @@ ns.defaults = {
 		showPlayer = false,
 		trinketSide = "LEFT", -- trinket + defensives side; crowd control sits on the other side
 		ccIcon = true, defensiveIcon = true, dispelIcons = true,
+		dispelColor = false, -- tint the health bar in the dispel color when a dispellable debuff is on them
 		ccSize = 0, -- 0 = frame height
 		ccMax = 2,
 		dispelPosition = "BELOW", -- BELOW (row under the frame) | SIDE (after the CC icons) | HEALTH (the health bar's bottom left corner)
@@ -586,6 +588,7 @@ ns.defaults = {
 		stacks = true, stackSize = 20,
 		buffs = false, buffsMine = false, -- buffs beside each ally; only the ones you cast
 		buffMax = 4, buffSize = 18, buffSide = "RIGHT",
+		dispelColor = false, -- tint the health bar in the dispel color when a dispellable debuff is on them
 		atonement = true, atonementSize = 0, -- your Atonement on the row (Priests only); 0 = fits the row
 		atonementAnchor = "CENTER", atonementX = 0, atonementY = 0, -- LEFT | CENTER | RIGHT inside the row
 		header = true,
@@ -630,6 +633,12 @@ ns.defaults = {
 		countStyle = text(12),
 		macroStyle = text(10),
 		mouseover = {}, -- bar name -> true: hidden until the mouse is over it
+		fadeWhen = "always", -- always | conditions (only hide under the ticked conditions below)
+		fadeCombat = false,
+		fadeArena = false,
+		fadeBG = false,
+		fadeDungeon = false,
+		fadeRaid = false,
 		fadeAlpha = 0,
 		cooldownNumbers = true, -- countdown numbers on the buttons (overrides the game's own setting)
 		cooldownScale = 1,      -- size of those numbers relative to the button
@@ -809,6 +818,7 @@ ns.defaults = {
 		buffs = true, buffSize = 14, buffMax = 3,
 		defensiveIcon = true, defensiveSize = 20,
 		dispelHighlight = true,
+		dispelColor = false, -- tint the health bar in the dispel color when a dispellable debuff is on them
 		privateAuras = true, privateSize = 18, privateMax = 2, -- boss debuffs the game draws itself
 		auraTooltips = false, -- on: icons show tooltips but take clicks meant for the player
 		vehicles = true,
