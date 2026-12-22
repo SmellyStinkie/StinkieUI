@@ -80,7 +80,7 @@ local function StyleOutlineBody(opts, button)
 				style = Enum.CustomAuraButtonDispelTypeTextureStyle.CustomAsset,
 				showWhenHarmful = true,
 				showWhenHelpful = false,
-				customDispelAssetMap = { [kind] = { asset = ns.FLAT } },
+				customDispelAssetMap = { [kind] = { asset = ns.TEXTURE } },
 			})
 			button.DispelTints[kind] = tex
 		end

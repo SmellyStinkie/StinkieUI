@@ -178,13 +178,18 @@ local function Overlay(button, side)
 	-- drains toward the bottom of the icon as the item wears out
 	local dura = button:CreateTexture(nil, "OVERLAY", nil, 6)
 	dura:SetWidth(2)
+	local duraText = ns.CreateText(button, 10, side == "RIGHT" and "RIGHT" or "LEFT")
 	if side == "RIGHT" then
 		dura:SetPoint("BOTTOMLEFT", button, "BOTTOMRIGHT", 1, 0)
+		duraText:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", -1, 1)
 	else
 		dura:SetPoint("BOTTOMRIGHT", button, "BOTTOMLEFT", -1, 0)
+		duraText:SetPoint("BOTTOMLEFT", button, "BOTTOMLEFT", 1, 1)
 	end
 	dura:Hide()
+	duraText:Hide()
 	o.dura = dura
+	o.duraText = duraText
 	button.SUISheet = o
 	return o
 end
@@ -204,14 +209,33 @@ end
 local function UpdateDurability(o, unit, slot)
 	local c = cfg()
 	if not o.dura then return end
-	if not (c.enabled and c.durability and unit == "player" and GetInventoryItemDurability) then o.dura:Hide() return end
+	if not (c.enabled and c.durability and unit == "player" and GetInventoryItemDurability) then
+		o.dura:Hide()
+		if o.duraText then o.duraText:Hide() end
+		return
+	end
 	local cur, max = GetInventoryItemDurability(slot)
-	if not (readable(cur) and readable(max) and max and max > 0) then o.dura:Hide() return end
-	local r, g, b = CS.DurabilityColor(cur / max)
+	if not (readable(cur) and readable(max) and max and max > 0) then
+		o.dura:Hide()
+		if o.duraText then o.duraText:Hide() end
+		return
+	end
+	local frac = cur / max
+	local r, g, b = CS.DurabilityColor(frac)
 	o.dura:SetColorTexture(r, g, b, 1)
 	o.dura:SetWidth(c.durabilityWidth or 2)
-	o.dura:SetHeight(CS.DurabilityHeight(cur / max, o.dura:GetParent():GetHeight() or 0))
+	o.dura:SetHeight(CS.DurabilityHeight(frac, o.dura:GetParent():GetHeight() or 0))
 	o.dura:Show()
+	if o.duraText then
+		if c.durabilityText then
+			ns.SetFont(o.duraText, 10, "OUTLINE")
+			o.duraText:SetText(math.floor(frac * 100 + 0.5) .. "%")
+			o.duraText:SetTextColor(r, g, b)
+			o.duraText:Show()
+		else
+			o.duraText:Hide()
+		end
+	end
 end
 CS.UpdateDurability = UpdateDurability
 

@@ -1,4 +1,4 @@
-# Stinkie UI 0.56.0
+# Stinkie UI 0.57.0
 
 Flat PvP UI for WoW: Midnight (12.1.7, Interface 120107) and WoW Forever (Interface 16001), from one build: unit, party, raid, boss, arena and battleground frames, nameplates, castbars, class resource bar, cooldown bars, chat, minimap, match history and more. No library dependencies.
 

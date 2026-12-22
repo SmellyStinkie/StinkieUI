@@ -1,5 +1,13 @@
 # Stinkie UI changelog
 
+## 0.57.0
+- Options: new **Preview** button in the top header (and `/st preview`) unlocks all draggable boxes and turns on test previews across every module at once so you can arrange your whole UI in one pass.
+- Player frame: power bar now shows by default for new setups, and Druid forms (Bear Rage, Cat Energy, etc.) update immediately on shapeshift. Added an option under Unit Frames > Player to show a Druid mana bar under the frame in all forms.
+- Action Bars: per-bar settings (select any bar to set Show / Mouseover / Hide, its own combat / out-of-combat / arena / BG / dungeon / raid conditions, faded opacity and bar scale), plus a dedicated action bar font choice, button border thickness, and keybind / count / macro text offset sliders.
+- Character Sheet: new option to show each item's durability percentage right beside its durability line.
+- Friendly unit frames: fixed an error on login when initializing the new dispel health-bar tint.
+- `/st taint`: now skips forbidden/secret Blizzard sub-tables instead of erroring during a scan.
+
 ## 0.56.0
 - Friendly unit frames (Player, Party, Raid, Battleground Allies): new "Color health bar when dispellable" option tints the health bar in the debuff's dispel color (Magic blue, Curse purple, Disease brown, Poison green) whenever you can dispel it. Off by default.
 - Action Bars: ticked mouseover bars can now hide only under chosen conditions (in combat, arena, battlegrounds, dungeons or raids) instead of always.

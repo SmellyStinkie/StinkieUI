@@ -39,9 +39,45 @@ end
 function UF.UpdatePower(f, immediate)
 	if not f.Power:IsShown() then return end
 	local u = f.unit
-	f.Power:SetMinMaxValues(0, UnitPowerMax(u))
-	f.Power:SetValue(UnitPower(u), (f.smooth and not immediate) and SMOOTH or IMMEDIATE)
+	local pt = UnitPowerType(u)
+	if not ns.issecret(pt) and pt ~= nil then
+		f.Power:SetMinMaxValues(0, UnitPowerMax(u, pt))
+		f.Power:SetValue(UnitPower(u, pt), (f.smooth and not immediate) and SMOOTH or IMMEDIATE)
+	else
+		f.Power:SetMinMaxValues(0, UnitPowerMax(u))
+		f.Power:SetValue(UnitPower(u), (f.smooth and not immediate) and SMOOTH or IMMEDIATE)
+	end
 	f.Power:SetStatusBarColor(ns.GetPowerColor(u))
+end
+
+-- Druids: optional mana bar docked under the player frame so mana stays visible in Bear / Cat /
+-- Travel form (hides in Caster form when the main power bar is already showing mana).
+function UF.UpdateDruidMana(f, immediate)
+	local dm = f.DruidMana
+	if not dm then return end
+	local cfg = ns.db.units.player
+	local _, class = UnitClass("player")
+	if not (cfg and cfg.druidMana and not ns.issecret(class) and class == "DRUID") then
+		dm:Hide()
+		return
+	end
+	local manaType = Enum and Enum.PowerType and Enum.PowerType.Mana or 0
+	local pt = UnitPowerType("player")
+	if cfg.showPower and cfg.powerHeight > 0 and not ns.issecret(pt) and pt == manaType then
+		dm:Hide()
+		return
+	end
+	local max = UnitPowerMax("player", manaType)
+	if not ns.IsUsable(max) or not max or max <= 0 then
+		dm:Hide()
+		return
+	end
+	local cur = UnitPower("player", manaType)
+	local c = PowerBarColor and PowerBarColor.MANA or { r = 0, g = 0.45, b = 1 }
+	dm:SetStatusBarColor(c.r, c.g, c.b)
+	dm:SetMinMaxValues(0, max)
+	dm:SetValue(cur, (f.smooth and not immediate) and SMOOTH or IMMEDIATE)
+	dm:Show()
 end
 
 function UF.UpdateName(f)
@@ -135,6 +171,7 @@ function UF.UpdateAll(f)
 	UF.UpdateHealthColor(f)
 	UF.UpdateHealth(f, true) -- full refresh (new target, focus, roster): snap, don't animate
 	UF.UpdatePower(f, true)
+	if f.DruidMana then UF.UpdateDruidMana(f, true) end
 	UF.UpdateName(f)
 	UF.UpdateLevel(f)
 	UF.UpdateLeader(f)
@@ -167,8 +204,10 @@ local function OnEvent(f, event, unit)
 		or event == "UNIT_HEAL_PREDICTION" or event == "UNIT_HEAL_ABSORB_AMOUNT_CHANGED" then -- (raid frames ask for these two)
 		UF.UpdateHealth(f)
 		if event == "UNIT_HEALTH" then UF.UpdateHealthColor(f) end
-	elseif event == "UNIT_POWER_FREQUENT" or event == "UNIT_MAXPOWER" or event == "UNIT_DISPLAYPOWER" then
-		UF.UpdatePower(f)
+	elseif event == "UNIT_POWER_FREQUENT" or event == "UNIT_MAXPOWER" or event == "UNIT_DISPLAYPOWER" or event == "UPDATE_SHAPESHIFT_FORM" then
+		local snap = event == "UNIT_DISPLAYPOWER" or event == "UPDATE_SHAPESHIFT_FORM"
+		UF.UpdatePower(f, snap)
+		if f.DruidMana then UF.UpdateDruidMana(f, snap) end
 	elseif event == "UNIT_NAME_UPDATE" then
 		UF.UpdateName(f)
 	elseif event == "UNIT_LEVEL" then
@@ -202,6 +241,7 @@ function UF.RegisterUnitEvents(f)
 		f:RegisterUnitEvent(e, u)
 	end
 	f:RegisterEvent("PARTY_LEADER_CHANGED")
+	if u == "player" then f:RegisterEvent("UPDATE_SHAPESHIFT_FORM") end
 	if u == "target" then f:RegisterEvent("PLAYER_TARGET_CHANGED") end
 	if u == "focus" then f:RegisterEvent("PLAYER_FOCUS_CHANGED") end
 	if u == "target" or u == "focus" then f:RegisterUnitEvent("UNIT_CLASSIFICATION_CHANGED", u) end
@@ -546,6 +586,10 @@ function UF:Init()
 			end
 			if unit == "player" then
 				f.DispelTint = ns.CreateDispelTint(f, f.Health, cfg.width, cfg.height)
+				local dm = ns.CreateBar(f)
+				ns.CreateBackdrop(dm)
+				dm:Hide()
+				f.DruidMana = dm
 			end
 
 			if cfg.castbar and cfg.castbar.enabled then
@@ -586,6 +630,16 @@ function UF:Refresh()
 				local on = cfg.dispelColor and true or false
 				ns.SetAuraUnit(f.DispelTint, on and unit or nil)
 				f.DispelTint:SetShown(on)
+			end
+			if f.DruidMana then
+				local px = ns.Pixel(f)
+				local dm = f.DruidMana
+				dm:ClearAllPoints()
+				dm:SetPoint("TOPLEFT", f, "BOTTOMLEFT", 0, -px * 2)
+				dm:SetPoint("TOPRIGHT", f, "BOTTOMRIGHT", 0, -px * 2)
+				dm:SetHeight(cfg.druidManaHeight or 5)
+				ns.UpdateBackdrop(dm)
+				UF.UpdateDruidMana(f, true)
 			end
 			if f.Auras then
 				local a = cfg.auras

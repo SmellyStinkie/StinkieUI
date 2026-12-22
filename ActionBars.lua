@@ -50,25 +50,33 @@ local function StripArt(b)
 	end
 end
 
+local function ApplyBarText(fs, style, cfg)
+	ns.ApplyText(fs, style)
+	if cfg.font and cfg.font ~= "" then
+		local path = ns.GetFontPath(cfg.font)
+		local flags = ns.OutlineFlags(style.outline)
+		pcall(fs.SetFont, fs, path, style.size or 12, flags)
+	end
+end
+
 local function StyleText(b)
 	local cfg = ns.db.actionBars
 	if b.HotKey then
-		local st = cfg.hotkeyStyle
-		ns.ApplyText(b.HotKey, st)
+		ApplyBarText(b.HotKey, cfg.hotkeyStyle, cfg)
 		b.HotKey:ClearAllPoints()
-		b.HotKey:SetPoint("TOPRIGHT", b, "TOPRIGHT", -2, -2)
+		b.HotKey:SetPoint("TOPRIGHT", b, "TOPRIGHT", cfg.hotkeyX or -2, cfg.hotkeyY or -2)
 		b.HotKey:SetAlpha(cfg.hotkeys and 1 or 0)
 	end
 	if b.Count then
-		ns.ApplyText(b.Count, cfg.countStyle)
+		ApplyBarText(b.Count, cfg.countStyle, cfg)
 		b.Count:ClearAllPoints()
-		b.Count:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -2, 2)
+		b.Count:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", cfg.countX or -2, cfg.countY or 2)
 	end
 	if b.Name then
-		ns.ApplyText(b.Name, cfg.macroStyle)
+		ApplyBarText(b.Name, cfg.macroStyle, cfg)
 		b.Name:ClearAllPoints()
-		b.Name:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", 2, 2)
-		b.Name:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -2, 2)
+		b.Name:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", 2, cfg.macroY or 2)
+		b.Name:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", -2, cfg.macroY or 2)
 		b.Name:SetAlpha(cfg.macroText and 1 or 0)
 	end
 end
@@ -133,6 +141,7 @@ function AB.SkinButton(b)
 		end
 	end
 	if icon then ns.ZoomIcon(icon) end
+	ns.IconBorder(b, ns.db.actionBars.borderSize)
 	AB.StyleCooldownNumbers(b)
 	StripArt(b)
 	StyleText(b)
@@ -188,35 +197,93 @@ local function BarHovered(bar)
 	return false
 end
 
--- Whether ticked mouseover bars should hide right now (always, or only under chosen conditions).
-function AB.ShouldFadeNow(cfg)
+-- Per-bar visibility and fade conditions. Legacy cfg.mouseover[name] maps to mode = "mouseover".
+function AB.BarMode(name, cfg)
 	cfg = cfg or ns.db.actionBars
-	if cfg.fadeWhen ~= "conditions" then return true end
-	if cfg.fadeCombat and UnitAffectingCombat("player") then return true end
+	local b = cfg.bars and cfg.bars[name]
+	if b and b.mode then return b.mode end
+	if cfg.mouseover and cfg.mouseover[name] then return "mouseover" end
+	return "show"
+end
+
+function AB.EnsureBar(name, cfg)
+	cfg = cfg or ns.db.actionBars
+	cfg.bars = cfg.bars or {}
+	local b = cfg.bars[name]
+	if not b then
+		b = { mode = (cfg.mouseover and cfg.mouseover[name]) and "mouseover" or "show" }
+		cfg.bars[name] = b
+	end
+	return b
+end
+
+function AB.ShouldFadeNow(src)
+	src = src or ns.db.actionBars
+	if src.fadeWhen ~= "conditions" then return true end
+	local inCombat = UnitAffectingCombat("player")
+	if src.fadeCombat and inCombat then return true end
+	if src.fadeOutOfCombat and not inCombat then return true end
 	local _, kind = IsInInstance()
-	if cfg.fadeArena and kind == "arena" then return true end
-	if cfg.fadeBG and kind == "pvp" then return true end
-	if cfg.fadeDungeon and kind == "party" then return true end
-	if cfg.fadeRaid and kind == "raid" then return true end
+	if src.fadeArena and kind == "arena" then return true end
+	if src.fadeBG and kind == "pvp" then return true end
+	if src.fadeDungeon and kind == "party" then return true end
+	if src.fadeRaid and kind == "raid" then return true end
 	return false
 end
 
+function AB.ShouldFadeBar(name, cfg)
+	cfg = cfg or ns.db.actionBars
+	local mode = AB.BarMode(name, cfg)
+	if mode == "show" then return false end
+	local b = cfg.bars and cfg.bars[name]
+	local condSrc = (b and b.fadeWhen ~= nil) and b or cfg
+	return AB.ShouldFadeNow(condSrc)
+end
+
+local origScale = setmetatable({}, { __mode = "k" })
+local function ApplyScales()
+	local editing = EditModeManagerFrame and EditModeManagerFrame.IsEditModeActive and EditModeManagerFrame:IsEditModeActive()
+	if editing then return end
+	local cfg = ns.db.actionBars
+	ns:RunOOC(function()
+		for _, def in ipairs(AB.BARS) do
+			local bar = GetBar(def[1])
+			local b = cfg.bars and cfg.bars[def[1]]
+			local s = b and b.scale
+			if bar and s and math.abs(s - 1) > 0.001 then
+				if origScale[bar] == nil then origScale[bar] = bar:GetScale() or 1 end
+				if math.abs((bar:GetScale() or 1) - s) > 0.001 then bar:SetScale(s) end
+			elseif bar and origScale[bar] ~= nil then
+				bar:SetScale(origScale[bar])
+				origScale[bar] = nil
+			end
+		end
+	end)
+end
+AB.ApplyScales = ApplyScales
+
 local function UpdateFade()
 	local cfg = ns.db.actionBars
-	-- no bar set to mouseover and none left faded: nothing to do
-	if not next(cfg.mouseover) and not AB.anyFaded then return end
-	local anyMouseover = false
-	for _, v in pairs(cfg.mouseover) do if v then anyMouseover = true break end end
-	if not anyMouseover and not AB.anyFaded then return end
-	AB.anyFaded = anyMouseover
-	local shouldFade = AB.ShouldFadeNow(cfg)
+	local anyManaged = false
+	for _, def in ipairs(AB.BARS) do
+		if AB.BarMode(def[1], cfg) ~= "show" then anyManaged = true break end
+	end
+	if not anyManaged and not AB.anyFaded then return end
+	AB.anyFaded = anyManaged
 	local editing = EditModeManagerFrame and EditModeManagerFrame.IsEditModeActive and EditModeManagerFrame:IsEditModeActive()
 	for _, def in ipairs(AB.BARS) do
-		local bar = GetBar(def[1])
+		local name = def[1]
+		local bar = GetBar(name)
 		if bar then
+			local mode = AB.BarMode(name, cfg)
 			local alpha = 1
-			if cfg.mouseover[def[1]] and shouldFade and not editing and not ns.unlocked and not BarHovered(bar) then
-				alpha = cfg.fadeAlpha or 0
+			if mode ~= "show" and not editing and not ns.unlocked and AB.ShouldFadeBar(name, cfg) then
+				if mode == "hide" then
+					alpha = 0
+				elseif not BarHovered(bar) then
+					local b = cfg.bars and cfg.bars[name]
+					alpha = (b and b.fadeAlpha ~= nil) and b.fadeAlpha or (cfg.fadeAlpha or 0)
+				end
 			end
 			if bar:GetAlpha() ~= alpha then bar:SetAlpha(alpha) end
 		end
@@ -262,6 +329,7 @@ function AB:Init()
 	end
 	AB.active = true
 	SkinAll()
+	ApplyScales()
 	-- bars and buttons Blizzard builds or re-lays out later
 	for _, def in ipairs(AB.BARS) do
 		local bar = not def[3] and GetBar(def[1])
@@ -307,6 +375,7 @@ end
 function AB:Refresh()
 	if not AB.active then return end
 	SkinAll()
+	ApplyScales()
 	UpdateFade()
 end
 

@@ -134,11 +134,16 @@ ns.GAME_FONT = STANDARD_TEXT_FONT -- captured before anything can change it
 
 local fontPathCache
 
-function ns.GetFontPath()
-	if not fontPathCache then
-		local wanted = ns.db and ns.db.font or ns.DEFAULT_FONT
+function ns.GetFontPath(wanted)
+	if wanted and wanted ~= "" then
 		for _, f in ipairs(ns.FONTS) do
-			if f[1] == wanted then fontPathCache = f[2] end
+			if f[1] == wanted then return f[2] end
+		end
+	end
+	if not fontPathCache then
+		local name = ns.db and ns.db.font or ns.DEFAULT_FONT
+		for _, f in ipairs(ns.FONTS) do
+			if f[1] == name then fontPathCache = f[2] end
 		end
 		fontPathCache = fontPathCache or ns.FONTS[1][2]
 	end
@@ -316,7 +321,8 @@ ns.defaults = {
 	},
 	units = {
 		player = unit({
-			width = 150, height = 24, showPower = false, powerHeight = 6,
+			width = 150, height = 24, showPower = true, powerHeight = 6,
+			druidMana = false, druidManaHeight = 5, -- Druids: show a mana bar under the frame while shifted (or always if power bar is off)
 			dispelColor = false, -- tint the health bar when you have a debuff you can dispel
 			point = { "BOTTOM", -230, 240 },
 			castbar = castbar(true, 220, 18, { "BOTTOM", 0, 190 }, 12),
@@ -629,12 +635,16 @@ ns.defaults = {
 		macroText = false,
 		hotkeys = true,
 		hotkeysHover = false, -- keybinds off: they still show on the bar under the mouse
-		hotkeyStyle = text(11),
-		countStyle = text(12),
-		macroStyle = text(10),
-		mouseover = {}, -- bar name -> true: hidden until the mouse is over it
-		fadeWhen = "always", -- always | conditions (only hide under the ticked conditions below)
+		font = "", -- "" = global font, or a chosen font name just for action bars
+		borderSize = 1, -- button border thickness in pixels (0 = off)
+		hotkeyStyle = text(11), hotkeyX = -2, hotkeyY = -2,
+		countStyle = text(12), countX = -2, countY = 2,
+		macroStyle = text(10), macroY = 2,
+		mouseover = {}, -- legacy bar name -> true: hidden until the mouse is over it
+		bars = {}, -- bar name -> { mode = "show"|"mouseover"|"hide", fadeWhen, fadeCombat, fadeOutOfCombat, fadeArena, fadeBG, fadeDungeon, fadeRaid, fadeAlpha, scale }
+		fadeWhen = "always", -- always | conditions (fallback for legacy mouseover bars)
 		fadeCombat = false,
+		fadeOutOfCombat = false,
 		fadeArena = false,
 		fadeBG = false,
 		fadeDungeon = false,
@@ -913,7 +923,7 @@ ns.defaults = {
 		background = "dark", -- dark | custom | warband:<id>
 		customTexture = "", ownedOnly = false,
 		dim = 0.65, -- darkening over the background in the character area
-		durability = true, durabilityWidth = 2, -- thin line beside each item: green (repaired) -> yellow -> red
+		durability = true, durabilityWidth = 2, durabilityText = false, -- thin line beside each item: green (repaired) -> yellow -> red, optional %
 		collapsed = false, collapseButton = true, -- arrow under the trinkets hides / shows the stats side
 		centerHeader = true, -- name and level centered over the character
 		wideBackground = true, outerDim = 0.65, -- background across the whole window, darker outside the character
@@ -1889,10 +1899,33 @@ local function CreateOverlay(m)
 	return o
 end
 
+-- Modules that have a test mode not already driven by ns.lockCallbacks.
+local PREVIEW_MODS = {
+	{ id = "bgScore", key = "BGWidgets" },
+	{ id = "flagCap", key = "FlagCap" },
+	{ id = "bgTimers", key = "BGTimers" },
+	{ id = "blitzMap", key = "BlitzMap" },
+	{ id = "queueInfo", key = "QueueInfo" },
+}
+
+local function ApplyExtraPreviews(on)
+	for _, entry in ipairs(PREVIEW_MODS) do
+		local mod = ns[entry.key]
+		if mod and mod.SetTestMode and (not ns.Modules or ns.Modules.Loaded(entry.id)) then
+			local ok, err = pcall(mod.SetTestMode, mod, on)
+			if not ok then ns.Error(err) end
+		end
+	end
+end
+
 function ns:SetLocked(locked, silent)
 	if not locked and InCombatLockdown() then
 		ns:Print("Can't unlock in combat.")
 		return
+	end
+	if locked and ns.previewMode then
+		ns.previewMode = false
+		ApplyExtraPreviews(false)
 	end
 	ns.unlocked = not locked
 	for _, key in ipairs(ns.moverOrder) do
@@ -1915,6 +1948,20 @@ function ns:SetLocked(locked, silent)
 	if locked then ns:SelectMover(nil) end
 	for _, fn in ipairs(ns.lockCallbacks) do fn(not locked) end
 	if not locked and not silent then ns:Print("Unlocked. Drag boxes or click one and use arrow keys. /stinkie lock when done.") end
+end
+
+function ns:SetPreviewMode(on)
+	on = on and true or false
+	if on and InCombatLockdown() then
+		ns:Print("Can't preview in combat.")
+		return
+	end
+	ns.previewMode = on
+	ApplyExtraPreviews(on)
+	ns:SetLocked(not on, true)
+	if on then
+		ns:Print("Preview mode on. Drag any box or click one and use arrow keys. Click Preview again or /st lock when done.")
+	end
 end
 ns.lockCallbacks = {}
 ns:On("PLAYER_REGEN_DISABLED", function()
@@ -2100,22 +2147,30 @@ function ns.TaintScan(maxDepth, budget)
 	local found, own, seen, left = {}, 0, {}, budget or 300000
 	local addon = "StinkieUI"
 	local function walk(t, path, depth)
-		if seen[t] or left <= 0 then return end
+		if ns.issecret(t) or seen[t] or left <= 0 then return end
+		if t.IsForbidden then
+			local okF, forb = pcall(t.IsForbidden, t)
+			if okF and forb then return end
+		end
 		seen[t] = true
-		for k, v in pairs(t) do
-			left = left - 1
-			if left <= 0 then return end
-			local kt = type(k)
-			if kt == "string" or kt == "number" then
-				local ok, secure, who = pcall(check, t, k)
-				if ok and not secure and who == addon then
-					if OwnKey(k) then own = own + 1 else found[#found + 1] = path .. "." .. tostring(k) end
-				end
-				if type(v) == "table" and depth < maxDepth and not OwnKey(k) then
-					walk(v, path .. "." .. tostring(k), depth + 1)
+		pcall(function()
+			for k, v in pairs(t) do
+				left = left - 1
+				if left <= 0 then return end
+				if not ns.issecret(k) then
+					local kt = type(k)
+					if kt == "string" or kt == "number" then
+						local ok, secure, who = pcall(check, t, k)
+						if ok and not secure and who == addon then
+							if OwnKey(k) then own = own + 1 else found[#found + 1] = path .. "." .. tostring(k) end
+						end
+						if not ns.issecret(v) and type(v) == "table" and depth < maxDepth and not OwnKey(k) then
+							walk(v, path .. "." .. tostring(k), depth + 1)
+						end
+					end
 				end
 			end
-		end
+		end)
 	end
 	for _, name in ipairs(TAINT_ROOTS) do
 		local t = rawget(_G, name)
@@ -2168,6 +2223,8 @@ SlashCmdList.STINKIEUI = function(msg)
 		ns:SetLocked(false)
 	elseif msg == "lock" then
 		ns:SetLocked(true)
+	elseif msg == "preview" then
+		ns:SetPreviewMode(not ns.previewMode)
 	elseif msg == "fontcheck" then
 		ns:FontCheck()
 	elseif msg == "quest" then

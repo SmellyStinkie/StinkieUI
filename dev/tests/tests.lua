@@ -6063,6 +6063,7 @@ end
 do
 	local uf = ns.UF.frames.player
 	check("player frame has dispel tint, off by default", uf and uf.DispelTint ~= nil and ns.defaults.units.player.dispelColor == false and not uf.DispelTint:IsShown())
+	check("dispel tint asset is a valid texture path", type(ns.TEXTURE) == "string" and ns.TEXTURE ~= "")
 	ns.db.units.player.dispelColor = true
 	ns.UF:Refresh()
 	check("player dispel tint shows when enabled", uf.DispelTint:IsShown())
@@ -6118,6 +6119,102 @@ do
 	c.fadeCombat, c.fadeArena, c.fadeBG, c.fadeDungeon, c.fadeRaid = false, false, false, false, false
 	UnitAffectingCombat, MOCK.instanceType = oldCombat, oldInst
 	flushErrors("action bar hide conditions")
+end
+
+-- per-bar action bar visibility, conditions, and scale
+do
+	local AB = ns.ActionBars
+	local c = ns.db.actionBars
+	local oldCombat, oldInst = UnitAffectingCombat, MOCK.instanceType
+	local combat = false
+	UnitAffectingCombat = function() return combat end
+	MOCK.instanceType = "none"
+
+	c.bars = {
+		MainActionBar = { mode = "hide", fadeWhen = "conditions", fadeOutOfCombat = true },
+		MultiBarBottomLeft = { mode = "mouseover", fadeWhen = "conditions", fadeArena = true },
+		MultiBarRight = { mode = "show" },
+	}
+	check("per-bar mode reads bar override", AB.BarMode("MainActionBar", c) == "hide" and AB.BarMode("MultiBarBottomLeft", c) == "mouseover" and AB.BarMode("MultiBarRight", c) == "show")
+	check("bar 1 hides out of combat", AB.ShouldFadeBar("MainActionBar", c) == true)
+	check("bar 2 stays visible outside arena", AB.ShouldFadeBar("MultiBarBottomLeft", c) == false)
+	combat = true
+	check("bar 1 shows in combat when out-of-combat only", AB.ShouldFadeBar("MainActionBar", c) == false)
+	MOCK.instanceType = "arena"
+	check("bar 2 fades in arena", AB.ShouldFadeBar("MultiBarBottomLeft", c) == true)
+	check("bar 3 set to show never fades", AB.ShouldFadeBar("MultiBarRight", c) == false)
+
+	c.bars = {}
+	UnitAffectingCombat, MOCK.instanceType = oldCombat, oldInst
+	flushErrors("action bar per-bar settings")
+end
+
+-- Druid Bear rage default + Druid mana bar in shifted forms
+do
+	check("player power bar shows by default (Bear rage, etc.)", ns.defaults.units.player.showPower == true)
+	local f = ns.UF.frames.player
+	local oldClass, oldPT, oldP, oldPM = UnitClass, UnitPowerType, UnitPower, UnitPowerMax
+	local cls, pt = "DRUID", 1 -- Rage (Bear form)
+	UnitClass = function() return cls, cls, 11 end
+	UnitPowerType = function() return pt, pt == 1 and "RAGE" or "MANA" end
+	UnitPower = function(_, t) return t == 0 and 4500 or 60 end
+	UnitPowerMax = function(_, t) return t == 0 and 10000 or 100 end
+
+	ns.db.units.player.showPower = true
+	ns.db.units.player.druidMana = true
+	ns.UF:Refresh()
+	check("druid mana bar shows in Bear form", f.DruidMana and f.DruidMana:IsShown())
+
+	pt = 0 -- Caster form (Mana)
+	ns.UF.UpdateDruidMana(f, true)
+	check("druid mana bar hides in Caster form when main power bar is on", not f.DruidMana:IsShown())
+
+	ns.db.units.player.showPower = false
+	ns.UF.UpdateDruidMana(f, true)
+	check("druid mana bar shows in Caster form when main power bar is off", f.DruidMana:IsShown())
+
+	cls = "WARLOCK"
+	ns.UF.UpdateDruidMana(f, true)
+	check("druid mana bar never shows on non-Druids", not f.DruidMana:IsShown())
+
+	ns.db.units.player.showPower = true
+	ns.db.units.player.druidMana = false
+	UnitClass, UnitPowerType, UnitPower, UnitPowerMax = oldClass, oldPT, oldP, oldPM
+	ns.UF:Refresh()
+	flushErrors("druid power and mana bar")
+end
+
+-- durability percentage next to repair lines
+do
+	local CS = ns.CharacterSheet
+	local oldDura = GetInventoryItemDurability
+	GetInventoryItemDurability = function() return 75, 100 end
+	local parent = MOCK.NewObj("Frame", nil, UIParent)
+	parent:SetSize(36, 36)
+	local o = {
+		dura = parent:CreateTexture(nil, "OVERLAY"),
+		duraText = parent:CreateFontString(nil, "OVERLAY"),
+	}
+	ns.db.character.durability = true
+	ns.db.character.durabilityText = false
+	CS.UpdateDurability(o, "player", 1)
+	check("durability line shows without % when text off", o.dura:IsShown() and not o.duraText:IsShown())
+	ns.db.character.durabilityText = true
+	CS.UpdateDurability(o, "player", 1)
+	check("durability % shows next to line when enabled", o.dura:IsShown() and o.duraText:IsShown() and o.duraText:GetText() == "75%", o.duraText:GetText())
+	ns.db.character.durabilityText = false
+	GetInventoryItemDurability = oldDura
+	flushErrors("durability percentage")
+end
+
+-- global Preview Mode (unlocks frames + activates test modes, cleans up on lock)
+do
+	ns:SetPreviewMode(true)
+	check("preview mode activates and unlocks", ns.previewMode == true and ns.unlocked == true)
+	check("preview mode turns on QueueInfo test mode", ns.QueueInfo and ns.QueueInfo.testMode == true)
+	ns:SetLocked(true)
+	check("locking exits preview mode and turns off test modes", ns.previewMode == false and ns.unlocked == false and (not ns.QueueInfo or not ns.QueueInfo.testMode))
+	flushErrors("global preview mode")
 end
 
 -- calls to names the mock doesn't know: any that match one of our own local functions means a

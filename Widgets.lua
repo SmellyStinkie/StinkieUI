@@ -30,11 +30,17 @@ function ns.CreateBackdrop(frame, alpha)
 	return holder
 end
 
-function ns.UpdateBackdrop(frame)
+function ns.UpdateBackdrop(frame, thickness)
 	local holder = frame.SUIBorder
 	if not holder then return end
-	local px = ns.Pixel(frame)
+	local t = (thickness == nil) and 1 or thickness
+	local px = ns.Pixel(frame) * t
 	local e = holder.edges
+	if t <= 0 then
+		for i = 1, 4 do e[i]:Hide() end
+		return
+	end
+	for i = 1, 4 do e[i]:Show() end
 	e[1]:ClearAllPoints() -- top
 	e[1]:SetPoint("BOTTOMLEFT", frame, "TOPLEFT", -px, 0)
 	e[1]:SetPoint("BOTTOMRIGHT", frame, "TOPRIGHT", px, 0)
@@ -242,7 +248,7 @@ end
 ---------------------------------------------------------------------------
 local iconBorders = setmetatable({}, { __mode = "k" })
 
-function ns.IconBorder(frame)
+function ns.IconBorder(frame, thickness)
 	local b = iconBorders[frame]
 	if not b then
 		b = CreateFrame("Frame", nil, frame)
@@ -250,7 +256,7 @@ function ns.IconBorder(frame)
 		ns.CreateBackdrop(b, 0) -- edges only (drawn outside the icon), so it can never cover the icon
 		iconBorders[frame] = b
 	end
-	ns.UpdateBackdrop(b)
+	ns.UpdateBackdrop(b, thickness)
 	return b
 end
 

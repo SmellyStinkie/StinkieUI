@@ -594,6 +594,8 @@ local function BuildUnitPage(page, unit)
 	page:Check("Shields (absorbs and overshield)", function() return cfg().shields ~= false end, Setter(cfg, "shields"))
 	if unit == "player" then
 		page:Check("Color health bar when dispellable", Getter(cfg, "dispelColor"), Setter(cfg, "dispelColor"))
+		page:Check("Show mana bar in all forms (Druids)", Getter(cfg, "druidMana"), Setter(cfg, "druidMana"))
+		page:Slider("Druid mana bar height", 2, 20, 1, Getter(cfg, "druidManaHeight"), Setter(cfg, "druidManaHeight"))
 	end
 	if unit == "target" or unit == "focus" then
 		page:Check("Elite / boss star (gold; silver for rares)", Getter(cfg, "eliteIcon"), Setter(cfg, "eliteIcon"))
@@ -1080,37 +1082,83 @@ end
 
 local function BuildActionBarPage(page)
 	local function cfg() return ns.db.actionBars end
+	local AB = ns.ActionBars
+	local selectedBar = AB.BARS[1][1]
+	local function barCfg() return AB.EnsureBar(selectedBar, cfg()) end
+	local function barGet(key, fallback)
+		return function()
+			local b = cfg().bars and cfg().bars[selectedBar]
+			if b and b[key] ~= nil then return b[key] end
+			if fallback ~= nil then return fallback end
+			return cfg()[key]
+		end
+	end
+	local function barSet(key)
+		return function(v)
+			barCfg()[key] = v
+			ns:Refresh()
+		end
+	end
+
 	page:Column(1)
 	page:Header("Action bars")
 	page:Check("Enabled", Getter(cfg, "enabled"), Setter(cfg, "enabled"), true)
-	page:Note("Restyles Blizzard's bars. Size, rows, padding and position stay in Edit Mode. Turns itself off if Bartender, Dominos or ElvUI is loaded.", 62)
+	page:Note("Restyles Blizzard's bars. Grid rows, columns, padding and position stay in Edit Mode; per-bar scale, visibility, font and borders are below. Turns itself off if Bartender, Dominos or ElvUI is loaded.", 62)
 	page:Check("Hide Blizzard bar art", Getter(cfg, "hideArt"), Setter(cfg, "hideArt"), true)
 	page:Check("Show macro names", Getter(cfg, "macroText"), Setter(cfg, "macroText"))
 	page:Check("Show keybinds", Getter(cfg, "hotkeys"), Setter(cfg, "hotkeys"))
 	page:Check("Keybinds off: show them when hovering a bar", Getter(cfg, "hotkeysHover"), Setter(cfg, "hotkeysHover"))
-	page:Check("Lock buttons", ns.ActionBars.ButtonsLocked, ns.ActionBars.SetButtonsLocked)
+	page:Check("Lock buttons", AB.ButtonsLocked, AB.SetButtonsLocked)
 	page:Note("Stops buttons being dragged off the bars. This is the game's own Lock Action Bars setting. Shift still moves them while locked.", 48)
 	page:Slider("Icon zoom (shared with cooldowns)", 0, 0.2, 0.01, function() return ns.db.cooldowns.iconZoom end,
 		function(v) ns.db.cooldowns.iconZoom = v end)
+	page:Slider("Button border thickness (px)", 0, 4, 1, Getter(cfg, "borderSize"), Setter(cfg, "borderSize"))
+	page:Dropdown("Action bar font", function()
+		local items = { { "", "Use global font" } }
+		for _, f in ipairs(ns.FONTS) do items[#items + 1] = { f[1], f[1] } end
+		return items
+	end, Getter(cfg, "font"), Setter(cfg, "font"))
 	page:Check("Show cooldown numbers", Getter(cfg, "cooldownNumbers"), Setter(cfg, "cooldownNumbers"))
 	page:Slider("Cooldown number size", 0.5, 2, 0.05, Getter(cfg, "cooldownScale"), Setter(cfg, "cooldownScale"))
-	page:Header("Show only on mouseover")
-	for _, def in ipairs(ns.ActionBars.BARS) do
-		page:Check(def[2], function() return cfg().mouseover[def[1]] and true or false end,
-			function(v) cfg().mouseover[def[1]] = v and true or false end) -- nil would bring the default back on reload
-	end
-	page:Slider("Faded opacity", 0, 0.5, 0.05, Getter(cfg, "fadeAlpha"), Setter(cfg, "fadeAlpha"))
-	page:Choice("Hide ticked bars", { { "always", "Always" }, { "conditions", "Only in..." } }, Getter(cfg, "fadeWhen"), Setter(cfg, "fadeWhen"))
-	page:Check("In combat", Getter(cfg, "fadeCombat"), Setter(cfg, "fadeCombat"))
-	page:Check("In arena", Getter(cfg, "fadeArena"), Setter(cfg, "fadeArena"))
-	page:Check("In battlegrounds", Getter(cfg, "fadeBG"), Setter(cfg, "fadeBG"))
-	page:Check("In dungeons", Getter(cfg, "fadeDungeon"), Setter(cfg, "fadeDungeon"))
-	page:Check("In raids", Getter(cfg, "fadeRaid"), Setter(cfg, "fadeRaid"))
-	page:Note("With \"Only in...\", ticked bars stay visible everywhere else and hide on mouseover only when one of the boxes above matches.", 48)
+
+	page:Header("Individual bar settings")
+	page:Dropdown("Bar", function()
+		local items = {}
+		for _, def in ipairs(AB.BARS) do items[#items + 1] = { def[1], def[2] } end
+		return items
+	end, function() return selectedBar end, function(v)
+		selectedBar = v
+		page:SyncAll()
+	end)
+	page:Choice("Visibility", { { "show", "Show" }, { "mouseover", "Mouseover" }, { "hide", "Hide" } },
+		function() return AB.BarMode(selectedBar, cfg()) end,
+		function(v)
+			barCfg().mode = v
+			cfg().mouseover[selectedBar] = (v == "mouseover")
+			ns:Refresh()
+			page:SyncAll()
+		end)
+	page:Choice("Hide / fade when", { { "always", "Always" }, { "conditions", "Only in..." } },
+		barGet("fadeWhen"), barSet("fadeWhen"))
+	page:Check("In combat", barGet("fadeCombat"), barSet("fadeCombat"))
+	page:Check("Out of combat", barGet("fadeOutOfCombat", false), barSet("fadeOutOfCombat"))
+	page:Check("In arena", barGet("fadeArena"), barSet("fadeArena"))
+	page:Check("In battlegrounds", barGet("fadeBG"), barSet("fadeBG"))
+	page:Check("In dungeons", barGet("fadeDungeon"), barSet("fadeDungeon"))
+	page:Check("In raids", barGet("fadeRaid"), barSet("fadeRaid"))
+	page:Slider("Faded opacity (mouseover)", 0, 0.5, 0.05, barGet("fadeAlpha"), barSet("fadeAlpha"))
+	page:Slider("Bar scale", 0.5, 2, 0.05, barGet("scale", 1), barSet("scale"))
+	page:Note("Each bar has its own visibility, fade conditions and scale. Scale applies out of combat (leave at 1 to keep Edit Mode's size).", 48)
+
 	page:Column(2)
 	page:TextStyle("Keybind text", function() return cfg().hotkeyStyle end)
+	page:Slider("Keybind X", -20, 20, 1, Getter(cfg, "hotkeyX"), Setter(cfg, "hotkeyX"))
+	page:Slider("Keybind Y", -20, 20, 1, Getter(cfg, "hotkeyY"), Setter(cfg, "hotkeyY"))
 	page:TextStyle("Charges / count text", function() return cfg().countStyle end)
+	page:Slider("Count X", -20, 20, 1, Getter(cfg, "countX"), Setter(cfg, "countX"))
+	page:Slider("Count Y", -20, 20, 1, Getter(cfg, "countY"), Setter(cfg, "countY"))
 	page:TextStyle("Macro name text", function() return cfg().macroStyle end)
+	page:Slider("Macro Y", -20, 20, 1, Getter(cfg, "macroY"), Setter(cfg, "macroY"))
 end
 
 local function BuildChatPage(page)
@@ -1821,6 +1869,7 @@ local function BuildCharacterPage(page)
 	page:Check("PvP item level (only on gear that scales up in PvP)", Getter(cfg, "pvp"), Setter(cfg, "pvp"))
 	page:Check("Durability line beside each item (green, yellow, red)", Getter(cfg, "durability"), Setter(cfg, "durability"))
 	page:Slider("Durability line width", 1, 6, 1, Getter(cfg, "durabilityWidth"), Setter(cfg, "durabilityWidth"))
+	page:Check("Durability percentage beside each line", Getter(cfg, "durabilityText"), Setter(cfg, "durabilityText"))
 	page:Check("Gems beside each icon, on the outside (empty sockets too)", Getter(cfg, "gems"), Setter(cfg, "gems"))
 	page:Slider("Gem icon size", 8, 28, 1, Getter(cfg, "gemSize"), Setter(cfg, "gemSize"))
 	page:Check("Enchants", Getter(cfg, "enchants"), Setter(cfg, "enchants"))
@@ -2907,8 +2956,31 @@ local function CreateWindow()
 	modules:SetScript("OnLeave", function(self) self.bg:SetColorTexture(0, 0, 0, 0) end)
 	O.modulesButton = modules
 
+	local preview
+	local function SyncPreviewButton()
+		if not preview then return end
+		if ns.previewMode then
+			preview.text:SetText("Exit Preview")
+			preview.bg:SetColorTexture(ACCENT[1] * 0.45, ACCENT[2] * 0.45, ACCENT[3] * 0.45, 1)
+		else
+			preview.text:SetText("Preview")
+			preview.bg:SetColorTexture(0, 0, 0, 0)
+		end
+	end
+	preview = FlatButton(w, "Preview", 104, function()
+		ns:SetPreviewMode(not ns.previewMode)
+		SyncPreviewButton()
+	end)
+	preview:SetPoint("RIGHT", modules, "LEFT", -8, 0)
+	preview.bg:SetColorTexture(0, 0, 0, 0)
+	ns.SetBorderColor(preview, ACCENT[1], ACCENT[2], ACCENT[3], 1)
+	preview.text:SetTextColor(BRAND.cream[1], BRAND.cream[2], BRAND.cream[3])
+	preview:SetScript("OnLeave", function() SyncPreviewButton() end)
+	table.insert(ns.lockCallbacks, SyncPreviewButton)
+	O.previewButton = preview
+
 	local reload = FlatButton(w, "Reload to apply *", 150, function() ns.Reload() end)
-	reload:SetPoint("RIGHT", modules, "LEFT", -8, 0)
+	reload:SetPoint("RIGHT", preview, "LEFT", -8, 0)
 	reload.bg:SetColorTexture(BRAND.orange[1] * 0.75, BRAND.orange[2] * 0.75, BRAND.orange[3] * 0.75, 1)
 	reload:SetScript("OnEnter", nil)
 	reload:SetScript("OnLeave", nil)
