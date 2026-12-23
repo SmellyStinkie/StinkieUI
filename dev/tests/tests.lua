@@ -783,7 +783,11 @@ end
 do
 	local UF = ns.UF
 	local f, a = UF.frames.target, ns.db.units.target.auras
-	check("target frame has a buff row, off by default", f.Buffs ~= nil and ns.defaults.units.target.auras.buffs == false and not f.Buffs:IsShown())
+	check("target frame has a buff row, on by default", f.Buffs ~= nil and ns.defaults.units.target.auras.buffs == true and f.Buffs:IsShown())
+	check("player frame shows all buffs and debuffs by default", ns.defaults.units.player.auras.enabled == true
+		and ns.defaults.units.player.auras.buffs == true and ns.defaults.units.player.auras.buffFilter == "all"
+		and ns.defaults.units.player.auras.debuffs == true and ns.defaults.units.player.auras.debuffFilter == "all")
+	check("raid frames show all buffs and debuffs by default", ns.defaults.raid.buffs == true and ns.defaults.raid.buffFilter == "all" and ns.defaults.raid.debuffs == "all")
 	check("focus frame has one too", UF.frames.focus.Buffs ~= nil)
 	check("everyone's buffs, without the defensives the small row shows",
 		UF.BuffFilter({ buffFilter = "all", showSmall = true }) == "HELPFUL|!BIG_DEFENSIVE|!EXTERNAL_DEFENSIVE")
@@ -1002,7 +1006,7 @@ end
 do
 	local P, c = ns.Party, ns.db.party
 	local f = P.frames[1]
-	check("party frames have a buff row, off by default", f.BuffIcons ~= nil and ns.defaults.party.buffs == false)
+	check("party frames have a buff row, on by default", f.BuffIcons ~= nil and ns.defaults.party.buffs == true and ns.defaults.party.buffFilter == "all")
 	check("no row under the frame for buffs kept on the frame", P.RowBelow({ height = 30, dispelIcons = false, buffs = true, buffPosition = "ON", buffSize = 16 }) == 0)
 	check("buffs below make a row as tall as they are", P.RowBelow({ height = 30, dispelIcons = false, buffs = true, buffPosition = "BELOW", buffSize = 16 }) == 16)
 	check("the row fits the taller of buffs and debuffs", P.RowBelow({ height = 40, dispelIcons = true, dispelPosition = "BELOW", buffs = true, buffPosition = "BELOW", buffSize = 16 }) == 24)
@@ -6215,6 +6219,125 @@ do
 	ns:SetLocked(true)
 	check("locking exits preview mode and turns off test modes", ns.previewMode == false and ns.unlocked == false and (not ns.QueueInfo or not ns.QueueInfo.testMode))
 	flushErrors("global preview mode")
+end
+
+-- Druid Bear Form rage on ClassPower + no default trinket bar
+do
+	check("custom cooldown bar 1 off by default so trinket doesn't pop up", ns.defaults.cooldowns.bars[1].enabled == false)
+	local oldClass, oldPT = UnitClass, UnitPowerType
+	UnitClass = function() return "Druid", "DRUID", 11 end
+	UnitPowerType = function() return Enum.PowerType.Rage, "RAGE" end
+	check("ClassPower shows Rage in Druid Bear form", ns.ClassPower.GetResource() == Enum.PowerType.Rage)
+	UnitPowerType = function() return Enum.PowerType.Energy, "ENERGY" end
+	check("ClassPower shows Combo Points in Druid Cat form", ns.ClassPower.GetResource() == Enum.PowerType.ComboPoints)
+	UnitClass, UnitPowerType = oldClass, oldPT
+	flushErrors("druid bear class power")
+end
+
+-- bundled serif, sans-serif, and monospace fonts
+do
+	local byName = {}
+	for _, f in ipairs(ns.FONTS) do byName[f[1]] = f[2] end
+	check("17 bundled fonts registered across sans, display, serif, fantasy, and mono",
+		byName["Barlow Condensed Bold"] and byName["Bebas Neue"] and byName["Anton"] and byName["Fjalla One"]
+		and byName["Poppins Bold"] and byName["Lato Bold"] and byName["Fira Sans Bold"]
+		and byName["PT Serif Bold"] and byName["Spectral Bold"] and byName["Crimson Text Bold"]
+		and byName["Cardo Bold"] and byName["Arvo Bold"] and byName["Caudex Bold"] and byName["MedievalSharp"]
+		and byName["IBM Plex Mono Bold"] and byName["Share Tech Mono"] and true or false)
+end
+
+-- nameplate caster color and custom priority unit color
+do
+	local NP = ns.Nameplates
+	local c = ns.db.nameplates
+	local oldIsPlayer, oldPT, oldPM, oldName, oldID = UnitIsPlayer, UnitPowerType, UnitPowerMax, UnitName, UnitCreatureID
+	UnitIsPlayer = function() return false end
+	UnitPowerType = function() return 0, "MANA" end
+	UnitPowerMax = function() return 50000 end
+	UnitName = function() return "Frostbolt Caster" end
+	UnitCreatureID = function() return 99999 end
+
+	c.casterColor.enabled = true
+	check("mana-using NPC matches caster color", NP.IsCaster("nameplate1") == true)
+	UnitPowerMax = function() return 0 end
+	check("NPC with 0 max mana is not a caster", NP.IsCaster("nameplate1") == false)
+	UnitPowerMax = function() return 50000 end
+	UnitIsPlayer = function() return true end
+	c.casterColor.players = false
+	check("enemy players keep class colors unless opted in", NP.IsCaster("nameplate1") == false)
+	c.casterColor.players = true
+	check("enemy mana players match when opted in", NP.IsCaster("nameplate1") == true)
+
+	UnitIsPlayer = function() return false end
+	c.customColors.enabled = true
+	c.customColors.units = { "Frostbolt Caster" }
+	NP.BuildImportant()
+	check("custom unit name matches custom color", NP.IsCustomColor("nameplate1") == true)
+	c.casterColor.enabled, c.casterColor.players = false, false
+	c.customColors.enabled, c.customColors.units = false, {}
+	NP.BuildImportant()
+	UnitIsPlayer, UnitPowerType, UnitPowerMax, UnitName, UnitCreatureID = oldIsPlayer, oldPT, oldPM, oldName, oldID
+	flushErrors("nameplate caster and custom colors")
+end
+
+-- unit frame debuff filter + target/focus/party dispel highlights
+do
+	local UF = ns.UF
+	check("debuff filter defaults to mine", UF.DebuffFilter({ debuffFilter = "mine" }) == ns.AuraFilters.mine)
+	check("debuff filter can show all debuffs", UF.DebuffFilter({ debuffFilter = "all" }) == ns.AuraFilters.anyDebuff)
+	check("target frame has dispel tint and border", UF.frames.target and UF.frames.target.DispelTint ~= nil and UF.frames.target.DispelBorder ~= nil)
+	check("focus frame has dispel tint and border", UF.frames.focus and UF.frames.focus.DispelTint ~= nil and UF.frames.focus.DispelBorder ~= nil)
+	check("party frame has dispel border", ns.Party.frames[1] and ns.Party.frames[1].DispelBorder ~= nil)
+	check("player and pet have optional aura defaults", ns.defaults.units.player.auras ~= nil and ns.defaults.units.pet.auras ~= nil)
+	flushErrors("unit frame auras and dispel highlights")
+end
+
+-- match history: map filter and team-separated detail sorting
+do
+	local H = StinkieUI_History
+	local D = H.Data
+	local list = {
+		{ bracket = "blitz", map = "Arathi Basin", season = 42, result = "W", t = 100 },
+		{ bracket = "blitz", map = "Warsong Gulch", season = 42, result = "L", t = 101 },
+		{ bracket = "blitz", map = "Arathi Basin", season = 41, result = "W", t = 102 },
+		{ bracket = "3v3", map = "Arathi Basin", season = 42, result = "W", t = 103 },
+	}
+	local got = D.Filter(list, { bracket = "blitz", map = "Arathi Basin", season = 42 })
+	check("map + season + bracket filter narrows to exact matches", #got == 1 and got[1].t == 100, #got)
+
+	local players = {
+		{ name = "AllyLow", team = 0, dmg = 100 },
+		{ name = "EnemyTop", team = 1, dmg = 900 },
+		{ name = "AllyTop", team = 0, dmg = 500 },
+		{ name = "EnemyLow", team = 1, dmg = 200 },
+	}
+	H.SortDetail(players, 3, true, function(pl) return pl.team end)
+	local order = players[1].name .. " " .. players[2].name .. " " .. players[3].name .. " " .. players[4].name
+	check("detail sort keeps teams separated while sorting each team", order == "AllyTop AllyLow EnemyTop EnemyLow", order)
+	flushErrors("match history map filter and team sort")
+end
+
+-- options in-page navigation: section jump bar, draggable scrollbar, search flash
+do
+	ns:ToggleOptions()
+	local w = _G.StinkieUIOptions
+	check("options has section jump bar and draggable scrollbar", w and w.jumpBar ~= nil and w.scrollTrack ~= nil and w.scrollTrack:GetScript("OnMouseDown") ~= nil)
+	check("options exposes FlashRegion for search/jump highlights", ns.Options and type(ns.Options.FlashRegion) == "function")
+
+	-- font dropdown popup renders each entry in its own font path and shows a scrollbar when >14 items
+	local owner = CreateFrame("Button", nil, w)
+	owner:SetSize(220, 22)
+	local items = {}
+	for _, f in ipairs(ns.FONTS) do items[#items + 1] = { f[1], f[1], f[2] } end
+	ns.Options.ShowPopup(owner, items, ns.FONTS[1][1], function() end)
+	local p
+	for _, f in ipairs(MOCK.frames) do if f.thumb and f.buttons and f.owner == owner then p = f end end
+	check("font popup applies each font's own face on its row", p and p.buttons[2] and p.buttons[2].text:GetFont() == ns.FONTS[2][2], p and p.buttons[2] and p.buttons[2].text:GetFont())
+	check("font popup shows scroll indicator when list exceeds 14 items", p and p.thumb:IsShown() == true)
+	if p then p:Hide() end
+
+	w:Hide()
+	flushErrors("options in-page nav and font preview popup")
 end
 
 -- calls to names the mock doesn't know: any that match one of our own local functions means a

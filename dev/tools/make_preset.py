@@ -97,7 +97,11 @@ HOLD = [
     ("errors", "sound"), ("errors", "chat"), ("errors", "volume"),
     ("queueInfo", "popSound"), ("queueInfo", "popSoundName"), ("queueInfo", "popVolume"),
     ("raid", "enabled"),
+    ("raid", "buffs"), ("raid", "debuffs"),
+    ("party", "buffs"),
+    ("units", "player", "auras"), ("units", "target", "auras", "buffs"),
     ("actionBars", "mouseover"),
+    ("cooldowns", "bars"),
 ]
 
 def remove(d, path):

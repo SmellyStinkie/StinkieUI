@@ -1,5 +1,14 @@
 # Stinkie UI changelog
 
+## 0.58.0
+- Fonts: added 16 new bundled SIL OFL 1.1 fonts (23 total with game built-ins across condensed/display sans, modern sans, serif/fantasy, and monospace). Font names in General and Action Bars dropdowns now preview in their own typeface with a scrollbar on long lists, and bundled fonts are pre-warmed at startup so Midnight loads them reliably. **Restart the game fully after updating** so WoW picks up the new font files.
+- Unit Frames (Player, Target, Focus, Pet, Party, Raid, Battleground Allies): added buff and debuff controls on Player, Target, Focus and Pet (show/hide, mine vs all debuffs, size, and placement), a "my buffs only / all buffs" filter on Raid frames, and a new dispel border highlight option alongside the dispel health-bar tint (including purgeable/stealable enemy buffs on Target and Focus). New setups now show all buffs and debuffs on Player, Target, Party and Raid frames by default.
+- Druid Bear Form: Rage now shows and updates immediately on both the Player power bar (with a subtle tinted empty track so 0 rage stays visible) and the Class Resource bar.
+- Nameplates: added a caster priority color (light blue by default for mana-using NPCs, with an optional toggle for enemy mana players) and a custom priority unit color list under Nameplates > Auras & Important Units.
+- Cooldowns: Custom Cooldown Bar 1 now starts disabled on new setups so an unexpected trinket icon doesn't appear under Blizzard's Cooldown Manager.
+- Match History (`/mh`): added a Map filter dropdown, a "This season" shortcut in the Season filter, and a Reset button. Sorting scoreboard columns inside match details now keeps your team and the enemy team separated.
+- Options: added section header dividers, a clickable section jump bar on tall pages, a clickable/draggable scrollbar, and a brief highlight flash when jumping to an option from search or the jump bar.
+
 ## 0.57.0
 - Options: new **Preview** button in the top header (and `/st preview`) unlocks all draggable boxes and turns on test previews across every module at once so you can arrange your whole UI in one pass.
 - Player frame: power bar now shows by default for new setups, and Druid forms (Bear Rage, Cat Energy, etc.) update immediately on shapeshift. Added an option under Unit Frames > Player to show a Druid mana bar under the frame in all forms.

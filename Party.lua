@@ -100,6 +100,7 @@ local function PostUpdate(f)
 	watch(f.DispelIcons, cfg.dispelIcons and near)
 	watch(f.BuffIcons, cfg.buffs and near)
 	watch(f.DispelTint, cfg.dispelColor and near)
+	watch(f.DispelBorder, cfg.dispelBorder and near)
 end
 
 -- which buffs the buff icons show: your own, or everyone's (big defensives have their own icon)
@@ -303,6 +304,7 @@ local function CreatePartyFrame(unit, index)
 		})
 	end
 	f.DispelTint = ns.CreateDispelTint(f, f.Health, cfg.width, cfg.height)
+	f.DispelBorder = ns.CreateDispelBorder(f, f, cfg.width, cfg.height)
 
 	-- PvP trinket: Blizzard's arena crowd-control tracker for this party member (arena only).
 	local trinket = CreateFrame("Frame", nil, f)
@@ -427,6 +429,9 @@ local function LayoutPartyFrame(f, index)
 	end
 	if f.DispelTint then
 		ns.ResizeDispelTint(f.DispelTint, cfg.width, cfg.height)
+	end
+	if f.DispelBorder then
+		ns.ResizeDispelTint(f.DispelBorder, cfg.width, cfg.height)
 	end
 	if f.BuffIcons then
 		f.BuffIcons:ClearAllPoints()

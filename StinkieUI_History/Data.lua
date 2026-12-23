@@ -219,6 +219,7 @@ function D.Match(s, f)
 	end
 	if f.char and s.char ~= f.char then return false end
 	if f.spec and s.spec ~= f.spec then return false end
+	if f.map and s.map ~= f.map then return false end
 	if f.season and s.season ~= f.season then return false end
 	if f.since and s.t < f.since then return false end
 	if f.result and s.result ~= f.result then return false end

@@ -221,6 +221,11 @@ function Side:UpdateBuffs(row)
 		ns.SetAuraUnit(row.DispelTint, on and unit or nil)
 		row.DispelTint:SetShown(on)
 	end
+	if row.DispelBorder then
+		local on = c.dispelBorder and unit ~= nil and not row.preview
+		ns.SetAuraUnit(row.DispelBorder, on and unit or nil)
+		row.DispelBorder:SetShown(on)
+	end
 	if not row.Buffs then return end
 	ns.SetAuraUnit(row.Buffs, c.buffs and unit or nil)
 end
@@ -528,6 +533,9 @@ function Side:CreateRow(i)
 		row.DispelTint = ns.CreateDispelTint(row, health, c.width, c.height)
 		ns.SetAuraUnit(row.DispelTint, nil)
 		row.DispelTint:Hide()
+		row.DispelBorder = ns.CreateDispelBorder(row, row, c.width, c.height)
+		ns.SetAuraUnit(row.DispelBorder, nil)
+		row.DispelBorder:Hide()
 		row.Buffs = ns.CreateAuraContainer(row, { { filter = BG.BuffFilter(c), max = c.buffMax } }, {
 			size = c.buffSize, spacing = 2, anchor = "TOPLEFT", growthX = "RIGHT", growthY = "DOWN",
 			maxWidth = (c.buffSize + 2) * BG.MAX_BUFFS, disableMouse = true,
@@ -632,6 +640,9 @@ function Side:LayoutRow(row)
 
 	if row.DispelTint then
 		ns.ResizeDispelTint(row.DispelTint, c.width, c.height)
+	end
+	if row.DispelBorder then
+		ns.ResizeDispelTint(row.DispelBorder, c.width, c.height)
 	end
 	if row.Buffs then
 		-- beyond the carrier and stack icons when they're on the same side

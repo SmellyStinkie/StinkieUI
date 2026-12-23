@@ -103,6 +103,15 @@ local function EditBox(parent, width)
 	return eb
 end
 
+-- Apply an optional per-item preview font (used by font dropdowns so each name shows in its own face).
+local function ApplyPreviewFont(fs, path)
+	if path then
+		local ok, loaded = pcall(fs.SetFont, fs, path, 13, "")
+		if ok and loaded ~= false then return end
+	end
+	ns.SetFont(fs, 13)
+end
+
 -- Shared popup list for dropdowns.
 local popup
 local function ShowPopup(owner, items, current, onPick)
@@ -115,9 +124,15 @@ local function ShowPopup(owner, items, current, onPick)
 		ns.CreateBackdrop(popup, 0)
 		popup.buttons = {}
 		popup.offset = 0
+		popup.visible = 0
+		popup.thumb = popup:CreateTexture(nil, "OVERLAY")
+		popup.thumb:SetColorTexture(ACCENT[1], ACCENT[2], ACCENT[3], 0.75)
+		popup.thumb:SetWidth(3)
+		popup.thumb:Hide()
 		popup:EnableMouseWheel(true)
 		popup:SetScript("OnMouseWheel", function(self, delta)
-			self.offset = math.max(0, math.min(#self.items - #self.buttons, self.offset - delta))
+			local maxOff = math.max(0, #self.items - self.visible)
+			self.offset = math.max(0, math.min(maxOff, self.offset - delta))
 			self:Render()
 		end)
 		-- a click anywhere else closes the list (a click on its own button toggles it below), and
@@ -130,9 +145,11 @@ local function ShowPopup(owner, items, current, onPick)
 			if self.owner and not self.owner:IsVisible() then self:Hide() end
 		end)
 		function popup:Render()
-			for i, b in ipairs(self.buttons) do
+			for i = 1, self.visible do
+				local b = self.buttons[i]
 				local item = self.items[i + self.offset]
 				if item then
+					ApplyPreviewFont(b.text, item[3])
 					b.text:SetText(item[2])
 					b.value = item[1]
 					b:SetSelected(item[1] == self.current)
@@ -140,6 +157,18 @@ local function ShowPopup(owner, items, current, onPick)
 				else
 					b:Hide()
 				end
+			end
+			if #self.items > self.visible then
+				local trackH = self.visible * 22
+				local thumbH = math.max(18, math.floor(trackH * (self.visible / #self.items) + 0.5))
+				local maxOff = #self.items - self.visible
+				local y = math.floor((trackH - thumbH) * (self.offset / maxOff) + 0.5)
+				self.thumb:ClearAllPoints()
+				self.thumb:SetPoint("TOPRIGHT", -2, -2 - y)
+				self.thumb:SetHeight(thumbH)
+				self.thumb:Show()
+			else
+				self.thumb:Hide()
 			end
 		end
 	end
@@ -153,19 +182,21 @@ local function ShowPopup(owner, items, current, onPick)
 		b.text:SetPoint("LEFT", 8, 0)
 		popup.buttons[i] = b
 	end
+	local padRight = #items > visible and 8 or 4
 	for i, b in ipairs(popup.buttons) do
-		b:SetWidth(owner:GetWidth() - 4)
+		b:SetWidth(owner:GetWidth() - padRight)
 		b:ClearAllPoints()
 		b:SetPoint("TOPLEFT", 2, -2 - (i - 1) * 22)
 		if i > visible then b:Hide() end
 	end
-	popup.items, popup.current, popup.onPick, popup.offset, popup.owner = items, current, onPick, 0, owner
+	popup.items, popup.current, popup.onPick, popup.offset, popup.owner, popup.visible = items, current, onPick, 0, owner, visible
 	popup:SetSize(owner:GetWidth(), visible * 22 + 4)
 	popup:ClearAllPoints()
 	popup:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", 0, -2)
 	popup:Render()
 	popup:Show()
 end
+O.ShowPopup = ShowPopup
 
 ---------------------------------------------------------------------------
 -- Pages: widgets laid out top to bottom in two columns, inside a scroll frame
@@ -189,9 +220,17 @@ function PageMixin:Gap(h)
 end
 
 function PageMixin:Header(text)
-	local x, y = self:Next(ROW)
+	if self.y[self.col] < -12 then self:Next(8) end
+	local x, y = self:Next(ROW + 4)
 	local fs = Label(self, text, 15, { ACCENT[1], ACCENT[2], ACCENT[3] })
-	fs:SetPoint("TOPLEFT", x, y - 8)
+	fs:SetPoint("TOPLEFT", x, y - 6)
+	local rule = self:CreateTexture(nil, "ARTWORK")
+	rule:SetColorTexture(ACCENT[1], ACCENT[2], ACCENT[3], 0.32)
+	rule:SetHeight(1)
+	rule:SetWidth(COL_W - 24)
+	rule:SetPoint("TOPLEFT", x, y - 24)
+	self.headers = self.headers or {}
+	table.insert(self.headers, { text = text, y = -y, region = fs })
 	return fs
 end
 
@@ -348,8 +387,13 @@ function PageMixin:Dropdown(text, items, get, set, reload)
 	holder.Sync = function()
 		local cur = get()
 		for _, it in ipairs(list()) do
-			if it[1] == cur then btn.text:SetText(it[2]) return end
+			if it[1] == cur then
+				ApplyPreviewFont(btn.text, it[3])
+				btn.text:SetText(it[2])
+				return
+			end
 		end
+		ns.SetFont(btn.text, 13)
 		btn.text:SetText(tostring(cur))
 	end
 	holder.Sync()
@@ -563,6 +607,7 @@ local function NewPage(scroll)
 	page.y = { -10, -10 }
 	page.col = 1
 	page.widgets = {}
+	page.headers = {}
 	page:Hide()
 	function page:SyncAll()
 		for _, w in ipairs(self.widgets) do if w.Sync then w.Sync() end end
@@ -592,8 +637,14 @@ local function BuildUnitPage(page, unit)
 	page:Check("Show power bar", Getter(cfg, "showPower"), Setter(cfg, "showPower"))
 	page:Slider("Power height", 1, 30, 1, Getter(cfg, "powerHeight"), Setter(cfg, "powerHeight"))
 	page:Check("Shields (absorbs and overshield)", function() return cfg().shields ~= false end, Setter(cfg, "shields"))
-	if unit == "player" then
+	if unit == "player" or unit == "target" or unit == "focus" then
 		page:Check("Color health bar when dispellable", Getter(cfg, "dispelColor"), Setter(cfg, "dispelColor"))
+		page:Check("Dispel border when dispellable", Getter(cfg, "dispelBorder"), Setter(cfg, "dispelBorder"))
+		if unit == "target" or unit == "focus" then
+			page:Note("Highlights friendly targets with a dispellable debuff, and enemy targets with a purgeable / stealable buff.", 36)
+		end
+	end
+	if unit == "player" then
 		page:Check("Show mana bar in all forms (Druids)", Getter(cfg, "druidMana"), Setter(cfg, "druidMana"))
 		page:Slider("Druid mana bar height", 2, 20, 1, Getter(cfg, "druidManaHeight"), Setter(cfg, "druidManaHeight"))
 	end
@@ -606,25 +657,28 @@ local function BuildUnitPage(page, unit)
 	page:Position(nil, function() return unit end)
 	if ns.db.units[unit].auras then
 		local function acfg() return ns.db.units[unit].auras end
-		page:Header("Auras")
-		page:Note("Your debuffs, crowd control and major defensives.")
-		page:Check("Auras (master switch)", Getter(acfg, "enabled"), Setter(acfg, "enabled"), true)
-		page:Slider("Icon size", 12, 48, 1, Getter(acfg, "size"), Setter(acfg, "size"), true)
-		page:Slider("Max own debuffs", 0, 16, 1, Getter(acfg, "max"), Setter(acfg, "max"))
-		page:Choice("Position", { { "BELOW", "Below" }, { "ABOVE", "Above" } }, Getter(acfg, "position"), Setter(acfg, "position"))
-		page:Check("Small aura icons (debuffs, CC, defensives)", Getter(acfg, "showSmall"), Setter(acfg, "showSmall"))
+		page:Header("Debuffs & CC")
+		page:Check("Auras (master switch)", Getter(acfg, "enabled"), Setter(acfg, "enabled"))
+		page:Check("Small aura row (debuffs, CC, defensives)", Getter(acfg, "showSmall"), Setter(acfg, "showSmall"))
+		page:Check("Show debuffs", function() return acfg().debuffs ~= false end, Setter(acfg, "debuffs"))
+		page:Choice("Debuffs shown", { { "mine", "Mine only" }, { "all", "Everyone's" } }, function() return acfg().debuffFilter or "mine" end, Setter(acfg, "debuffFilter"))
+		page:Slider("Debuff icon size", 10, 48, 1, Getter(acfg, "size"), Setter(acfg, "size"), true)
+		page:Slider("Max debuffs", 0, 16, 1, Getter(acfg, "max"), Setter(acfg, "max"))
+		page:Choice("Debuffs position", { { "BELOW", "Below" }, { "ABOVE", "Above" } }, Getter(acfg, "position"), Setter(acfg, "position"))
+		page:Slider("Debuffs X", -1000, 1000, 1, Getter(acfg, "debuffX"), Setter(acfg, "debuffX"))
+		page:Slider("Debuffs Y", -1000, 1000, 1, Getter(acfg, "debuffY"), Setter(acfg, "debuffY"))
 		page:Check("Big crowd-control icon beside the frame", Getter(acfg, "ccIcon"), Setter(acfg, "ccIcon"))
 		page:Choice("CC icon side", { { "LEFT", "Left" }, { "RIGHT", "Right" } }, Getter(acfg, "ccIconSide"), Setter(acfg, "ccIconSide"))
 		page:Slider("CC icon size (0 = frame height)", 0, 80, 1, Getter(acfg, "ccIconSize"), Setter(acfg, "ccIconSize"), true)
-		page:Note("Below sits under the castbar when it's attached, otherwise under the frame.", 36)
-		page:Check("Buffs", Getter(acfg, "buffs"), Setter(acfg, "buffs"))
+		page:Header("Buffs")
+		page:Check("Show buffs", Getter(acfg, "buffs"), Setter(acfg, "buffs"))
 		page:Choice("Buffs shown", { { "all", "Everyone's" }, { "mine", "Mine only" } }, Getter(acfg, "buffFilter"), Setter(acfg, "buffFilter"))
-		page:Slider("Buff size", 10, 48, 1, Getter(acfg, "buffSize"), Setter(acfg, "buffSize"), true)
-		page:Slider("Buffs at most", 1, 20, 1, Getter(acfg, "buffMax"), Setter(acfg, "buffMax"))
-		page:Choice("Buffs go", { { "AUTO", "Auto" }, { "ABOVE", "Above" }, { "BELOW", "Below" } }, Getter(acfg, "buffPosition"), Setter(acfg, "buffPosition"))
+		page:Slider("Buff icon size", 10, 48, 1, Getter(acfg, "buffSize"), Setter(acfg, "buffSize"), true)
+		page:Slider("Max buffs", 1, 20, 1, Getter(acfg, "buffMax"), Setter(acfg, "buffMax"))
+		page:Choice("Buffs position", { { "AUTO", "Auto" }, { "ABOVE", "Above" }, { "BELOW", "Below" } }, Getter(acfg, "buffPosition"), Setter(acfg, "buffPosition"))
 		page:Slider("Buffs X", -1000, 1000, 1, Getter(acfg, "buffX"), Setter(acfg, "buffX"))
 		page:Slider("Buffs Y", -1000, 1000, 1, Getter(acfg, "buffY"), Setter(acfg, "buffY"))
-		page:Note("Auto: the other side of the frame from the icons above. X and Y move the row from its spot. Mine only: the buffs you cast on this unit.", 36)
+		page:Note("Auto puts buffs on the opposite side of the frame from debuffs. Below sits under an attached castbar.", 36)
 	end
 	if unit == "targettarget" then
 		page:Note("Blizzard blocks addons from target-of-target inside arenas and battlegrounds, so this frame stays blank there.", 48)
@@ -712,6 +766,7 @@ local function BuildPartyPage(page)
 	page:Check("Defensive icons", Getter(cfg, "defensiveIcon"), Setter(cfg, "defensiveIcon"))
 	page:Check("Debuffs (dispellable)", Getter(cfg, "dispelIcons"), Setter(cfg, "dispelIcons"))
 	page:Check("Color health bar when dispellable", Getter(cfg, "dispelColor"), Setter(cfg, "dispelColor"))
+	page:Check("Dispel border when dispellable", Getter(cfg, "dispelBorder"), Setter(cfg, "dispelBorder"))
 	page:Note("Turning debuffs off keeps the crowd control icons.", 22)
 	page:Choice("Dispellable debuffs go", { { "BELOW", "Below" }, { "SIDE", "After CC" }, { "HEALTH", "Health bar" } }, Getter(cfg, "dispelPosition"), Setter(cfg, "dispelPosition"), true)
 	page:Slider("Dispellable debuff size (0 = auto)", 0, 80, 1, Getter(cfg, "dispelSize"), Setter(cfg, "dispelSize"), true)
@@ -1048,6 +1103,18 @@ local function BuildPlateAurasPage(page)
 		"One spell ID or spell name per line.")
 	page:TextList("Blacklist", 90, function() return SpellListText(cfg().auraBlacklist) end,
 		function(t) cfg().auraBlacklist = ParseSpellList(t) end)
+	local function caster() return ns.db.nameplates.casterColor end
+	local function custom() return ns.db.nameplates.customColors end
+	page:Header("Priority bar colors")
+	page:Check("Color caster enemy nameplates", Getter(caster, "enabled"), Setter(caster, "enabled"))
+	page:Color("Caster color", Getter(caster, "color"), Setter(caster, "color"))
+	page:Check("Also color enemy caster players (overrides class color)", Getter(caster, "players"), Setter(caster, "players"))
+	page:Note("Colors enemy mobs that use Mana (casters / healers) so they stand out in pulls. Players keep class colors unless the box above is ticked.", 48)
+	page:Check("Custom priority color list", Getter(custom, "enabled"), Setter(custom, "enabled"))
+	page:Color("Custom color", Getter(custom, "color"), Setter(custom, "color"))
+	page:TextList("Custom color units", 90, function() return table.concat(custom().units or {}, "\n") end,
+		function(t) custom().units = SplitLines(t) end,
+		"English unit names or NPC IDs, one per line. Priority: Important > Custom > Caster.")
 
 	page:Column(2)
 	page:Header("Enemy unit types")
@@ -1115,7 +1182,9 @@ local function BuildActionBarPage(page)
 	page:Slider("Button border thickness (px)", 0, 4, 1, Getter(cfg, "borderSize"), Setter(cfg, "borderSize"))
 	page:Dropdown("Action bar font", function()
 		local items = { { "", "Use global font" } }
-		for _, f in ipairs(ns.FONTS) do items[#items + 1] = { f[1], f[1] } end
+		for _, f in ipairs(ns.FONTS) do
+			if f[1] == cfg().font or ns.FontLoads(f[2]) then items[#items + 1] = { f[1], f[1], f[2] } end
+		end
 		return items
 	end, Getter(cfg, "font"), Setter(cfg, "font"))
 	page:Check("Show cooldown numbers", Getter(cfg, "cooldownNumbers"), Setter(cfg, "cooldownNumbers"))
@@ -1593,6 +1662,7 @@ local function BuildBGPage(page)
 	local function allies() return ns.db.bgAllies end
 	page:Header("Buffs on allies")
 	page:Check("Color health bar when dispellable", Getter(allies, "dispelColor"), Setter(allies, "dispelColor"))
+	page:Check("Dispel border when dispellable", Getter(allies, "dispelBorder"), Setter(allies, "dispelBorder"))
 	page:Check("Show buffs", Getter(allies, "buffs"), Setter(allies, "buffs"))
 	page:Check("Only buffs I cast", Getter(allies, "buffsMine"), Setter(allies, "buffsMine"))
 	page:Slider("Buffs shown", 1, ns.BGEnemies.MAX_BUFFS, 1, Getter(allies, "buffMax"), Setter(allies, "buffMax"))
@@ -2256,7 +2326,8 @@ local function BuildRaidPage(page)
 	page:Slider("Debuffs Y", -1000, 1000, 1, Getter(cfg, "debuffY"), Setter(cfg, "debuffY"))
 	page:Note("X and Y move the whole row of debuffs from the bottom left corner. Set Debuffs to Dispellable to show only those.", 36)
 	page:Slider("Debuffs at once", 1, 6, 1, Getter(cfg, "debuffMax"), Setter(cfg, "debuffMax"), true)
-	page:Check("Your buffs on them", Getter(cfg, "buffs"), Setter(cfg, "buffs"))
+	page:Check("Show buffs", Getter(cfg, "buffs"), Setter(cfg, "buffs"))
+	page:Choice("Buffs shown", { { "all", "Everyone's" }, { "mine", "Mine only" } }, function() return cfg().buffFilter or "all" end, Setter(cfg, "buffFilter"))
 	page:Slider("Buff size", 8, 48, 1, Getter(cfg, "buffSize"), Setter(cfg, "buffSize"), true)
 	page:Slider("Buffs at once", 1, 6, 1, Getter(cfg, "buffMax"), Setter(cfg, "buffMax"), true)
 	page:Check("Big defensive in the middle", Getter(cfg, "defensiveIcon"), Setter(cfg, "defensiveIcon"))
@@ -2556,7 +2627,7 @@ local function BuildGeneralPage(page)
 		-- only list fonts the client can actually load (some shared-media fonts point at missing files)
 		local items = {}
 		for _, f in ipairs(ns.FONTS) do
-			if f[1] == ns.db.font or ns.FontLoads(f[2]) then table.insert(items, { f[1], f[1] }) end
+			if f[1] == ns.db.font or ns.FontLoads(f[2]) then table.insert(items, { f[1], f[1], f[2] }) end
 		end
 		return items
 	end, Getter(db, "font"), function(v)
@@ -2569,6 +2640,11 @@ local function BuildGeneralPage(page)
 			ns:ToggleOptions()
 		end)
 	end)
+	local missingBundled = false
+	for _, f in ipairs(ns.FONTS) do
+		if f[2]:find("StinkieUI\\Media\\", 1, true) and not ns.FontLoads(f[2]) then missingBundled = true; break end
+	end
+	if missingBundled then page:Note("|cffbfcc29New bundled fonts need a full game restart (not /reload) to appear.|r", 28) end
 	if not ns.Modules.Loaded("gameFonts") then page:Note("|cff999999The Game Fonts module is off. Turn it on in Modules (top right).|r", 36) end
 	page:Check("Use it for Blizzard's UI too", Getter(db, "globalFont"), Setter(db, "globalFont"))
 	page:Check("Names above characters (yours too)", Getter(db, "worldNameFont"), Setter(db, "worldNameFont"), true)
@@ -2665,7 +2741,7 @@ local function BuildGeneralPage(page)
 	page:Button("Reset this profile", function() ns.ShowDialog("RESET") end)
 	page:Note("Settings marked * apply after a reload.", 22)
 	page:Note("Slash commands: /stinkie, /stinkie unlock, /stinkie lock, /mh (match history), /mh stats, /stinkie flags, /stinkie timers, /stinkie fontcheck, /stinkie auras, /stinkie plates, /stinkie modules, /stinkie setup, /stinkie report, /stinkie reset", 50)
-	page:Note("PT Sans Narrow is bundled under the SIL Open Font License (Media folder).", 36)
+	page:Note("Bundled fonts (Media folder) are licensed under the SIL Open Font License.", 36)
 end
 
 function PageMixin:Button(text, onClick, width, outlined)
@@ -2993,34 +3069,151 @@ local function CreateWindow()
 	nav:SetWidth(150)
 	Flat(nav, 0.08, 0.07, 0.05, 1)
 
+	local jumpBar = CreateFrame("Frame", nil, w)
+	jumpBar:SetPoint("TOPLEFT", nav, "TOPRIGHT", 10, 0)
+	jumpBar:SetPoint("TOPRIGHT", w, "TOPRIGHT", -14, -(HEADER_H + 10))
+	jumpBar:SetHeight(24)
+	Flat(jumpBar, 0.08, 0.07, 0.05, 0.95)
+	jumpBar.pills = {}
+	jumpBar:Hide()
+	w.jumpBar = jumpBar
+
 	local scroll = CreateFrame("ScrollFrame", nil, w)
 	scroll:SetPoint("TOPLEFT", nav, "TOPRIGHT", 10, 0)
-	scroll:SetPoint("BOTTOMRIGHT", -14, 10)
+	scroll:SetPoint("BOTTOMRIGHT", -18, 10)
 	scroll:EnableMouseWheel(true)
 	scroll:SetScript("OnMouseWheel", function(self, delta)
 		local max = math.max(0, (self:GetScrollChild() and self:GetScrollChild():GetHeight() or 0) - self:GetHeight())
 		self:SetVerticalScroll(math.max(0, math.min(max, self:GetVerticalScroll() - delta * 40)))
 	end)
-	local track = CreateFrame("Frame", nil, w)
-	track:SetPoint("TOPLEFT", scroll, "TOPRIGHT", 4, 0)
-	track:SetPoint("BOTTOMLEFT", scroll, "BOTTOMRIGHT", 4, 0)
-	track:SetWidth(3)
+	local track = CreateFrame("Button", nil, w)
+	track:SetPoint("TOPLEFT", scroll, "TOPRIGHT", 3, 0)
+	track:SetPoint("BOTTOMLEFT", scroll, "BOTTOMRIGHT", 3, 0)
+	track:SetWidth(10)
+	local trackBg = track:CreateTexture(nil, "BACKGROUND")
+	trackBg:SetAllPoints()
+	trackBg:SetColorTexture(1, 1, 1, 0.05)
 	local thumb = track:CreateTexture(nil, "ARTWORK")
-	thumb:SetColorTexture(ACCENT[1], ACCENT[2], ACCENT[3], 0.6)
-	thumb:SetWidth(3)
+	thumb:SetColorTexture(ACCENT[1], ACCENT[2], ACCENT[3], 0.7)
+	thumb:SetWidth(6)
+	local function SeekScroll()
+		local child = scroll:GetScrollChild()
+		local total = child and child:GetHeight() or 1
+		local view = scroll:GetHeight()
+		local max = math.max(0, total - view)
+		if max <= 0 then return end
+		local _, cy = GetCursorPosition()
+		local scale = track:GetEffectiveScale()
+		local top, h = track:GetTop(), track:GetHeight()
+		if not (top and h and h > 0 and scale and scale > 0) then return end
+		local frac = math.max(0, math.min(1, (top - cy / scale) / h))
+		scroll:SetVerticalScroll(frac * max)
+	end
+	track:SetScript("OnMouseDown", function(self)
+		SeekScroll()
+		self:SetScript("OnUpdate", SeekScroll)
+	end)
+	track:SetScript("OnMouseUp", function(self) self:SetScript("OnUpdate", nil) end)
+	track:SetScript("OnHide", function(self) self:SetScript("OnUpdate", nil) end)
+	w.scrollTrack = track
 	scroll:SetScript("OnScrollRangeChanged", nil)
 	scroll:SetScript("OnUpdate", function(self)
 		local child = self:GetScrollChild()
 		local total = child and child:GetHeight() or 1
 		local view = self:GetHeight()
-		if total <= view + 1 then thumb:Hide() return end
-		thumb:Show()
-		local h = math.max(20, view * view / total)
+		if total <= view + 1 then track:Hide() return end
+		track:Show()
+		local h = math.max(24, view * view / total)
 		local y = (view - h) * (self:GetVerticalScroll() / (total - view))
 		thumb:SetHeight(h)
 		thumb:ClearAllPoints()
 		thumb:SetPoint("TOP", track, "TOP", 0, -y)
 	end)
+
+	-- brief accent flash over a searched option or jumped-to section header
+	local flash = CreateFrame("Frame", nil, w)
+	flash:SetFrameStrata("DIALOG")
+	local flashBg = flash:CreateTexture(nil, "BACKGROUND")
+	flashBg:SetAllPoints()
+	flashBg:SetColorTexture(ACCENT[1], ACCENT[2], ACCENT[3], 0.28)
+	ns.CreateBackdrop(flash, 0)
+	ns.SetBorderColor(flash, ACCENT[1], ACCENT[2], ACCENT[3], 0.9)
+	flash:Hide()
+	local flashElapsed = 0
+	flash:SetScript("OnUpdate", function(self, dt)
+		flashElapsed = flashElapsed + dt
+		if flashElapsed >= 1.4 then self:Hide() return end
+		self:SetAlpha(1 - flashElapsed / 1.4)
+	end)
+	local function FlashRegion(page, region)
+		if not (page and region) then return end
+		local target = region
+		local parent = region.GetParent and region:GetParent()
+		if parent and parent ~= page and parent.GetParent and parent:GetParent() == page then
+			target = parent
+		end
+		flash:SetParent(page)
+		flash:SetFrameLevel((page:GetFrameLevel() or 1) + 20)
+		flash:ClearAllPoints()
+		flash:SetPoint("TOPLEFT", target, "TOPLEFT", -4, 4)
+		flash:SetPoint("BOTTOMRIGHT", target, "BOTTOMRIGHT", 4, -4)
+		flashElapsed = 0
+		flash:SetAlpha(1)
+		flash:Show()
+	end
+	O.FlashRegion = FlashRegion
+
+	local function UpdateJumpBar(page)
+		local headers = page and page.headers or {}
+		local tall = page and page:GetHeight() > (WIN_H - HEADER_H - 20)
+		if not tall or #headers < 4 then
+			jumpBar:Hide()
+			scroll:ClearAllPoints()
+			scroll:SetPoint("TOPLEFT", nav, "TOPRIGHT", 10, 0)
+			scroll:SetPoint("BOTTOMRIGHT", -18, 10)
+			return
+		end
+		local maxW = 626
+		local x, row = 4, 0
+		local shown = 0
+		for idx, h in ipairs(headers) do
+			local pill = jumpBar.pills[idx]
+			if not pill then
+				pill = FlatButton(jumpBar, "", 60, function(self)
+					local p, th = self.targetPage, self.targetHeader
+					if not (p and th) then return end
+					local max = math.max(0, p:GetHeight() - scroll:GetHeight())
+					scroll:SetVerticalScroll(math.max(0, math.min(max, th.y - 8)))
+					FlashRegion(p, th.region)
+				end)
+				pill:SetHeight(18)
+				ns.SetFont(pill.text, 11)
+				jumpBar.pills[idx] = pill
+			end
+			pill.targetPage = page
+			pill.targetHeader = h
+			pill.text:SetText(h.text)
+			local tw = pill.text.GetStringWidth and pill.text:GetStringWidth() or (#h.text * 6)
+			local pw = math.min(180, math.max(44, math.floor(tw + 14)))
+			if x + pw > maxW and x > 4 then
+				row = row + 1
+				x = 4
+			end
+			pill:SetWidth(pw)
+			pill:ClearAllPoints()
+			pill:SetPoint("TOPLEFT", jumpBar, "TOPLEFT", x, -3 - row * 21)
+			pill:Show()
+			x = x + pw + 4
+			shown = idx
+		end
+		for idx = shown + 1, #jumpBar.pills do jumpBar.pills[idx]:Hide() end
+		local barH = (row + 1) * 21 + 4
+		jumpBar:SetHeight(barH)
+		jumpBar:Show()
+		scroll:ClearAllPoints()
+		scroll:SetPoint("TOPLEFT", jumpBar, "BOTTOMLEFT", 0, -4)
+		scroll:SetPoint("BOTTOMRIGHT", -18, 10)
+	end
 
 	-- every leaf page gets an index; groups open in place when clicked
 	local leaves = {}
@@ -3029,12 +3222,14 @@ local function CreateWindow()
 	local Layout
 	local function SelectPage(i)
 		current = i
+		flash:Hide()
 		for _, p in pairs(built) do p:Hide() end
 		if not built[i] then
 			local page = NewPage(scroll)
 			leaves[i].build(page)
 			built[i] = page
 		end
+		UpdateJumpBar(built[i])
 		scroll:SetScrollChild(built[i])
 		scroll:SetVerticalScroll(0)
 		built[i]:Show()
@@ -3167,6 +3362,7 @@ local function CreateWindow()
 			local max = math.max(0, page:GetHeight() - scroll:GetHeight())
 			scroll:SetVerticalScroll(math.max(0, math.min(max, y)))
 		end
+		if hit.region then FlashRegion(page, hit.region) end
 	end
 	local function ShowResults(q)
 		local hits, seen = {}, {}

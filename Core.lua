@@ -121,7 +121,28 @@ ns.ACCENT_HEX = "bfcc29"
 -- Fonts
 ---------------------------------------------------------------------------
 ns.FONTS = {
+	-- Condensed & Display Sans-serif (bundled, SIL OFL 1.1)
 	{ "PT Sans Narrow Bold", [[Interface\AddOns\StinkieUI\Media\PTSansNarrow-Bold.ttf]] },
+	{ "Barlow Condensed Bold", [[Interface\AddOns\StinkieUI\Media\BarlowCondensed-Bold.ttf]] },
+	{ "Bebas Neue", [[Interface\AddOns\StinkieUI\Media\BebasNeue-Regular.ttf]] },
+	{ "Anton", [[Interface\AddOns\StinkieUI\Media\Anton-Regular.ttf]] },
+	{ "Fjalla One", [[Interface\AddOns\StinkieUI\Media\FjallaOne-Regular.ttf]] },
+	-- Modern Sans-serif (bundled, SIL OFL 1.1)
+	{ "Poppins Bold", [[Interface\AddOns\StinkieUI\Media\Poppins-Bold.ttf]] },
+	{ "Lato Bold", [[Interface\AddOns\StinkieUI\Media\Lato-Bold.ttf]] },
+	{ "Fira Sans Bold", [[Interface\AddOns\StinkieUI\Media\FiraSans-Bold.ttf]] },
+	-- Serif & Fantasy (bundled, SIL OFL 1.1)
+	{ "PT Serif Bold", [[Interface\AddOns\StinkieUI\Media\PTSerif-Bold.ttf]] },
+	{ "Spectral Bold", [[Interface\AddOns\StinkieUI\Media\Spectral-Bold.ttf]] },
+	{ "Crimson Text Bold", [[Interface\AddOns\StinkieUI\Media\CrimsonText-Bold.ttf]] },
+	{ "Cardo Bold", [[Interface\AddOns\StinkieUI\Media\Cardo-Bold.ttf]] },
+	{ "Arvo Bold", [[Interface\AddOns\StinkieUI\Media\Arvo-Bold.ttf]] },
+	{ "Caudex Bold", [[Interface\AddOns\StinkieUI\Media\Caudex-Bold.ttf]] },
+	{ "MedievalSharp", [[Interface\AddOns\StinkieUI\Media\MedievalSharp.ttf]] },
+	-- Monospace (bundled, SIL OFL 1.1)
+	{ "IBM Plex Mono Bold", [[Interface\AddOns\StinkieUI\Media\IBMPlexMono-Bold.ttf]] },
+	{ "Share Tech Mono", [[Interface\AddOns\StinkieUI\Media\ShareTechMono-Regular.ttf]] },
+	-- Game built-ins
 	{ "Friz Quadrata", [[Fonts\FRIZQT__.TTF]] },
 	{ "Arial Narrow", [[Fonts\ARIALN.TTF]] },
 	{ "Morpheus", [[Fonts\MORPHEUS.ttf]] },
@@ -157,7 +178,46 @@ local fontRegistry = setmetatable({}, { __mode = "k" })
 local fontFailed = setmetatable({}, { __mode = "k" })
 local fontWarned = false
 
+-- Pre-warm every bundled font file on its own persistent off-screen FontString at addon load
+-- time, and retry any refused ones during login passes. In Midnight, addon .ttf files that are
+-- never referenced during initial UI load can be refused by SetFont later in the session.
+local fontWarmFrame
+local fontWarmers = {}
+local function WarmBundledFonts()
+	if not fontWarmFrame then
+		fontWarmFrame = CreateFrame("Frame", nil, UIParent)
+		fontWarmFrame:SetSize(1, 1)
+		fontWarmFrame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", -100, 100)
+		fontWarmFrame:SetAlpha(0)
+	end
+	local paths = {}
+	for _, f in ipairs(ns.FONTS) do
+		if type(f[2]) == "string" and f[2]:find("StinkieUI\\Media\\", 1, true) then paths[#paths + 1] = f[2] end
+	end
+	for _, key in ipairs({ "healerFont", "tankFont", "damageFont" }) do
+		if ns.MEDIA[key] then paths[#paths + 1] = ns.MEDIA[key] end
+	end
+	for _, p in ipairs(paths) do
+		local entry = fontWarmers[p]
+		if not entry then
+			local fs = fontWarmFrame:CreateFontString(nil, "BACKGROUND")
+			fs:SetPoint("CENTER")
+			entry = { fs = fs, loaded = false }
+			fontWarmers[p] = entry
+		end
+		if not entry.loaded then
+			local ok = entry.fs:SetFont(p, 12, "OUTLINE")
+			if ok ~= false and entry.fs:GetFont() ~= nil then
+				entry.fs:SetText(" ")
+				entry.loaded = true
+			end
+		end
+	end
+end
+ns.WarmBundledFonts = WarmBundledFonts
+
 local function RetryFonts(final)
+	WarmBundledFonts()
 	local path = ns.GetFontPath()
 	-- text inside aura buttons is locked while auras are secret: skip it then, and never let one
 	-- refused object stop the rest
@@ -221,6 +281,10 @@ function ns:FontCheck()
 			local got = fs:GetFont()
 			print(string.format("  %s [%s]: SetFont=%s GetFont=%s", f[1], flags == "" and "none" or flags, tostring(ok), tostring(got)))
 		end
+	end
+	for _, key in ipairs({ "healerFont", "tankFont", "damageFont" }) do
+		local ok = fs:SetFont(ns.MEDIA[key], 12, "OUTLINE")
+		print(string.format("  role %s: SetFont=%s", key, tostring(ok)))
 	end
 	for _, flags in ipairs({ "OUTLINE", "THICKOUTLINE", "OUTLINE, THICK" }) do
 		local ok = fs:SetFont(ns.GetFontPath(), 12, flags)
@@ -323,16 +387,24 @@ ns.defaults = {
 		player = unit({
 			width = 150, height = 24, showPower = true, powerHeight = 6,
 			druidMana = false, druidManaHeight = 5, -- Druids: show a mana bar under the frame while shifted (or always if power bar is off)
-			dispelColor = false, -- tint the health bar when you have a debuff you can dispel
+			dispelColor = false, dispelBorder = false, -- highlight when you have a debuff you can dispel
+			auras = { enabled = true, size = 20, max = 8, position = "ABOVE", showSmall = true,
+				debuffs = true, debuffFilter = "all", debuffX = 0, debuffY = 0,
+				ccIcon = false, ccIconSize = 0, ccIconSide = "RIGHT",
+				buffs = true, buffFilter = "all", buffSize = 20, buffMax = 8,
+				buffPosition = "BELOW", buffX = 0, buffY = 0 },
 			point = { "BOTTOM", -230, 240 },
 			castbar = castbar(true, 220, 18, { "BOTTOM", 0, 190 }, 12),
 		}),
 		target = unit({
 			width = 150, height = 24, showPower = true, powerHeight = 6,
 			point = { "BOTTOM", 230, 240 },
+			dispelColor = false, dispelBorder = false, -- highlight when target has a dispellable debuff or purgeable buff
 			eliteIcon = true, eliteSize = 16, eliteCorner = "TOPLEFT", -- gold star: elite / boss, silver: rare
-			auras = { enabled = true, size = 24, max = 8, position = "BELOW", showSmall = true, ccIcon = true, ccIconSize = 0, ccIconSide = "RIGHT",
-				buffs = false, buffFilter = "all", buffSize = 20, buffMax = 8, -- buffFilter: all | mine (the ones you cast)
+			auras = { enabled = true, size = 24, max = 8, position = "BELOW", showSmall = true,
+				debuffs = true, debuffFilter = "all", debuffX = 0, debuffY = 0,
+				ccIcon = true, ccIconSize = 0, ccIconSide = "RIGHT",
+				buffs = true, buffFilter = "all", buffSize = 20, buffMax = 8, -- buffFilter: all | mine (the ones you cast)
 				buffPosition = "AUTO", buffX = 0, buffY = 0 }, -- AUTO (the other side from the icons) | ABOVE | BELOW
 			castbar = castbar(true, 180, 16, { "BOTTOM", 230, 300 }),
 		}),
@@ -343,8 +415,11 @@ ns.defaults = {
 		focus = unit({
 			width = 120, height = 18, showPower = true, powerHeight = 4, textSize = 11,
 			point = { "BOTTOM", 230, 400 },
+			dispelColor = false, dispelBorder = false, -- highlight when focus has a dispellable debuff or purgeable buff
 			eliteIcon = true, eliteSize = 14, eliteCorner = "TOPLEFT",
-			auras = { enabled = true, size = 20, max = 6, position = "BELOW", showSmall = true, ccIcon = true, ccIconSize = 0, ccIconSide = "RIGHT",
+			auras = { enabled = true, size = 20, max = 6, position = "BELOW", showSmall = true,
+				debuffs = true, debuffFilter = "mine", debuffX = 0, debuffY = 0,
+				ccIcon = true, ccIconSize = 0, ccIconSide = "RIGHT",
 				buffs = false, buffFilter = "all", buffSize = 18, buffMax = 6,
 				buffPosition = "AUTO", buffX = 0, buffY = 0 },
 			castbar = castbar(true, 160, 14, { "BOTTOM", 230, 365 }),
@@ -352,6 +427,11 @@ ns.defaults = {
 		pet = unit({
 			width = 80, height = 12, showPower = false, powerHeight = 3, textSize = 9,
 			showName = false,
+			auras = { enabled = false, size = 16, max = 6, position = "ABOVE", showSmall = true,
+				debuffs = true, debuffFilter = "all", debuffX = 0, debuffY = 0,
+				ccIcon = false, ccIconSize = 0, ccIconSide = "RIGHT",
+				buffs = false, buffFilter = "mine", buffSize = 16, buffMax = 6,
+				buffPosition = "BELOW", buffX = 0, buffY = 0 },
 			point = { "BOTTOM", -265, 212 },
 		}),
 	},
@@ -365,13 +445,13 @@ ns.defaults = {
 		showPlayer = false,
 		trinketSide = "LEFT", -- trinket + defensives side; crowd control sits on the other side
 		ccIcon = true, defensiveIcon = true, dispelIcons = true,
-		dispelColor = false, -- tint the health bar in the dispel color when a dispellable debuff is on them
+		dispelColor = false, dispelBorder = false, -- highlight the frame in the dispel color when a dispellable debuff is on them
 		ccSize = 0, -- 0 = frame height
 		ccMax = 2,
 		dispelPosition = "BELOW", -- BELOW (row under the frame) | SIDE (after the CC icons) | HEALTH (the health bar's bottom left corner)
 		dispelSize = 0, -- 0 = 60% of the frame height
 		dispelX = 0, dispelY = 0, -- moved from that spot, e.g. up onto the health bar
-		buffs = false, buffFilter = "mine", -- mine | all
+		buffs = true, buffFilter = "all", -- mine | all
 		buffPosition = "ON", -- ON (the frame's bottom right corner) | BELOW (the row under the frame)
 		buffSize = 16, buffMax = 3,
 		healthText = "percent",
@@ -479,6 +559,17 @@ ns.defaults = {
 				"Ancestral Protection Totem", "Psyfiend", "War Banner",
 				"5925", "5913", "53006", "61245", "59764", "60561", "179867", "105451", "101398",
 			},
+		},
+		-- Priority bar colors for enemy nameplates: casters (mana-using mobs) and a custom NPC list
+		casterColor = {
+			enabled = false,
+			color = { 0.35, 0.78, 1.00 }, -- light blue
+			players = false, -- NPCs only by default so PvP enemy players keep class colors
+		},
+		customColors = {
+			enabled = false,
+			color = { 1.00, 0.55, 0.15 }, -- orange
+			units = {}, -- NPC IDs or names
 		},
 		clickPadX = 10, clickPadY = 6,
 		friendlyWidth = 60, friendlyHeight = 3,
@@ -594,7 +685,7 @@ ns.defaults = {
 		stacks = true, stackSize = 20,
 		buffs = false, buffsMine = false, -- buffs beside each ally; only the ones you cast
 		buffMax = 4, buffSize = 18, buffSide = "RIGHT",
-		dispelColor = false, -- tint the health bar in the dispel color when a dispellable debuff is on them
+		dispelColor = false, dispelBorder = false, -- highlight the row in the dispel color when a dispellable debuff is on them
 		atonement = true, atonementSize = 0, -- your Atonement on the row (Priests only); 0 = fits the row
 		atonementAnchor = "CENTER", atonementX = 0, atonementY = 0, -- LEFT | CENTER | RIGHT inside the row
 		header = true,
@@ -825,7 +916,7 @@ ns.defaults = {
 		debuffs = "all", debuffSize = 16, debuffMax = 3, -- all | dispellable | none
 		dispelSize = 0, -- the ones you can dispel; 0 = the debuff size
 		debuffX = 0, debuffY = 0, -- the row of debuffs, moved from the health bar's bottom left corner
-		buffs = true, buffSize = 14, buffMax = 3,
+		buffs = true, buffFilter = "all", buffSize = 14, buffMax = 3, -- all | mine
 		defensiveIcon = true, defensiveSize = 20,
 		dispelHighlight = true,
 		dispelColor = false, -- tint the health bar in the dispel color when a dispellable debuff is on them
@@ -1036,7 +1127,7 @@ ns.defaults = {
 		iconZoom = 0.08, -- fraction cropped from each icon edge (custom bars and skinned Blizzard icons)
 		bars = {
 			{
-				enabled = true, size = 36, spacing = 4, perRow = 12, showCount = true,
+				enabled = false, size = 36, spacing = 4, perRow = 12, showCount = true,
 				countStyle = text(12),
 				entries = { "slot:13", "slot:14", "racial", "item:5512" },
 				point = { "BOTTOM", 0, 140 },
@@ -2016,6 +2107,7 @@ ns:On("ADDON_LOADED", function(_, name)
 	ns.freshInstall = StinkieUIDB == nil -- first time on this account: the module picker opens
 	local db = LoadStore()
 	ns.db = db
+	WarmBundledFonts()
 	-- Floating combat text and world names read these once while the world loads, so this
 	-- has to happen here (before PLAYER_LOGIN) and takes a relog to change. Part of Game Fonts.
 	if not ns.Modules.Loads("gameFonts") then return end
@@ -2031,7 +2123,11 @@ end)
 local function HookSharedMedia()
 	local LSM = LibStub and LibStub("LibSharedMedia-3.0", true)
 	if not LSM then return end
-	LSM:Register("font", ns.DEFAULT_FONT, ns.FONTS[1][2])
+	for _, f in ipairs(ns.FONTS) do
+		if type(f[2]) == "string" and f[2]:find("StinkieUI\\Media\\", 1, true) then
+			LSM:Register("font", f[1], f[2])
+		end
+	end
 	local known = {}
 	for _, f in ipairs(ns.FONTS) do known[f[1]] = true end
 	for _, fontName in ipairs(LSM:List("font")) do
@@ -2054,6 +2150,7 @@ ns:On("DISPLAY_SIZE_CHANGED", function() C_Timer.After(0, function() RetryFonts(
 
 ns:On("PLAYER_LOGIN", function()
 	pcall(HookSharedMedia)
+	WarmBundledFonts()
 	-- which modules load this session, and settings to put back for any that are off
 	local ok, err = pcall(ns.Modules.OnLogin)
 	if not ok then ns.Error(err) end

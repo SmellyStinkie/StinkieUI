@@ -46,17 +46,52 @@ end
 -- Important enemy units (totems, Psyfiend, ...), matched by NPC ID or English name.
 -- Both are hidden from addons when Blizzard restricts unit identity, so matching can miss there.
 local importantIDs, importantNames = {}, {}
-function NP.BuildImportant()
-	wipe(importantIDs)
-	wipe(importantNames)
-	for _, v in ipairs(ns.db.nameplates.important.units) do
+local customIDs, customNames = {}, {}
+local function BuildUnitLookup(list, ids, names)
+	wipe(ids)
+	wipe(names)
+	for _, v in ipairs(list or {}) do
 		local n = tonumber(v)
 		if n then
-			importantIDs[n] = true
+			ids[n] = true
 		elseif type(v) == "string" and strtrim(v) ~= "" then
-			importantNames[strlower(strtrim(v))] = true
+			names[strlower(strtrim(v))] = true
 		end
 	end
+end
+function NP.BuildImportant()
+	BuildUnitLookup(ns.db.nameplates.important.units, importantIDs, importantNames)
+	local cc = ns.db.nameplates.customColors
+	BuildUnitLookup(cc and cc.units, customIDs, customNames)
+end
+
+-- Custom priority color match by NPC ID or name (non-player enemy units).
+function NP.IsCustomColor(unit)
+	local cc = ns.db.nameplates.customColors
+	if not (cc and cc.enabled and unit) then return false end
+	local isPlayer = UnitIsPlayer(unit)
+	if issecret(isPlayer) or isPlayer then return false end
+	local id = UnitCreatureID and UnitCreatureID(unit) or nil
+	if not issecret(id) and id ~= nil and customIDs[id] then return true end
+	local name = UnitName(unit)
+	if not issecret(name) and name ~= nil and customNames[strlower(name)] then return true end
+	return false
+end
+
+-- Caster priority color: enemy units whose active power bar is Mana (with max mana > 0).
+-- NPCs only by default so PvP enemy players keep their class colors unless opted in.
+function NP.IsCaster(unit)
+	local cc = ns.db.nameplates.casterColor
+	if not (cc and cc.enabled and unit) then return false end
+	local isPlayer = UnitIsPlayer(unit)
+	if issecret(isPlayer) then return false end
+	if isPlayer and not cc.players then return false end
+	local manaType = Enum and Enum.PowerType and Enum.PowerType.Mana or 0
+	local pType = UnitPowerType(unit)
+	if issecret(pType) or pType ~= manaType then return false end
+	local maxMana = UnitPowerMax(unit, manaType)
+	if not issecret(maxMana) and type(maxMana) == "number" and maxMana <= 0 then return false end
+	return true
 end
 
 local function IsMinion(unit)
@@ -112,6 +147,12 @@ local function UpdateColor(f)
 	local cfg = ns.db.nameplates
 	if f.important then
 		local c = cfg.important.color
+		f.Health:SetStatusBarColor(c[1], c[2], c[3])
+	elseif not f.friendly and NP.IsCustomColor(f.unit) then
+		local c = cfg.customColors.color
+		f.Health:SetStatusBarColor(c[1], c[2], c[3])
+	elseif not f.friendly and NP.IsCaster(f.unit) then
+		local c = cfg.casterColor.color
 		f.Health:SetStatusBarColor(c[1], c[2], c[3])
 	else
 		local color = ns.GetHealthColor(f.unit, true)

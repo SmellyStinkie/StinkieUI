@@ -17,6 +17,7 @@ local resourceColors = {
 	[PT.Chi] = { 0.35, 0.95, 0.75 },
 	[PT.ArcaneCharges] = { 0.35, 0.60, 1.00 },
 	[PT.Essence] = { 0.30, 0.80, 0.90 },
+	[PT.Rage] = { 0.85, 0.18, 0.18 },
 }
 CP.resourceColors = resourceColors
 
@@ -31,7 +32,9 @@ local function GetResource()
 	elseif class == "ROGUE" then
 		return PT.ComboPoints
 	elseif class == "DRUID" then
-		if UnitPowerType("player") == PT.Energy then return PT.ComboPoints end
+		local pt = UnitPowerType("player")
+		if pt == PT.Energy then return PT.ComboPoints end
+		if pt == PT.Rage then return PT.Rage end
 	elseif class == "PALADIN" then
 		return PT.HolyPower
 	elseif class == "MONK" then
@@ -48,7 +51,7 @@ local function LayoutSeparators(bar, max)
 	local cfg = ns.db.classPower
 	local px = ns.Pixel(bar)
 	for _, sep in ipairs(bar.separators) do sep:Hide() end
-	if not cfg.separators or max < 2 then return end
+	if not cfg.separators or max < 2 or max > 10 then return end
 	local w = bar:GetWidth()
 	for i = 1, max - 1 do
 		local sep = bar.separators[i]
@@ -131,6 +134,7 @@ function CP:Init()
 		function(p) ns.db.classPower.point = p end)
 
 	bar:RegisterUnitEvent("UNIT_POWER_FREQUENT", "player")
+	bar:RegisterUnitEvent("UNIT_POWER_UPDATE", "player")
 	bar:RegisterUnitEvent("UNIT_MAXPOWER", "player")
 	bar:RegisterUnitEvent("UNIT_DISPLAYPOWER", "player")
 	bar:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
@@ -138,7 +142,7 @@ function CP:Init()
 	bar:RegisterEvent("PLAYER_ENTERING_WORLD")
 	bar:RegisterEvent("SPELLS_CHANGED")
 	bar:SetScript("OnEvent", function(_, event)
-		if event == "UNIT_POWER_FREQUENT" or event == "UNIT_MAXPOWER" then
+		if event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" or event == "UNIT_MAXPOWER" then
 			CP:Update()
 		else
 			CP:UpdateResource()

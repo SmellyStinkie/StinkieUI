@@ -230,38 +230,6 @@ local PRESET = {
 	},
 	combatTextFont = true,
 	cooldowns = {
-		bars = {
-			{
-				countStyle = {
-					classColor = false,
-					color = { 1, 1, 1 },
-					outline = "OUTLINE",
-					size = 20,
-				},
-				enabled = true,
-				entries = { "spell:1276452", "spell:119898", "spell:6789", "item:224464", "item:235895", "spell:5484", "slot:14" },
-				perRow = 12,
-				point = { "BOTTOM", 0, 275 },
-				showCount = true,
-				size = 40,
-				spacing = 0,
-			},
-			{
-				countStyle = {
-					classColor = false,
-					color = { 1, 1, 1 },
-					outline = "OUTLINE",
-					size = 20,
-				},
-				enabled = true,
-				entries = { "spell:333889", "spell:353753", "spell:256948", "spell:212295", "spell:104773", "spell:48020" },
-				perRow = 12,
-				point = { "BOTTOM", 0, 234 },
-				showCount = true,
-				size = 40,
-				spacing = 0,
-			},
-		},
 		iconZoom = 0.1,
 	},
 	cursor = {
@@ -479,9 +447,7 @@ local PRESET = {
 	raid = {
 		aggro = false,
 		buffSize = 12,
-		buffs = false,
 		debuffSize = 20,
-		debuffs = "dispellable",
 		defensiveSize = 25,
 		dispelHighlight = false,
 		groupSpacing = 7,

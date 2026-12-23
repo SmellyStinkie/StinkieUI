@@ -86,8 +86,8 @@ function Frame:GetFrameLevel() return self._level or 1 end
 function Frame:SetFrameLevel(n) self._level = n end
 function Frame:GetParent() return self._parent end
 function Frame:SetParent(p) self._parent = p end
-function Frame:SetFont() return true end
-function Frame:GetFont() return "font", 12, "" end
+function Frame:SetFont(p, s, f) self._font, self._fontSize, self._fontFlags = p, s, f; return true end
+function Frame:GetFont() return self._font or "font", self._fontSize or 12, self._fontFlags or "" end
 function Frame:IsObjectType(t) return self._kind == t end
 function Frame:GetObjectType() return self._kind end
 function Frame:GetStatusBarTexture() self._sbt = self._sbt or NewObj("Texture", nil, self); return self._sbt end

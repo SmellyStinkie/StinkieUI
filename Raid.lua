@@ -266,8 +266,9 @@ local function BuildAuras(f)
 		{ filter = "HARMFUL|!RAID_PLAYER_DISPELLABLE|!CROWD_CONTROL", max = c.debuffMax },
 	}, { size = c.debuffSize, spacing = 1, anchor = "BOTTOMLEFT", growthX = "RIGHT", growthY = "UP",
 		maxWidth = (math.max(c.debuffSize, Raid.DispelSize(c)) + 1) * (c.debuffMax + 1), disableMouse = noMouse })
-	-- bottom right: your own heals over time and the like
-	f.Buffs = ns.CreateAuraContainer(f, { { filter = "HELPFUL|PLAYER|RAID_IN_COMBAT", max = c.buffMax } },
+	-- bottom right: buffs (all raid-relevant or your own heals over time)
+	local buffFilter = c.buffFilter == "mine" and "HELPFUL|PLAYER|RAID_IN_COMBAT" or "HELPFUL|RAID_IN_COMBAT"
+	f.Buffs = ns.CreateAuraContainer(f, { { filter = buffFilter, max = c.buffMax } },
 		{ size = c.buffSize, spacing = 1, anchor = "BOTTOMRIGHT", growthX = "LEFT", growthY = "UP",
 			maxWidth = (c.buffSize + 1) * c.buffMax, disableMouse = noMouse })
 	-- middle: a big defensive that's running
@@ -322,6 +323,7 @@ local function WatchAuras(f)
 	end
 	watch(f.Debuffs, c.debuffs ~= "none")
 	watch(f.Buffs, c.buffs)
+	ns.SetAuraGroupFilter(f.Buffs, 1, c.buffFilter == "mine" and "HELPFUL|PLAYER|RAID_IN_COMBAT" or "HELPFUL|RAID_IN_COMBAT")
 	watch(f.Defensives, c.defensiveIcon)
 	watch(f.DispelGlow, c.dispelHighlight)
 	watch(f.DispelTint, c.dispelColor)

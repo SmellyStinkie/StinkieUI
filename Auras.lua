@@ -71,6 +71,7 @@ local function StyleOutlineBody(opts, button)
 	button:SetIcon(icon)
 	if opts.tintOnly then
 		local a = opts.tintAlpha or 0.55
+		local helpful = opts.includeHelpful and true or false
 		button.DispelTints = {}
 		for kind, col in pairs(ns.DISPEL_COLORS) do
 			local tex = button:CreateTexture(nil, "OVERLAY")
@@ -79,7 +80,7 @@ local function StyleOutlineBody(opts, button)
 			button:AddDispelTypeTexture(tex, {
 				style = Enum.CustomAuraButtonDispelTypeTextureStyle.CustomAsset,
 				showWhenHarmful = true,
-				showWhenHelpful = false,
+				showWhenHelpful = helpful,
 				customDispelAssetMap = { [kind] = { asset = ns.TEXTURE } },
 			})
 			button.DispelTints[kind] = tex
@@ -91,7 +92,7 @@ local function StyleOutlineBody(opts, button)
 		button:AddDispelTypeTexture(border, {
 			style = Enum.CustomAuraButtonDispelTypeTextureStyle.Border,
 			showWhenHarmful = true,
-			showWhenHelpful = false,
+			showWhenHelpful = opts.includeHelpful and true or false,
 		})
 	end
 	local owner = opts.owner
@@ -318,15 +319,37 @@ function ns.RestyleAuraButtons(container, glowCfg, size, assistCountdown)
 end
 
 -- Full-bar dispel color overlay over a health bar (Magic/Curse/Disease/Poison).
-function ns.CreateDispelTint(parent, healthBar, width, height, alpha)
-	local container = ns.CreateAuraContainer(parent, { { filter = "HARMFUL|RAID_PLAYER_DISPELLABLE", max = 1 } }, {
-		tintOnly = true, tintAlpha = alpha or 0.55,
+-- includeHelpful: also match purgeable/stealable enemy buffs (target / focus).
+function ns.CreateDispelTint(parent, healthBar, width, height, alpha, includeHelpful)
+	local groups = { { filter = "HARMFUL|RAID_PLAYER_DISPELLABLE", max = 1 } }
+	if includeHelpful then
+		groups[2] = { filter = "HELPFUL|RAID_PLAYER_DISPELLABLE", max = 1 }
+	end
+	local container = ns.CreateAuraContainer(parent, groups, {
+		tintOnly = true, tintAlpha = alpha or 0.55, includeHelpful = includeHelpful,
 		outlineWidth = width, outlineHeight = height,
 		size = height, spacing = 0, anchor = "TOPLEFT", growthX = "RIGHT", growthY = "DOWN",
 		maxWidth = width + 1,
 	})
 	container:SetFrameLevel(healthBar:GetFrameLevel() + 2)
 	container:SetPoint("TOPLEFT", healthBar, "TOPLEFT", 0, 0)
+	return container
+end
+
+-- Dispel-colored outline border around a unit frame.
+function ns.CreateDispelBorder(parent, anchorFrame, width, height, includeHelpful)
+	local groups = { { filter = "HARMFUL|RAID_PLAYER_DISPELLABLE", max = 1 } }
+	if includeHelpful then
+		groups[2] = { filter = "HELPFUL|RAID_PLAYER_DISPELLABLE", max = 1 }
+	end
+	local container = ns.CreateAuraContainer(parent, groups, {
+		outlineOnly = true, includeHelpful = includeHelpful,
+		outlineWidth = width, outlineHeight = height,
+		size = height, spacing = 0, anchor = "TOPLEFT", growthX = "RIGHT", growthY = "DOWN",
+		maxWidth = width + 1,
+	})
+	container:SetFrameLevel(anchorFrame:GetFrameLevel() + 5)
+	container:SetPoint("TOPLEFT", anchorFrame, "TOPLEFT", 0, 0)
 	return container
 end
 

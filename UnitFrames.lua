@@ -47,7 +47,9 @@ function UF.UpdatePower(f, immediate)
 		f.Power:SetMinMaxValues(0, UnitPowerMax(u))
 		f.Power:SetValue(UnitPower(u), (f.smooth and not immediate) and SMOOTH or IMMEDIATE)
 	end
-	f.Power:SetStatusBarColor(ns.GetPowerColor(u))
+	local r, g, b = ns.GetPowerColor(u)
+	f.Power:SetStatusBarColor(r, g, b)
+	if f.PowerBG then f.PowerBG:SetColorTexture(r, g, b, 0.18) end
 end
 
 -- Druids: optional mana bar docked under the player frame so mana stays visible in Bear / Cat /
@@ -180,6 +182,9 @@ function UF.UpdateAll(f)
 	if f.Auras then ns.SetAuraUnit(f.Auras, f.unit) end
 	if f.CCIcon then ns.SetAuraUnit(f.CCIcon, f.unit) end
 	if f.Buffs then ns.SetAuraUnit(f.Buffs, f.unit) end
+	local ucfg = ns.db.units and ns.db.units[f.unit]
+	if f.DispelTint and ucfg then ns.SetAuraUnit(f.DispelTint, ucfg.dispelColor and f.unit or nil) end
+	if f.DispelBorder and ucfg then ns.SetAuraUnit(f.DispelBorder, ucfg.dispelBorder and f.unit or nil) end
 	if f.Castbar and f.Castbar.unit then f.Castbar:ForceUpdate() end
 end
 
@@ -204,7 +209,7 @@ local function OnEvent(f, event, unit)
 		or event == "UNIT_HEAL_PREDICTION" or event == "UNIT_HEAL_ABSORB_AMOUNT_CHANGED" then -- (raid frames ask for these two)
 		UF.UpdateHealth(f)
 		if event == "UNIT_HEALTH" then UF.UpdateHealthColor(f) end
-	elseif event == "UNIT_POWER_FREQUENT" or event == "UNIT_MAXPOWER" or event == "UNIT_DISPLAYPOWER" or event == "UPDATE_SHAPESHIFT_FORM" then
+	elseif event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" or event == "UNIT_MAXPOWER" or event == "UNIT_DISPLAYPOWER" or event == "UPDATE_SHAPESHIFT_FORM" then
 		local snap = event == "UNIT_DISPLAYPOWER" or event == "UPDATE_SHAPESHIFT_FORM"
 		UF.UpdatePower(f, snap)
 		if f.DruidMana then UF.UpdateDruidMana(f, snap) end
@@ -230,7 +235,7 @@ end
 
 local unitEvents = {
 	"UNIT_HEALTH", "UNIT_MAXHEALTH", "UNIT_ABSORB_AMOUNT_CHANGED",
-	"UNIT_POWER_FREQUENT", "UNIT_MAXPOWER", "UNIT_DISPLAYPOWER",
+	"UNIT_POWER_FREQUENT", "UNIT_POWER_UPDATE", "UNIT_MAXPOWER", "UNIT_DISPLAYPOWER",
 	"UNIT_NAME_UPDATE", "UNIT_LEVEL", "UNIT_CONNECTION", "UNIT_FACTION", "UNIT_FLAGS",
 }
 
@@ -310,7 +315,11 @@ function UF.Dress(f, unit)
 	ns.CreateHealthLayers(f, health)
 
 	local power = ns.CreateBar(f)
+	local pbg = power:CreateTexture(nil, "BACKGROUND")
+	pbg:SetAllPoints()
+	pbg:SetColorTexture(0.1, 0.1, 0.1, 0.25)
 	f.Power = power
+	f.PowerBG = pbg
 	local sep = f:CreateTexture(nil, "BORDER")
 	sep:SetColorTexture(0, 0, 0, 1)
 	f.PowerSeparator = sep
@@ -502,7 +511,7 @@ local function BuildAuras(f, acfg, ucfg)
 		{ filter = F.cc, max = 2 },
 		{ filter = F.bigDefensive, max = 2 },
 		{ filter = F.externalDefensive, max = 2 },
-		{ filter = F.mine, max = acfg.max },
+		{ filter = UF.DebuffFilter(acfg), max = acfg.max },
 	}, { size = acfg.size, spacing = 3, anchor = "BOTTOMLEFT", growthX = "RIGHT", growthY = "UP", maxWidth = (acfg.size + 3) * 10 })
 	-- one big crowd-control icon beside the frame (fear, stun, poly...), with its timer
 	-- (size is fixed when the icon is built, so changing it needs a reload)
@@ -516,6 +525,10 @@ local function BuildAuras(f, acfg, ucfg)
 	f.Buffs = ns.CreateAuraContainer(f, { { filter = UF.BuffFilter(acfg), max = acfg.buffMax or 8 } }, {
 		size = bs, spacing = 3, anchor = "BOTTOMLEFT", growthX = "RIGHT", growthY = "UP", maxWidth = (bs + 3) * 10,
 	})
+end
+
+function UF.DebuffFilter(a)
+	return (a and a.debuffFilter == "all") and ns.AuraFilters.anyDebuff or ns.AuraFilters.mine
 end
 
 -- Which buffs the buff row shows: the ones you cast on the unit, or everyone's. Big defensives
@@ -584,8 +597,12 @@ function UF:Init()
 			if cfg.auras and cfg.auras.enabled then
 				BuildAuras(f, cfg.auras, cfg)
 			end
+			if unit == "player" or unit == "target" or unit == "focus" then
+				local helpful = (unit == "target" or unit == "focus")
+				f.DispelTint = ns.CreateDispelTint(f, f.Health, cfg.width, cfg.height, nil, helpful)
+				f.DispelBorder = ns.CreateDispelBorder(f, f, cfg.width, cfg.height, helpful)
+			end
 			if unit == "player" then
-				f.DispelTint = ns.CreateDispelTint(f, f.Health, cfg.width, cfg.height)
 				local dm = ns.CreateBar(f)
 				ns.CreateBackdrop(dm)
 				dm:Hide()
@@ -631,6 +648,13 @@ function UF:Refresh()
 				ns.SetAuraUnit(f.DispelTint, on and unit or nil)
 				f.DispelTint:SetShown(on)
 			end
+			if f.DispelBorder then
+				local totalH = cfg.height + ((cfg.showPower and cfg.powerHeight > 0) and (cfg.powerHeight + ns.Pixel(f)) or 0)
+				ns.ResizeDispelTint(f.DispelBorder, cfg.width, totalH)
+				local on = cfg.dispelBorder and true or false
+				ns.SetAuraUnit(f.DispelBorder, on and unit or nil)
+				f.DispelBorder:SetShown(on)
+			end
 			if f.DruidMana then
 				local px = ns.Pixel(f)
 				local dm = f.DruidMana
@@ -641,21 +665,27 @@ function UF:Refresh()
 				ns.UpdateBackdrop(dm)
 				UF.UpdateDruidMana(f, true)
 			end
+			if cfg.auras and cfg.auras.enabled and not f.Auras then
+				BuildAuras(f, cfg.auras, cfg)
+			end
 			if f.Auras then
 				local a = cfg.auras
+				local dx, dy = tonumber(a.debuffX) or 0, tonumber(a.debuffY) or 0
 				f.Auras:ClearAllPoints()
 				if a.position == "ABOVE" then
 					local y = (cfg.showName ~= false and cfg.nameAbove) and (cfg.nameStyle.size + 6) or 4
 					ns.SetAuraGrowth(f.Auras, "BOTTOMLEFT", "RIGHT", "UP")
-					f.Auras:SetPoint("BOTTOMLEFT", f, "TOPLEFT", 0, y)
+					f.Auras:SetPoint("BOTTOMLEFT", f, "TOPLEFT", dx, y + dy)
 				else
 					-- below the attached castbar when there is one, otherwise below the frame
 					local cb = cfg.castbar
 					local under = (cb and cb.enabled and cb.attached and f.Castbar) or f
 					ns.SetAuraGrowth(f.Auras, "TOPLEFT", "RIGHT", "DOWN")
-					f.Auras:SetPoint("TOPLEFT", under, "BOTTOMLEFT", 0, -4)
+					f.Auras:SetPoint("TOPLEFT", under, "BOTTOMLEFT", dx, -4 + dy)
 				end
 				f.Auras:SetShown(a.enabled and a.showSmall ~= false)
+				ns.SetAuraGroupFilter(f.Auras, 4, UF.DebuffFilter(a))
+				ns.SetAuraGroupEnabled(f.Auras, 4, a.debuffs ~= false)
 				ns.SetAuraGroupMax(f.Auras, 4, a.max)
 				LayoutCCIcon(f, cfg)
 				LayoutBuffs(f, cfg)

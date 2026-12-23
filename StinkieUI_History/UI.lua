@@ -173,8 +173,18 @@ local filters = { period = "all" }
 local view = { tab = "matches", offset = 0, groupBy = "map", minGames = 1, sortCol = 2, sortDesc = true, statOffset = 0 }
 local filtered = {}
 
+local function LatestSeason()
+	local best
+	for _, s in ipairs(D.summaries or {}) do
+		if s.season and (not best or s.season > best) then best = s.season end
+	end
+	return best
+end
+
 local function CurrentFilter()
-	local f = { bracket = filters.bracket, char = filters.char, season = filters.season, result = filters.result, spec = filters.spec }
+	local season = filters.season
+	if season == "current" then season = LatestSeason() end
+	local f = { bracket = filters.bracket, map = filters.map, char = filters.char, season = season, result = filters.result, spec = filters.spec }
 	local now = time()
 	if filters.period == "today" then
 		local d = date("*t", now); d.hour, d.min, d.sec = 0, 0, 0
@@ -214,6 +224,17 @@ local function SpecItems()
 	return items
 end
 
+local function MapItems()
+	local seen, list = {}, {}
+	for _, s in ipairs(D.summaries or {}) do
+		if s.map and s.map ~= "" and not seen[s.map] then seen[s.map] = true; list[#list + 1] = s.map end
+	end
+	table.sort(list)
+	local items = { { nil, "All maps" } }
+	for _, m in ipairs(list) do items[#items + 1] = { m, m } end
+	return items
+end
+
 local function SeasonItems()
 	local seen, items = {}, { { nil, "All seasons" } }
 	local list = {}
@@ -221,6 +242,7 @@ local function SeasonItems()
 		if s.season and not seen[s.season] then seen[s.season] = true; list[#list + 1] = s.season end
 	end
 	table.sort(list, function(a, b) return a > b end)
+	if list[1] then items[#items + 1] = { "current", "This season (S" .. list[1] .. ")" } end
 	for _, v in ipairs(list) do items[#items + 1] = { v, "Season " .. v } end
 	return items
 end
@@ -408,12 +430,14 @@ local DETAIL_SORT = {
 
 function H.DetailHeader(ci) return win and win.detail.statHeaders[ci] end
 
--- One ranked list of everyone, by the column you clicked; ties keep the scoreboard's order
-function H.SortDetail(list, key, desc)
+-- Sorts by the clicked column; when teamOf is given, teams stay separated and each team sorts
+-- within itself. Ties keep the previous order.
+function H.SortDetail(list, key, desc, teamOf)
 	local value = DETAIL_SORT[key]
 	local statID = type(key) == "string" and tonumber(key:match("^s(%d+)$"))
 	for i, pl in ipairs(list) do
 		pl._at = i
+		pl._team = teamOf and teamOf(pl) or 0
 		if statID then
 			pl._sort = tonumber(SUI.MatchRecorder.Codec.ParseStats(pl.stats)[statID]) or 0
 		else
@@ -421,6 +445,7 @@ function H.SortDetail(list, key, desc)
 		end
 	end
 	table.sort(list, function(a, b)
+		if a._team ~= b._team then return a._team < b._team end
 		if a._sort ~= b._sort then
 			if desc then return a._sort > b._sort end
 			return a._sort < b._sort
@@ -536,32 +561,29 @@ function H.ShowDetail(summary)
 		x = x + col[2]
 	end
 
-	-- players: my team first, then the rest; each team sorted by damage + healing. A clicked
-	-- column ranks everyone together instead, with the other team's rows tinted.
+	-- players: my team first, then the enemy team; clicking a column sorts within each team so
+	-- teams always stay separated (Solo Shuffle has no fixed teams).
 	local me = m.players[m.me or 0]
 	local list = {}
 	for i, pl in ipairs(m.players) do pl._i = i; list[#list + 1] = pl end
 	local shuffle = m.bracket == "shuffle" or m.bracket == "shuffle-u"
+	local teamOf = (not shuffle and me) and function(pl) return pl.team == me.team and 0 or 1 end or nil
 	table.sort(list, function(a, b)
-		local ta = (not shuffle and me and a.team == me.team) and 0 or 1
-		local tb = (not shuffle and me and b.team == me.team) and 0 or 1
+		local ta = teamOf and teamOf(a) or 0
+		local tb = teamOf and teamOf(b) or 0
 		if ta ~= tb then return ta < tb end
 		return (a.dmg or 0) + (a.heal or 0) > (b.dmg or 0) + (b.heal or 0)
 	end)
-	if sortKey then H.SortDetail(list, sortKey, view.detailDesc) end
+	if sortKey then H.SortDetail(list, sortKey, view.detailDesc, teamOf) end
 	local y = -108
 	local lastTeam
 	for ri, r in ipairs(p.rows) do
 		local pl = list[ri]
 		if pl then
-			local team = (not shuffle and me and pl.team == me.team) and 0 or 1
-			if sortKey then
-				local enemy = not shuffle and me and team == 1
-				r.bg:SetColorTexture(1, enemy and 0.2 or 1, enemy and 0.2 or 1, enemy and 0.07 or (ri % 2 == 0 and 0.03 or 0))
-			else
-				r.bg:SetColorTexture(1, 1, 1, ri % 2 == 0 and 0.03 or 0)
-				if lastTeam ~= nil and team ~= lastTeam then y = y - 8 end
-			end
+			local team = teamOf and teamOf(pl) or 0
+			if lastTeam ~= nil and team ~= lastTeam then y = y - 10 end
+			local enemy = teamOf ~= nil and team == 1
+			r.bg:SetColorTexture(1, enemy and 0.2 or 1, enemy and 0.2 or 1, enemy and (ri % 2 == 0 and 0.09 or 0.05) or (ri % 2 == 0 and 0.03 or 0))
 			lastTeam = team
 			r:ClearAllPoints()
 			r:SetPoint("TOPLEFT", 0, y)
@@ -999,21 +1021,22 @@ local function CreateWindow()
 		dd:SetPoint("LEFT", bar, "LEFT", x, 0)
 		table.insert(w.dropdowns, dd)
 	end
-	add(Dropdown(bar, 160, BRACKETS, function() return filters.bracket end, function(v) filters.bracket = v; view.offset = 0; Refresh() end), 0)
-	add(Dropdown(bar, 170, CharItems, function() return filters.char end, function(v) filters.char = v; view.offset = 0; Refresh() end), 166)
-	add(Dropdown(bar, 150, SpecItems, function() return filters.spec end, function(v) filters.spec = v; view.offset = 0; Refresh() end), 342)
-	add(Dropdown(bar, 110, SeasonItems, function() return filters.season end, function(v) filters.season = v; view.offset = 0; Refresh() end), 498)
-	add(Dropdown(bar, 110, { { "all", "All time" }, { "30", "Last 30 days" }, { "7", "Last 7 days" }, { "today", "Today" } },
-		function() return filters.period end, function(v) filters.period = v; view.offset = 0; Refresh() end), 614)
-	add(Dropdown(bar, 90, { { nil, "All results" }, { "W", "Wins" }, { "L", "Losses" } },
-		function() return filters.result end, function(v) filters.result = v; view.offset = 0; Refresh() end), 730)
-	local search = W.EditBox(bar, 160)
+	add(Dropdown(bar, 126, BRACKETS, function() return filters.bracket end, function(v) filters.bracket = v; view.offset = 0; Refresh() end), 0)
+	add(Dropdown(bar, 134, MapItems, function() return filters.map end, function(v) filters.map = v; view.offset = 0; Refresh() end), 130)
+	add(Dropdown(bar, 130, CharItems, function() return filters.char end, function(v) filters.char = v; view.offset = 0; Refresh() end), 268)
+	add(Dropdown(bar, 116, SpecItems, function() return filters.spec end, function(v) filters.spec = v; view.offset = 0; Refresh() end), 402)
+	add(Dropdown(bar, 104, SeasonItems, function() return filters.season end, function(v) filters.season = v; view.offset = 0; Refresh() end), 522)
+	add(Dropdown(bar, 88, { { "all", "All time" }, { "30", "Last 30d" }, { "7", "Last 7d" }, { "today", "Today" } },
+		function() return filters.period end, function(v) filters.period = v; view.offset = 0; Refresh() end), 630)
+	add(Dropdown(bar, 74, { { nil, "All" }, { "W", "Wins" }, { "L", "Losses" } },
+		function() return filters.result end, function(v) filters.result = v; view.offset = 0; Refresh() end), 722)
+	local search = W.EditBox(bar, 130)
 	w.search = search
-	search:SetPoint("LEFT", bar, "LEFT", 826, 0)
+	search:SetPoint("LEFT", bar, "LEFT", 800, 0)
 	search:SetJustifyH("LEFT")
 	local hint = Text(search, 12, "LEFT", { 0.5, 0.5, 0.5 })
 	hint:SetPoint("LEFT", 6, 0)
-	hint:SetText("Search: map, player, spec, win...")
+	hint:SetText("Search...")
 	search:SetScript("OnMouseDown", function(self) self:SetFocus() end)
 	search:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
 	search:SetScript("OnTextChanged", function(self)
@@ -1022,6 +1045,13 @@ local function CreateWindow()
 		view.offset = 0
 		Refresh()
 	end)
+	local reset = FlatButton(bar, "Reset", 52, function()
+		filters = { period = "all" }
+		search:SetText("")
+		view.offset = 0
+		Refresh()
+	end)
+	reset:SetPoint("LEFT", bar, "LEFT", 934, 0)
 
 	local body = CreateFrame("Frame", nil, w)
 	body:SetPoint("TOPLEFT", 12, -(HEAD_H + 40))

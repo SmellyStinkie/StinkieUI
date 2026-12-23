@@ -1,4 +1,4 @@
-# Stinkie UI 0.57.0
+# Stinkie UI 0.58.0
 
 Flat PvP UI for WoW: Midnight (12.1.7, Interface 120107) and WoW Forever (Interface 16001), from one build: unit, party, raid, boss, arena and battleground frames, nameplates, castbars, class resource bar, cooldown bars, chat, minimap, match history and more. No library dependencies.
 
@@ -32,7 +32,7 @@ Unzip so the folders are `World of Warcraft/_retail_/Interface/AddOns/StinkieUI/
 
 ## What's in it
 - **Modules & setup**: every feature is its own module (`/stinkie modules`, or `/stinkie setup` for the first-run picker). A module that's off never loads and puts back any game settings it forced; modules another addon replaces (chat, action bars, arena frames, window mover, error catcher) step aside automatically.
-- **Font**: one font for everything, including Blizzard's own UI (tooltips, buff timers, spec names, character sheet, damage meter, zone text, settings), names above characters (relog) and optionally floating combat text (relog); PT Sans Narrow Bold by default. Every text (names, health, castbars, nameplates, class resource, cooldown counts) has its own size, outline and color, and names can be class colored.
+- **Font**: one font for everything (17 bundled SIL OFL fonts plus game built-ins, previewed in their own typeface in the dropdown), including Blizzard's own UI (tooltips, buff timers, spec names, character sheet, damage meter, zone text, settings), names above characters (relog) and optionally floating combat text (relog); PT Sans Narrow Bold by default. Every text (names, health, castbars, nameplates, class resource, cooldown counts) has its own size, outline and color, and names can be class colored.
 - **Unit frames**: player, target, target of target, focus, pet, and optional party targets (a small frame per party member's target, lined up with the party frames; hidden in raids by default, and blank and hidden in arenas and battlegrounds where Blizzard blocks them). Flat class-colored health, optional power bar, name inside or above, health text (default %), absorb overlay (shields can be turned off per frame). Target and focus show your debuffs, CC and major defensives, an optional separate buff row (yours or everyone's, above or below, with X / Y sliders), and one big crowd-control icon beside the frame. The small aura icons can be turned off while keeping the big CC icon. Names can show first, last or both, with an option to show level; party, party targets and arena frames have the same options. Player, target, focus and party frames can show a group leader icon.
 - **Health bars**: dark gray empty area, yellow shield after current health, and an overshield (shield bigger than missing health) drawn backwards over the top half so it never needs extra room. New target/focus snaps to the right value instead of filling up.
 - **Party**: arena-frame style (test mode shows a tank, a healer and two damage dealers, or a team of three, in range and casting) with a resizable green healer cross. PvP trinket and defensives on one side, crowd control (bigger, optional glow) on the other, dispellable debuffs in a row below, after the CC or on the health bar, with their own size and X / Y offsets. Optional buffs (yours or everyone's, in the bottom right corner or a row underneath). Optional shield icon on tanks. Summon and resurrection icons. Target border (adjustable thickness), range fade, power for all / healers / none. Test mode. Hidden in battlegrounds and Blitz by default. Optional raid icon (star, skull...) on any edge or the middle, with size and X / Y.
@@ -98,7 +98,7 @@ Questions or ideas: #stinkie-ui on Discord (https://discord.gg/abb8n4T3rc), or d
 - Death Knight runes and aura-based resources (Devourer, Icicles, Maelstrom Weapon) aren't on the class resource bar yet.
 
 ## License
-MIT, © 2026 Stinkie (twitch.tv/smellystinkie). See `LICENSE`. The bundled font keeps its own license.
+MIT, © 2026 Stinkie (twitch.tv/smellystinkie). See `LICENSE`. The bundled fonts keep their own licenses.
 
 ## Credits
-PT Sans Narrow © ParaType, SIL Open Font License 1.1 (see `Media/PTSansNarrow-OFL.txt`).
+Bundled fonts (all SIL Open Font License 1.1; licenses in `Media/`): PT Sans Narrow and PT Serif © ParaType, Barlow Condensed © Jeremy Tribby, Bebas Neue © Ryoichi Tsunekawa, Anton © Vernon Adams, Fjalla One © Sorkin Type, Poppins © Indian Type Foundry, Lato © tyPoland Lukasz Dziedzic, Fira Sans © Mozilla/Carrois, Spectral © Production Type, Crimson Text © Sebastian Kosch, Cardo © David Perry, Arvo © Anton Koovit, Caudex © Nidud, MedievalSharp © Wojciech Kalinowski, IBM Plex Mono © IBM Corp., Share Tech Mono © Carrois.
