@@ -1,5 +1,10 @@
 # Stinkie UI changelog
 
+## 0.59.0
+- Class Resource & Unit Frames (Druid): fixed Bear Form Rage (and secret power values in combat) showing `0` and not filling on Midnight, added target-based combo point fallback for Cat Form / Rogue on WoW Forever, and snapped player power / Druid mana bars immediately on shapeshift.
+- Arena Frames: added **Castbar position** (`Below` / `On frame`) and **Reserve space below for castbar** options under PvP > Arena Frames so setting **Spacing** to `0` can stack arena frames with true zero vertical gap.
+- Cooldowns: automatically disables untouched pre-`0.58.0` default Custom Cooldown Bar 1 in existing profiles so a stray trinket icon no longer lingers behind Blizzard's Cooldown Manager (moved or customized bars are left alone, and entries stay saved).
+
 ## 0.58.0
 - Fonts: added 16 new bundled SIL OFL 1.1 fonts (23 total with game built-ins across condensed/display sans, modern sans, serif/fantasy, and monospace). Font names in General and Action Bars dropdowns now preview in their own typeface with a scrollbar on long lists, and bundled fonts are pre-warmed at startup so Midnight loads them reliably. **Restart the game fully after updating** so WoW picks up the new font files.
 - Unit Frames (Player, Target, Focus, Pet, Party, Raid, Battleground Allies): added buff and debuff controls on Player, Target, Focus and Pet (show/hide, mine vs all debuffs, size, and placement), a "my buffs only / all buffs" filter on Raid frames, and a new dispel border highlight option alongside the dispel health-bar tint (including purgeable/stealable enemy buffs on Target and Focus). New setups now show all buffs and debuffs on Player, Target, Party and Raid frames by default.

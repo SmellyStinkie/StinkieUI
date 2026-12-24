@@ -47,6 +47,7 @@ function UF.UpdatePower(f, immediate)
 		f.Power:SetMinMaxValues(0, UnitPowerMax(u))
 		f.Power:SetValue(UnitPower(u), (f.smooth and not immediate) and SMOOTH or IMMEDIATE)
 	end
+	if immediate and f.Power.SetToTargetValue then f.Power:SetToTargetValue() end
 	local r, g, b = ns.GetPowerColor(u)
 	f.Power:SetStatusBarColor(r, g, b)
 	if f.PowerBG then f.PowerBG:SetColorTexture(r, g, b, 0.18) end
@@ -79,6 +80,7 @@ function UF.UpdateDruidMana(f, immediate)
 	dm:SetStatusBarColor(c.r, c.g, c.b)
 	dm:SetMinMaxValues(0, max)
 	dm:SetValue(cur, (f.smooth and not immediate) and SMOOTH or IMMEDIATE)
+	if immediate and dm.SetToTargetValue then dm:SetToTargetValue() end
 	dm:Show()
 end
 

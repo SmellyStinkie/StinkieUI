@@ -485,9 +485,21 @@ local function LayoutArenaFrame(f)
 	if f.blizzTray then A.LayoutDR(f.blizzTray) end
 
 	if f.Castbar then
+		local pos = c.castbar.position or "BELOW"
 		f.Castbar:ClearAllPoints()
-		f.Castbar:SetPoint("TOPLEFT", f, "BOTTOMLEFT", 0, -px * 2)
-		f.Castbar:SetPoint("TOPRIGHT", f, "BOTTOMRIGHT", 0, -px * 2)
+		if pos == "OVERLAY" then
+			f.Castbar:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 0, 0)
+			f.Castbar:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", 0, 0)
+			f.Castbar:SetFrameLevel(f.TextLayer:GetFrameLevel() + 2)
+		else
+			f.Castbar:SetPoint("TOPLEFT", f, "BOTTOMLEFT", 0, -px * 2)
+			f.Castbar:SetPoint("TOPRIGHT", f, "BOTTOMRIGHT", 0, -px * 2)
+			if c.castbar.reserveSpace == false then
+				f.Castbar:SetFrameLevel(f.TextLayer:GetFrameLevel() + 2)
+			else
+				f.Castbar:SetFrameLevel(f:GetFrameLevel() + 1)
+			end
+		end
 		f.Castbar:SetHeight(c.castbar.height)
 		f.Castbar:ApplyConfig({ height = c.castbar.height, showText = true, showTime = true, textStyle = c.castbar.textStyle })
 	end
@@ -695,10 +707,11 @@ function A:Refresh()
 	if not A.active then return end
 	local c = cfg()
 	local holder = A.holder
-	local castH = (c.castbar.enabled and (c.castbar.height + 2)) or 0
+	local reserve = c.castbar.enabled and (c.castbar.position or "BELOW") == "BELOW" and c.castbar.reserveSpace ~= false
+	local castH = reserve and (c.castbar.height + 2) or 0
 	local step = c.height + castH + c.spacing
 	holder:SetScale(ns.db.scale)
-	holder:SetSize(c.width, MAX * step - c.spacing)
+	holder:SetSize(c.width, math.max(1, MAX * step - c.spacing))
 	ns:ApplyPoint(holder, c.point)
 	for i, f in ipairs(A.frames) do
 		LayoutArenaFrame(f)

@@ -1573,6 +1573,11 @@ local function BuildArenaPage(page)
 	page:Slider("Power height", 1, 20, 1, Getter(cfg, "powerHeight"), Setter(cfg, "powerHeight"))
 	page:Check("Castbar", Getter(ccfg, "enabled"), Setter(ccfg, "enabled"), true)
 	page:Slider("Castbar height", 4, 30, 1, Getter(ccfg, "height"), Setter(ccfg, "height"))
+	page:Choice("Castbar position", { { "BELOW", "Below" }, { "OVERLAY", "On frame" } },
+		function() return ccfg().position or "BELOW" end, Setter(ccfg, "position"))
+	page:Check("Reserve space below for castbar",
+		function() return ccfg().reserveSpace ~= false end, Setter(ccfg, "reserveSpace"))
+	page:Note("For zero vertical gap between arena frames, set Spacing to 0 and turn off Reserve space (or put the castbar On frame).", 42)
 	page:Header("Icons")
 	page:Check("Spec icon", Getter(cfg, "specIcon"), Setter(cfg, "specIcon"))
 	page:Check("Healer icon", Getter(cfg, "healerIcon"), Setter(cfg, "healerIcon"))
@@ -2449,6 +2454,7 @@ local function BuildCooldownPage(page)
 	page:Note("Move the Blizzard rows in Edit Mode.", 22)
 
 	page:Header("Custom bars")
+	page:Note("Extra icon bars separate from Blizzard's Cooldown Manager. Older profiles may have Bar 1 enabled with a trinket icon behind the Cooldown Manager — uncheck Enabled to hide it.", 48)
 	page:Choice("Editing", { { 1, "Bar 1" }, { 2, "Bar 2" } }, function() return page.barIndex end, function(v)
 		page.barIndex = v
 		page:SyncAll()

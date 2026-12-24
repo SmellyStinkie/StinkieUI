@@ -6340,6 +6340,110 @@ do
 	flushErrors("options in-page nav and font preview popup")
 end
 
+-- class power: secret Bear Rage passes straight through; Forever target combo points fallback
+do
+	local CP = ns.ClassPower
+	local oldClass, oldPT, oldPower, oldPowerMax, oldCP = UnitClass, UnitPowerType, UnitPower, UnitPowerMax, rawget(_G, "GetComboPoints")
+	local secretCur = { __secret = true, val = 65 }
+	local secretMax = { __secret = true, val = 100 }
+	UnitClass = function() return "Druid", "DRUID" end
+	UnitPowerType = function() return Enum.PowerType.Rage end
+	UnitPowerMax = function() return secretMax end
+	UnitPower = function() return secretCur end
+	CP:UpdateResource()
+	check("secret Bear Rage keeps bar shown and passes secret cur/max straight to widgets",
+		CP.bar:IsShown() and CP.bar:GetValue() == secretCur and CP.bar.Text:GetText() == secretCur and select(2, CP.bar:GetMinMaxValues()) == secretMax)
+
+	-- Classic / Forever target combo points fallback when player power reads 0
+	UnitPowerType = function() return Enum.PowerType.Energy end
+	UnitPowerMax = function() return 5 end
+	UnitPower = function() return 0 end
+	rawset(_G, "GetComboPoints", function() return 4 end)
+	CP:UpdateResource()
+	check("Cat Form falls back to target combo points when player combo power reads 0",
+		CP.bar:IsShown() and CP.bar:GetValue() == 4 and CP.bar.Text:GetText() == 4)
+
+	UnitClass, UnitPowerType, UnitPower, UnitPowerMax = oldClass, oldPT, oldPower, oldPowerMax
+	rawset(_G, "GetComboPoints", oldCP)
+	CP:UpdateResource()
+	flushErrors("class power secret rage and target combo points")
+end
+
+-- arena frames: absolute zero vertical spacing when castbar does not reserve space or overlays the frame
+do
+	local A, c = ns.Arena, ns.db.arena
+	local oldSpacing, oldPos, oldRes, oldH = c.spacing, c.castbar.position, c.castbar.reserveSpace, c.height
+	c.height, c.spacing = 32, 0
+	c.castbar.position, c.castbar.reserveSpace = "BELOW", false
+	local ys = {}
+	for i, f in ipairs(A.frames) do
+		local orig = f.SetPoint
+		f.SetPoint = function(self, _, _, _, _, y) ys[i] = y; orig(self, "TOPLEFT", A.holder, "TOPLEFT", 0, y) end
+	end
+	A:Refresh()
+	check("arena spacing 0 with reserveSpace=false gives exact 0px gap between frames",
+		ys[1] == 0 and ys[2] == -32 and ys[3] == -64 and A.holder:GetHeight() == 96,
+		tostring(ys[1]) .. "," .. tostring(ys[2]) .. "," .. tostring(ys[3]) .. " h=" .. tostring(A.holder:GetHeight()))
+
+	c.castbar.position, c.castbar.reserveSpace = "OVERLAY", true
+	A:Refresh()
+	check("arena castbar OVERLAY gives exact 0px gap even with reserveSpace=true",
+		ys[1] == 0 and ys[2] == -32 and ys[3] == -64 and A.holder:GetHeight() == 96)
+
+	for _, f in ipairs(A.frames) do f.SetPoint = nil end
+	c.spacing, c.castbar.position, c.castbar.reserveSpace, c.height = oldSpacing, oldPos, oldRes, oldH
+	A:Refresh()
+	flushErrors("arena zero spacing")
+end
+
+-- v18 migration: untouched old Custom Cooldown Bar 1 disabled; customized/moved bars kept on
+do
+	local untouchedPreset = {
+		version = 17,
+		cooldowns = { bars = { {
+			enabled = true,
+			entries = { "spell:1276452", "spell:119898", "spell:6789", "item:224464", "item:235895", "spell:5484", "slot:14" },
+			point = { "BOTTOM", 0, 275 },
+		} } },
+	}
+	ns.Migrate(untouchedPreset)
+	check("v18 disables untouched old preset Bar 1 and keeps entries", untouchedPreset.cooldowns.bars[1].enabled == false and #untouchedPreset.cooldowns.bars[1].entries == 7)
+
+	local untouchedDefault = {
+		version = 17,
+		cooldowns = { bars = { {
+			enabled = true,
+			entries = { "slot:13", "slot:14", "racial", "item:5512" },
+			point = { "BOTTOM", 0, 140 },
+		} } },
+	}
+	ns.Migrate(untouchedDefault)
+	check("v18 disables untouched old default Bar 1", untouchedDefault.cooldowns.bars[1].enabled == false)
+
+	local movedBar = {
+		version = 17,
+		cooldowns = { bars = { {
+			enabled = true,
+			entries = { "spell:1276452", "spell:119898", "spell:6789", "item:224464", "item:235895", "spell:5484", "slot:14" },
+			point = { "CENTER", 100, -100 },
+		} } },
+	}
+	ns.Migrate(movedBar)
+	check("v18 keeps moved Bar 1 enabled", movedBar.cooldowns.bars[1].enabled == true)
+
+	local editedBar = {
+		version = 17,
+		cooldowns = { bars = { {
+			enabled = true,
+			entries = { "slot:13", "spell:100" },
+			point = { "BOTTOM", 0, 140 },
+		} } },
+	}
+	ns.Migrate(editedBar)
+	check("v18 keeps customized Bar 1 enabled", editedBar.cooldowns.bars[1].enabled == true)
+	flushErrors("v18 cooldown bar migration")
+end
+
 -- calls to names the mock doesn't know: any that match one of our own local functions means a
 -- function used before (or outside) its definition, which is a real error in the game
 local locals = {}

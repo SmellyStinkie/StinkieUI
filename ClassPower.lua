@@ -1,7 +1,9 @@
--- StinkieUI: class resource bar (soul shards, combo points, holy power, chi, arcane charges, essence).
+-- StinkieUI: class resource bar (soul shards, combo points, holy power, chi, arcane charges, essence, bear rage).
 -- One flat bar with 1px separators between segments. Destruction shows partial shards.
--- The player's own class resource is not a secret value, so plain math is fine here.
+-- Primary power (like Bear Rage) can be secret in combat on Midnight, so secret values go straight
+-- to StatusBar:SetMinMaxValues / SetValue and FontString:SetText without math or comparisons.
 local _, ns = ...
+local issecret = ns.issecret
 
 local CP = {}
 ns.ClassPower = CP
@@ -33,6 +35,7 @@ local function GetResource()
 		return PT.ComboPoints
 	elseif class == "DRUID" then
 		local pt = UnitPowerType("player")
+		if issecret(pt) then return end
 		if pt == PT.Energy then return PT.ComboPoints end
 		if pt == PT.Rage then return PT.Rage end
 	elseif class == "PALADIN" then
@@ -78,26 +81,46 @@ function CP:Update()
 	end
 	local pt = CP.powerType
 	local max = UnitPowerMax("player", pt)
-	if not ns.IsUsable(max) or not max or max <= 0 then
+	local secretMax = issecret(max)
+	if not secretMax and (not max or max <= 0) then
 		bar:Hide()
 		return
 	end
 	local cur
 	if CP.fractional then
-		cur = UnitPower("player", pt, true) / UnitPowerDisplayMod(pt)
+		local raw = UnitPower("player", pt, true)
+		if issecret(raw) then
+			cur = UnitPower("player", pt)
+		else
+			local mod = UnitPowerDisplayMod(pt)
+			cur = (mod and mod > 0) and (raw / mod) or raw
+		end
 	else
 		cur = UnitPower("player", pt)
+		-- Classic / WoW Forever stores combo points on the target rather than player power
+		if pt == PT.ComboPoints and not issecret(cur) and (not cur or cur == 0) and GetComboPoints then
+			local cp = GetComboPoints("player", "target")
+			if issecret(cp) or (cp and cp > 0) then cur = cp end
+		end
 	end
-	if not ns.IsUsable(cur) then cur = 0 end
 
-	if max ~= bar.max or bar.lastWidth ~= bar:GetWidth() then
+	if secretMax then
+		if bar.max ~= nil then
+			bar.max = nil
+			for _, sep in ipairs(bar.separators) do sep:Hide() end
+		end
+	elseif max ~= bar.max or bar.lastWidth ~= bar:GetWidth() then
 		bar.max = max
 		bar.lastWidth = bar:GetWidth()
 		LayoutSeparators(bar, max)
 	end
 	bar:SetMinMaxValues(0, max)
 	bar:SetValue(cur)
-	bar.Text:SetText(math.floor(cur + 0.001))
+	if issecret(cur) then
+		bar.Text:SetText(cur)
+	else
+		bar.Text:SetText(cur and math.floor(cur + 0.001) or 0)
+	end
 	bar.Text:SetShown(cfg.showText)
 	bar:Show()
 end
@@ -139,10 +162,11 @@ function CP:Init()
 	bar:RegisterUnitEvent("UNIT_DISPLAYPOWER", "player")
 	bar:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
 	bar:RegisterEvent("UPDATE_SHAPESHIFT_FORM")
+	bar:RegisterEvent("PLAYER_TARGET_CHANGED")
 	bar:RegisterEvent("PLAYER_ENTERING_WORLD")
 	bar:RegisterEvent("SPELLS_CHANGED")
 	bar:SetScript("OnEvent", function(_, event)
-		if event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" or event == "UNIT_MAXPOWER" then
+		if event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" or event == "UNIT_MAXPOWER" or event == "PLAYER_TARGET_CHANGED" then
 			CP:Update()
 		else
 			CP:UpdateResource()

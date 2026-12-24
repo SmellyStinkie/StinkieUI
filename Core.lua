@@ -363,7 +363,7 @@ local function unit(t)
 	return t
 end
 
-ns.DB_VERSION = 17
+ns.DB_VERSION = 18
 ns.defaults = {
 	version = ns.DB_VERSION,
 	scale = 1,
@@ -633,7 +633,7 @@ ns.defaults = {
 		nameFormat = "full", showLevel = false,
 		nameStyle = text(12),
 		healthStyle = text(12),
-		castbar = { enabled = true, height = 12, textStyle = text(10) },
+		castbar = { enabled = true, height = 12, position = "BELOW", reserveSpace = true, textStyle = text(10) },
 		specIcon = true,
 		healerIcon = true,
 		trinket = true, trinketSize = 34,
@@ -1272,6 +1272,26 @@ local function Migrate(db)
 			if type(hs) == "table" then
 				np.friendlyHealthStyle = { size = hs.size, outline = hs.outline, classColor = hs.classColor, color = hs.color }
 			end
+		end
+	end
+	if v < 18 then
+		-- Cooldowns: older installs seeded Custom Bar 1 enabled (either Stinkie's Warlock preset
+		-- or the default trinket/racial bar), leaving a stray trinket icon behind Blizzard's
+		-- Cooldown Manager for most players. Turn it off if it is still untouched (entries and
+		-- position unchanged); customized or moved bars stay on, and entries stay intact.
+		local b1 = db.cooldowns and db.cooldowns.bars and db.cooldowns.bars[1]
+		if b1 and b1.enabled and type(b1.entries) == "table" and type(b1.point) == "table" then
+			local function sameList(a, b)
+				if #a ~= #b then return false end
+				for i = 1, #a do if a[i] ~= b[i] then return false end end
+				return true
+			end
+			local p = b1.point
+			local presetUntouched = p[1] == "BOTTOM" and p[2] == 0 and p[3] == 275
+				and sameList(b1.entries, { "spell:1276452", "spell:119898", "spell:6789", "item:224464", "item:235895", "spell:5484", "slot:14" })
+			local defaultUntouched = p[1] == "BOTTOM" and p[2] == 0 and p[3] == 140
+				and sameList(b1.entries, { "slot:13", "slot:14", "racial", "item:5512" })
+			if presetUntouched or defaultUntouched then b1.enabled = false end
 		end
 	end
 	db.version = ns.DB_VERSION
