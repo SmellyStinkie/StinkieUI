@@ -631,8 +631,9 @@ function UF:Init()
 			end
 			if unit == "player" or unit == "target" or unit == "focus" then
 				local helpful = (unit == "target" or unit == "focus")
+				local totalH = cfg.height + ((cfg.showPower and cfg.powerHeight > 0) and (cfg.powerHeight + ns.Pixel(f)) or 0)
 				f.DispelTint = ns.CreateDispelTint(f, f.Health, cfg.width, cfg.height, nil, helpful)
-				f.DispelBorder = ns.CreateDispelBorder(f, f, cfg.width, cfg.height, helpful)
+				f.DispelBorder = ns.CreateDispelBorder(f, f, cfg.width, totalH, helpful)
 			end
 			if unit == "player" then
 				local dm = ns.CreateBar(f)

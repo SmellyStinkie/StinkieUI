@@ -6511,6 +6511,10 @@ do
 	c.dispelBorder, c.dispelColor = oldBorder, oldTint
 	UnitCanAttack, UnitExists = oldCanAttack, oldExists
 	UF.UpdateDispel(f)
+	-- ResizeDispelTint updates SUIOpts so lazily-created border buttons match the full frame size
+	ns.ResizeDispelTint(f.DispelBorder, 210, 44)
+	check("ResizeDispelTint updates stored outline dimensions for future buttons",
+		f.DispelBorder.SUIOpts and f.DispelBorder.SUIOpts.outlineWidth == 210 and f.DispelBorder.SUIOpts.outlineHeight == 44)
 	flushErrors("target dispel friendly vs enemy groups")
 end
 

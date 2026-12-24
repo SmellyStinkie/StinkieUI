@@ -1,5 +1,8 @@
 # Stinkie UI changelog
 
+## 0.60.1
+- Unit Frames (Player, Target, Focus, Party, Raid, Battleground Allies): fixed dispel tint and dispel border turning pure white instead of the dispel type's color (Magic blue, Curse purple, Disease brown, Poison green), and synced the dispel border's dimensions to the full unit frame (including power bar and resizes).
+
 ## 0.60.0
 - Target & Focus frames: fixed **Dispel border when dispellable** (and dispel tint) showing a box when there is nothing to dispel — friendly targets now only check dispellable debuffs and enemy targets only check purgeable/stealable buffs, and dispel borders now draw crisp 2 px flat edges instead of a stretched square box.
 - Cooldowns: automatically disables untouched pre-`0.58.0` default **Custom Cooldown Bar 2** (Warlock preset spells) in existing profiles so Warlocks no longer see overlapping icons behind Blizzard's Cooldown Manager (moved or customized bars are left alone, and entries stay saved).

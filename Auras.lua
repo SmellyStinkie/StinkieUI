@@ -69,45 +69,43 @@ local function StyleOutlineBody(opts, button)
 	icon:SetAlpha(0)
 	button.Icon = icon
 	button:SetIcon(icon)
+	local helpful = opts.includeHelpful and true or false
 	if opts.tintOnly then
-		local a = opts.tintAlpha or 0.55
-		local helpful = opts.includeHelpful and true or false
-		button.DispelTints = {}
-		for kind, col in pairs(ns.DISPEL_COLORS) do
+		-- PreserveAsset keeps our flat texture and lets Blizzard apply the dispel type's color
+		-- (CustomAsset resets vertex color to opaque white). Alpha goes on the button so Blizzard's
+		-- alpha=1 vertex color multiplies to a translucent tint over the health bar.
+		button:SetAlpha(opts.tintAlpha or 0.55)
+		local tex = button:CreateTexture(nil, "OVERLAY")
+		tex:SetAllPoints()
+		tex:SetTexture(ns.TEXTURE)
+		tex:Hide()
+		button:AddDispelTypeTexture(tex, {
+			style = Enum.CustomAuraButtonDispelTypeTextureStyle.PreserveAsset,
+			showWhenHarmful = true,
+			showWhenHelpful = helpful,
+			showWithoutDispelType = false,
+		})
+		button.DispelTint = tex
+	else
+		local t = math.max(1, (opts.borderThickness or 2) * ns.Pixel(button))
+		local edges = {}
+		for i = 1, 4 do
 			local tex = button:CreateTexture(nil, "OVERLAY")
-			tex:SetAllPoints()
-			tex:SetVertexColor(col[1], col[2], col[3], a)
+			tex:SetTexture(ns.TEXTURE)
+			tex:Hide()
 			button:AddDispelTypeTexture(tex, {
-				style = Enum.CustomAuraButtonDispelTypeTextureStyle.CustomAsset,
+				style = Enum.CustomAuraButtonDispelTypeTextureStyle.PreserveAsset,
 				showWhenHarmful = true,
 				showWhenHelpful = helpful,
-				customDispelAssetMap = { [kind] = { asset = ns.TEXTURE } },
+				showWithoutDispelType = false,
 			})
-			button.DispelTints[kind] = tex
+			edges[i] = tex
 		end
-	else
-		local helpful = opts.includeHelpful and true or false
-		local t = math.max(1, (opts.borderThickness or 2) * ns.Pixel(button))
-		button.DispelBorders = {}
-		for kind, col in pairs(ns.DISPEL_COLORS) do
-			local edges = {}
-			for i = 1, 4 do
-				local tex = button:CreateTexture(nil, "OVERLAY")
-				tex:SetVertexColor(col[1], col[2], col[3], 1)
-				button:AddDispelTypeTexture(tex, {
-					style = Enum.CustomAuraButtonDispelTypeTextureStyle.CustomAsset,
-					showWhenHarmful = true,
-					showWhenHelpful = helpful,
-					customDispelAssetMap = { [kind] = { asset = ns.TEXTURE } },
-				})
-				edges[i] = tex
-			end
-			edges[1]:SetPoint("TOPLEFT"); edges[1]:SetPoint("TOPRIGHT"); edges[1]:SetHeight(t)
-			edges[2]:SetPoint("BOTTOMLEFT"); edges[2]:SetPoint("BOTTOMRIGHT"); edges[2]:SetHeight(t)
-			edges[3]:SetPoint("TOPLEFT", 0, -t); edges[3]:SetPoint("BOTTOMLEFT", 0, t); edges[3]:SetWidth(t)
-			edges[4]:SetPoint("TOPRIGHT", 0, -t); edges[4]:SetPoint("BOTTOMRIGHT", 0, t); edges[4]:SetWidth(t)
-			button.DispelBorders[kind] = edges
-		end
+		edges[1]:SetPoint("TOPLEFT"); edges[1]:SetPoint("TOPRIGHT"); edges[1]:SetHeight(t)
+		edges[2]:SetPoint("BOTTOMLEFT"); edges[2]:SetPoint("BOTTOMRIGHT"); edges[2]:SetHeight(t)
+		edges[3]:SetPoint("TOPLEFT", 0, -t); edges[3]:SetPoint("BOTTOMLEFT", 0, t); edges[3]:SetWidth(t)
+		edges[4]:SetPoint("TOPRIGHT", 0, -t); edges[4]:SetPoint("BOTTOMRIGHT", 0, t); edges[4]:SetWidth(t)
+		button.DispelBorders = edges
 	end
 	local owner = opts.owner
 	if owner then
@@ -339,12 +337,14 @@ function ns.CreateDispelTint(parent, healthBar, width, height, alpha, includeHel
 	if includeHelpful then
 		groups[2] = { filter = "HELPFUL|RAID_PLAYER_DISPELLABLE", max = 1 }
 	end
-	local container = ns.CreateAuraContainer(parent, groups, {
+	local opts = {
 		tintOnly = true, tintAlpha = alpha or 0.55, includeHelpful = includeHelpful,
 		outlineWidth = width, outlineHeight = height,
 		size = height, spacing = 0, anchor = "TOPLEFT", growthX = "RIGHT", growthY = "DOWN",
 		maxWidth = width + 1,
-	})
+	}
+	local container = ns.CreateAuraContainer(parent, groups, opts)
+	container.SUIOpts = opts
 	container:SetFrameLevel(healthBar:GetFrameLevel() + 2)
 	container:SetPoint("TOPLEFT", healthBar, "TOPLEFT", 0, 0)
 	return container
@@ -356,19 +356,25 @@ function ns.CreateDispelBorder(parent, anchorFrame, width, height, includeHelpfu
 	if includeHelpful then
 		groups[2] = { filter = "HELPFUL|RAID_PLAYER_DISPELLABLE", max = 1 }
 	end
-	local container = ns.CreateAuraContainer(parent, groups, {
+	local opts = {
 		outlineOnly = true, includeHelpful = includeHelpful,
 		outlineWidth = width, outlineHeight = height,
 		size = height, spacing = 0, anchor = "TOPLEFT", growthX = "RIGHT", growthY = "DOWN",
 		maxWidth = width + 1,
-	})
-	container:SetFrameLevel(anchorFrame:GetFrameLevel() + 5)
+	}
+	local container = ns.CreateAuraContainer(parent, groups, opts)
+	container.SUIOpts = opts
+	container:SetFrameLevel(anchorFrame:GetFrameLevel() + 6)
 	container:SetPoint("TOPLEFT", anchorFrame, "TOPLEFT", 0, 0)
 	return container
 end
 
 function ns.ResizeDispelTint(container, width, height)
 	if not container then return end
+	if container.SUIOpts then
+		container.SUIOpts.outlineWidth = width
+		container.SUIOpts.outlineHeight = height
+	end
 	container:SetFlowLayoutMaximumLineSize(width + 1)
 	if not container.SUIButtons then return end
 	ns.WhenAurasOpen(container, function()
