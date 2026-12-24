@@ -13,8 +13,7 @@ Published on CurseForge (project 1780262), Wago (rNkgx3Na) and GitHub Releases b
 Actions workflow in `.github/workflows/release.yml` when a `v*` tag is pushed.
 
 Machine-specific notes (local paths, current state) live in `LOCAL_HANDOFF.md`, which is in
-`.gitignore` and must never be committed. Personal agent notes (`CLAUDE.md`, `.claude/`) are also
-local only.
+`.gitignore` and must never be committed.
 
 ## 1. Rules that never bend
 

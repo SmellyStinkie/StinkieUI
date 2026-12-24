@@ -110,7 +110,7 @@ def strip(text):
 def addon_files():
     files = []
     for d, dirs, names in os.walk(ROOT):
-        dirs[:] = [x for x in dirs if x not in (".git", "dev", ".github", ".claude")]
+        dirs[:] = [x for x in dirs if x not in (".git", "dev", ".github")]
         for fn in names:
             if fn.endswith(".lua"):
                 files.append(os.path.join(d, fn))

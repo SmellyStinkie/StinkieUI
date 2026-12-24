@@ -4,8 +4,5 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
-# Personal AI assistant notes and settings: kept on this machine only
-CLAUDE.md
-CLAUDE.local.md
+# Machine-specific notes: kept on this machine only
 LOCAL_HANDOFF.md
-.claude/
