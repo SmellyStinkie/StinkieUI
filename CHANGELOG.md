@@ -1,5 +1,11 @@
 # Stinkie UI changelog
 
+## 0.60.0
+- Target & Focus frames: fixed **Dispel border when dispellable** (and dispel tint) showing a box when there is nothing to dispel — friendly targets now only check dispellable debuffs and enemy targets only check purgeable/stealable buffs, and dispel borders now draw crisp 2 px flat edges instead of a stretched square box.
+- Cooldowns: automatically disables untouched pre-`0.58.0` default **Custom Cooldown Bar 2** (Warlock preset spells) in existing profiles so Warlocks no longer see overlapping icons behind Blizzard's Cooldown Manager (moved or customized bars are left alone, and entries stay saved).
+- Class Resource (Druid): added a **Druid Cat Form shows** choice (`Combo points` / `Energy`) under Unit Frames > Class Resource, and registered `COMBO_TARGET_CHANGED` for target-bound combo points on WoW Forever.
+- Options: kept the top **Preview** button label in sync when rebuilding the window after a global font change.
+
 ## 0.59.0
 - Class Resource & Unit Frames (Druid): fixed Bear Form Rage (and secret power values in combat) showing `0` and not filling on Midnight, added target-based combo point fallback for Cat Form / Rogue on WoW Forever, and snapped player power / Druid mana bars immediately on shapeshift.
 - Arena Frames: added **Castbar position** (`Below` / `On frame`) and **Reserve space below for castbar** options under PvP > Arena Frames so setting **Spacing** to `0` can stack arena frames with true zero vertical gap.

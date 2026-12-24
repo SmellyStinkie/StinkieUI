@@ -1541,9 +1541,11 @@ local function BuildClassPowerPage(page)
 	local function cfg() return ns.db.classPower end
 	page:Column(1)
 	page:Header("Class resource")
-	page:Note("Soul shards, combo points, holy power, chi, arcane charges or essence, depending on class and spec.", 36)
+	page:Note("Soul shards, combo points, holy power, chi, arcane charges, essence or Bear Rage, depending on class and form. Your Player frame's bottom power bar always shows your main resource (Mana / Rage / Energy).", 48)
 	page:Check("Enabled", Getter(cfg, "enabled"), Setter(cfg, "enabled"))
 	page:Check("Attach above player frame", Getter(cfg, "attached"), Setter(cfg, "attached"))
+	page:Choice("Druid Cat Form shows", { { "combo", "Combo points" }, { "energy", "Energy" } },
+		function() return cfg().catResource or "combo" end, Setter(cfg, "catResource"))
 	page:Slider("Width (floating)", 40, 500, 1, Getter(cfg, "width"), Setter(cfg, "width"))
 	page:Slider("Height", 2, 40, 1, Getter(cfg, "height"), Setter(cfg, "height"))
 	page:Check("Lines between segments", Getter(cfg, "separators"), Setter(cfg, "separators"))
@@ -2454,7 +2456,7 @@ local function BuildCooldownPage(page)
 	page:Note("Move the Blizzard rows in Edit Mode.", 22)
 
 	page:Header("Custom bars")
-	page:Note("Extra icon bars separate from Blizzard's Cooldown Manager. Older profiles may have Bar 1 enabled with a trinket icon behind the Cooldown Manager — uncheck Enabled to hide it.", 48)
+	page:Note("Extra icon bars separate from Blizzard's Cooldown Manager. Uncheck Enabled on Bar 1 or Bar 2 if you see extra icons behind the Cooldown Manager.", 42)
 	page:Choice("Editing", { { 1, "Bar 1" }, { 2, "Bar 2" } }, function() return page.barIndex end, function(v)
 		page.barIndex = v
 		page:SyncAll()
@@ -3058,6 +3060,7 @@ local function CreateWindow()
 	ns.SetBorderColor(preview, ACCENT[1], ACCENT[2], ACCENT[3], 1)
 	preview.text:SetTextColor(BRAND.cream[1], BRAND.cream[2], BRAND.cream[3])
 	preview:SetScript("OnLeave", function() SyncPreviewButton() end)
+	SyncPreviewButton()
 	table.insert(ns.lockCallbacks, SyncPreviewButton)
 	O.previewButton = preview
 

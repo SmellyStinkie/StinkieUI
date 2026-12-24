@@ -363,7 +363,7 @@ local function unit(t)
 	return t
 end
 
-ns.DB_VERSION = 18
+ns.DB_VERSION = 19
 ns.defaults = {
 	version = ns.DB_VERSION,
 	scale = 1,
@@ -619,6 +619,7 @@ ns.defaults = {
 		showText = true,
 		useCustomColor = false,
 		color = { 0.64, 0.36, 0.98 },
+		catResource = "combo", -- Druids in Cat Form: combo | energy
 		textStyle = text(12),
 		point = { "BOTTOM", 0, 270 },
 	},
@@ -1292,6 +1293,21 @@ local function Migrate(db)
 			local defaultUntouched = p[1] == "BOTTOM" and p[2] == 0 and p[3] == 140
 				and sameList(b1.entries, { "slot:13", "slot:14", "racial", "item:5512" })
 			if presetUntouched or defaultUntouched then b1.enabled = false end
+		end
+	end
+	if v < 19 then
+		-- Cooldowns: older Preset.lua also shipped Custom Bar 2 enabled with 6 Warlock spells at
+		-- BOTTOM 0, 234 (invisible on non-Warlocks, overlapping Blizzard's Cooldown Manager on
+		-- Warlocks). Disable it if untouched; customized or moved bars stay on, entries stay intact.
+		local b2 = db.cooldowns and db.cooldowns.bars and db.cooldowns.bars[2]
+		if b2 and b2.enabled and type(b2.entries) == "table" and type(b2.point) == "table" then
+			local want = { "spell:333889", "spell:353753", "spell:256948", "spell:212295", "spell:104773", "spell:48020" }
+			local same = #b2.entries == #want
+			if same then
+				for i = 1, #want do if b2.entries[i] ~= want[i] then same = false; break end end
+			end
+			local p = b2.point
+			if same and p[1] == "BOTTOM" and p[2] == 0 and p[3] == 234 then b2.enabled = false end
 		end
 	end
 	db.version = ns.DB_VERSION

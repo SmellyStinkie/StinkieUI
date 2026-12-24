@@ -20,6 +20,7 @@ local resourceColors = {
 	[PT.ArcaneCharges] = { 0.35, 0.60, 1.00 },
 	[PT.Essence] = { 0.30, 0.80, 0.90 },
 	[PT.Rage] = { 0.85, 0.18, 0.18 },
+	[PT.Energy] = { 1.00, 0.90, 0.20 },
 }
 CP.resourceColors = resourceColors
 
@@ -36,7 +37,9 @@ local function GetResource()
 	elseif class == "DRUID" then
 		local pt = UnitPowerType("player")
 		if issecret(pt) then return end
-		if pt == PT.Energy then return PT.ComboPoints end
+		if pt == PT.Energy then
+			return (ns.db and ns.db.classPower and ns.db.classPower.catResource == "energy") and PT.Energy or PT.ComboPoints
+		end
 		if pt == PT.Rage then return PT.Rage end
 	elseif class == "PALADIN" then
 		return PT.HolyPower
@@ -163,10 +166,12 @@ function CP:Init()
 	bar:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
 	bar:RegisterEvent("UPDATE_SHAPESHIFT_FORM")
 	bar:RegisterEvent("PLAYER_TARGET_CHANGED")
+	bar:RegisterEvent("COMBO_TARGET_CHANGED")
 	bar:RegisterEvent("PLAYER_ENTERING_WORLD")
 	bar:RegisterEvent("SPELLS_CHANGED")
 	bar:SetScript("OnEvent", function(_, event)
-		if event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" or event == "UNIT_MAXPOWER" or event == "PLAYER_TARGET_CHANGED" then
+		if event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" or event == "UNIT_MAXPOWER"
+			or event == "PLAYER_TARGET_CHANGED" or event == "COMBO_TARGET_CHANGED" then
 			CP:Update()
 		else
 			CP:UpdateResource()

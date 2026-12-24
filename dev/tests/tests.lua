@@ -6441,7 +6441,77 @@ do
 	}
 	ns.Migrate(editedBar)
 	check("v18 keeps customized Bar 1 enabled", editedBar.cooldowns.bars[1].enabled == true)
-	flushErrors("v18 cooldown bar migration")
+
+	local untouchedBar2 = {
+		version = 18,
+		cooldowns = { bars = { { enabled = false }, {
+			enabled = true,
+			entries = { "spell:333889", "spell:353753", "spell:256948", "spell:212295", "spell:104773", "spell:48020" },
+			point = { "BOTTOM", 0, 234 },
+		} } },
+	}
+	ns.Migrate(untouchedBar2)
+	check("v19 disables untouched old preset Bar 2 and keeps entries", untouchedBar2.cooldowns.bars[2].enabled == false and #untouchedBar2.cooldowns.bars[2].entries == 6)
+
+	local movedBar2 = {
+		version = 18,
+		cooldowns = { bars = { { enabled = false }, {
+			enabled = true,
+			entries = { "spell:333889", "spell:353753", "spell:256948", "spell:212295", "spell:104773", "spell:48020" },
+			point = { "CENTER", 50, -50 },
+		} } },
+	}
+	ns.Migrate(movedBar2)
+	check("v19 keeps moved Bar 2 enabled", movedBar2.cooldowns.bars[2].enabled == true)
+	flushErrors("v18/v19 cooldown bar migration")
+end
+
+-- class power: Druid Cat Form can show Energy instead of Combo Points
+do
+	local CP = ns.ClassPower
+	local oldClass, oldPT, oldPower, oldPowerMax = UnitClass, UnitPowerType, UnitPower, UnitPowerMax
+	local oldCat = ns.db.classPower.catResource
+	UnitClass = function() return "Druid", "DRUID" end
+	UnitPowerType = function() return Enum.PowerType.Energy end
+	UnitPowerMax = function() return 100 end
+	UnitPower = function() return 80 end
+	ns.db.classPower.catResource = "energy"
+	CP:UpdateResource()
+	check("Druid Cat Form shows Energy when catResource=energy", CP.powerType == Enum.PowerType.Energy and CP.bar:GetValue() == 80 and CP.bar.Text:GetText() == 80)
+	ns.db.classPower.catResource = oldCat
+	UnitClass, UnitPowerType, UnitPower, UnitPowerMax = oldClass, oldPT, oldPower, oldPowerMax
+	CP:UpdateResource()
+	flushErrors("class power druid cat energy option")
+end
+
+-- dispel border/tint on target: friendly watches harmful only, enemy watches helpful only
+do
+	local UF = ns.UF
+	local f = UF.frames.target
+	local c = ns.db.units.target
+	local oldBorder, oldTint = c.dispelBorder, c.dispelColor
+	local oldCanAttack, oldExists = UnitCanAttack, UnitExists
+	local states = {}
+	local origEnable = f.DispelBorder.SetAuraGroupEnabled
+	f.DispelBorder.SetAuraGroupEnabled = function(self, key, en) states[key] = en; origEnable(self, key, en) end
+
+	c.dispelBorder = true
+	UnitExists = function() return true end
+	UnitCanAttack = function() return false end
+	UF.UpdateDispel(f)
+	check("friendly target enables harmful dispel group and disables helpful group",
+		states[f.DispelBorder.SUIGroupKeys[1]] == true and states[f.DispelBorder.SUIGroupKeys[2]] == false)
+
+	UnitCanAttack = function() return true end
+	UF.UpdateDispel(f)
+	check("enemy target disables harmful dispel group and enables helpful purge group",
+		states[f.DispelBorder.SUIGroupKeys[1]] == false and states[f.DispelBorder.SUIGroupKeys[2]] == true)
+
+	f.DispelBorder.SetAuraGroupEnabled = origEnable
+	c.dispelBorder, c.dispelColor = oldBorder, oldTint
+	UnitCanAttack, UnitExists = oldCanAttack, oldExists
+	UF.UpdateDispel(f)
+	flushErrors("target dispel friendly vs enemy groups")
 end
 
 -- calls to names the mock doesn't know: any that match one of our own local functions means a

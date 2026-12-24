@@ -86,14 +86,28 @@ local function StyleOutlineBody(opts, button)
 			button.DispelTints[kind] = tex
 		end
 	else
-		local border = button:CreateTexture(nil, "OVERLAY")
-		border:SetAllPoints()
-		button.DispelBorder = border
-		button:AddDispelTypeTexture(border, {
-			style = Enum.CustomAuraButtonDispelTypeTextureStyle.Border,
-			showWhenHarmful = true,
-			showWhenHelpful = opts.includeHelpful and true or false,
-		})
+		local helpful = opts.includeHelpful and true or false
+		local t = math.max(1, (opts.borderThickness or 2) * ns.Pixel(button))
+		button.DispelBorders = {}
+		for kind, col in pairs(ns.DISPEL_COLORS) do
+			local edges = {}
+			for i = 1, 4 do
+				local tex = button:CreateTexture(nil, "OVERLAY")
+				tex:SetVertexColor(col[1], col[2], col[3], 1)
+				button:AddDispelTypeTexture(tex, {
+					style = Enum.CustomAuraButtonDispelTypeTextureStyle.CustomAsset,
+					showWhenHarmful = true,
+					showWhenHelpful = helpful,
+					customDispelAssetMap = { [kind] = { asset = ns.TEXTURE } },
+				})
+				edges[i] = tex
+			end
+			edges[1]:SetPoint("TOPLEFT"); edges[1]:SetPoint("TOPRIGHT"); edges[1]:SetHeight(t)
+			edges[2]:SetPoint("BOTTOMLEFT"); edges[2]:SetPoint("BOTTOMRIGHT"); edges[2]:SetHeight(t)
+			edges[3]:SetPoint("TOPLEFT", 0, -t); edges[3]:SetPoint("BOTTOMLEFT", 0, t); edges[3]:SetWidth(t)
+			edges[4]:SetPoint("TOPRIGHT", 0, -t); edges[4]:SetPoint("BOTTOMRIGHT", 0, t); edges[4]:SetWidth(t)
+			button.DispelBorders[kind] = edges
+		end
 	end
 	local owner = opts.owner
 	if owner then

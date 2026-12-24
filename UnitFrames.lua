@@ -168,6 +168,37 @@ function UF.UpdateElite(f)
 	end
 end
 
+-- Syncs a dispel tint / border container for a unit frame. On target/focus (dual = true),
+-- friendly units only watch harmful dispellable debuffs (group 1) and attackable enemies only
+-- watch helpful purgeable/stealable buffs (group 2), so friendly buffs or enemy debuffs never
+-- trigger a false highlight.
+function UF.UpdateDispel(f)
+	local ucfg = ns.db.units and ns.db.units[f.unit]
+	if not ucfg then return end
+	local dual = (f.unit == "target" or f.unit == "focus")
+	local enemy = false
+	if dual and f.unit and UnitExists(f.unit) then
+		local atk = UnitCanAttack("player", f.unit)
+		if not ns.issecret(atk) then enemy = atk and true or false end
+	end
+	local function sync(container, on)
+		if not container then return end
+		if not on then
+			ns.SetAuraUnit(container, nil)
+			container:SetShown(false)
+			return
+		end
+		if dual then
+			ns.SetAuraGroupEnabled(container, 1, not enemy)
+			ns.SetAuraGroupEnabled(container, 2, enemy)
+		end
+		ns.SetAuraUnit(container, f.unit)
+		container:SetShown(true)
+	end
+	sync(f.DispelTint, ucfg.dispelColor and true or false)
+	sync(f.DispelBorder, ucfg.dispelBorder and true or false)
+end
+
 function UF.UpdateAll(f)
 	-- a raid button has no unit while its slot in the group is empty
 	if f.preview or not f.unit or not UnitExists(f.unit) then return end
@@ -184,9 +215,7 @@ function UF.UpdateAll(f)
 	if f.Auras then ns.SetAuraUnit(f.Auras, f.unit) end
 	if f.CCIcon then ns.SetAuraUnit(f.CCIcon, f.unit) end
 	if f.Buffs then ns.SetAuraUnit(f.Buffs, f.unit) end
-	local ucfg = ns.db.units and ns.db.units[f.unit]
-	if f.DispelTint and ucfg then ns.SetAuraUnit(f.DispelTint, ucfg.dispelColor and f.unit or nil) end
-	if f.DispelBorder and ucfg then ns.SetAuraUnit(f.DispelBorder, ucfg.dispelBorder and f.unit or nil) end
+	UF.UpdateDispel(f)
 	if f.Castbar and f.Castbar.unit then f.Castbar:ForceUpdate() end
 end
 
@@ -228,6 +257,7 @@ local function OnEvent(f, event, unit)
 	elseif event == "UNIT_CONNECTION" or event == "UNIT_FACTION" or event == "UNIT_FLAGS" then
 		UF.UpdateHealthColor(f)
 		UF.UpdateHealth(f)
+		if event == "UNIT_FACTION" then UF.UpdateDispel(f) end
 	else
 		-- PLAYER_TARGET_CHANGED, PLAYER_FOCUS_CHANGED, UNIT_PET, GROUP_ROSTER_UPDATE, ...
 		SafeUpdateAll(f)
@@ -646,17 +676,12 @@ function UF:Refresh()
 			ns:ApplyPoint(f, cfg.point)
 			if f.DispelTint then
 				ns.ResizeDispelTint(f.DispelTint, cfg.width, cfg.height)
-				local on = cfg.dispelColor and true or false
-				ns.SetAuraUnit(f.DispelTint, on and unit or nil)
-				f.DispelTint:SetShown(on)
 			end
 			if f.DispelBorder then
 				local totalH = cfg.height + ((cfg.showPower and cfg.powerHeight > 0) and (cfg.powerHeight + ns.Pixel(f)) or 0)
 				ns.ResizeDispelTint(f.DispelBorder, cfg.width, totalH)
-				local on = cfg.dispelBorder and true or false
-				ns.SetAuraUnit(f.DispelBorder, on and unit or nil)
-				f.DispelBorder:SetShown(on)
 			end
+			UF.UpdateDispel(f)
 			if f.DruidMana then
 				local px = ns.Pixel(f)
 				local dm = f.DruidMana
