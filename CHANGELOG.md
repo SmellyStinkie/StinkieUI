@@ -1,5 +1,10 @@
 # Stinkie UI changelog
 
+## 0.61.0
+- Player frame: added incoming heals (heal prediction) and heal absorbs to the health bar, with an **Incoming heals and heal absorbs** toggle under Unit Frames > Player (on by default).
+- Match History (`/mh`): added individual round stats for Solo Shuffle matches — click `All` or `R1`–`R6` in a match's detail view to see each round's 3v3 team split, result, duration, first death, and per-round Damage, Healing, Killing Blows, and Deaths (with sorting that keeps both teams separated).
+- Cooldowns (Tracked Bars): fixed a visual bug where the flat bar background extended past the bottom and right of Blizzard's tracked buff bars on Retail and WoW Forever.
+
 ## 0.60.1
 - Unit Frames (Player, Target, Focus, Party, Raid, Battleground Allies): fixed dispel tint and dispel border turning pure white instead of the dispel type's color (Magic blue, Curse purple, Disease brown, Poison green), and synced the dispel border's dimensions to the full unit frame (including power bar and resizes).
 

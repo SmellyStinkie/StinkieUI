@@ -386,6 +386,7 @@ ns.defaults = {
 	units = {
 		player = unit({
 			width = 150, height = 24, showPower = true, powerHeight = 6,
+			healPrediction = true, -- incoming heals and heal absorbs on the health bar
 			druidMana = false, druidManaHeight = 5, -- Druids: show a mana bar under the frame while shifted (or always if power bar is off)
 			dispelColor = false, dispelBorder = false, -- highlight when you have a debuff you can dispel
 			auras = { enabled = true, size = 20, max = 8, position = "ABOVE", showSmall = true,

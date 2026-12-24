@@ -403,6 +403,7 @@ local function BuildDetail(parent)
 	p.loadout:SetPoint("TOPRIGHT", 0, 0)
 	p.cells = {}
 	p.statHeaders = {}
+	p.roundButtons = {}
 	p.rows = {}
 	for i = 1, 24 do -- 15v15 fits; 40-player battlegrounds show the top 24
 		local r = CreateFrame("Frame", nil, p)
@@ -429,6 +430,7 @@ local DETAIL_SORT = {
 }
 
 function H.DetailHeader(ci) return win and win.detail.statHeaders[ci] end
+function H.DetailRoundButton(i) return win and win.detail.roundButtons[i] end
 
 -- Sorts by the clicked column; when teamOf is given, teams stay separated and each team sorts
 -- within itself. Ties keep the previous order.
@@ -458,6 +460,7 @@ function H.ShowDetail(summary)
 	local m = D.Get(summary.i)
 	if not m then return end
 	local p = win.detail
+	if p.summary ~= summary then view.detailRound = nil end
 	p.summary, p.match = summary, m
 	win.matches:Hide()
 	p:Show()
@@ -486,34 +489,73 @@ function H.ShowDetail(summary)
 	if m.queue then build[#build + 1] = "Queue " .. Clock(m.queue) end
 	build[#build + 1] = m.char or ""
 	p.line2:SetText(table.concat(build, "    "))
-	-- Solo Shuffle rounds (imported from Rated Tracker): result, teammates, first death
-	local extra = {}
-	if m.srounds then
-		local parts = {}
-		for i, r in ipairs({ strsplit("/", m.srounds) }) do
-			local won, dur, allies, fd = strsplit(".", r)
-			local mates = {}
-			for idx in tostring(allies or ""):gmatch("%d+") do
-				local pl = m.players[tonumber(idx)]
-				if pl and pl.name then mates[#mates + 1] = pl.name:match("^([^-]+)") end
+
+	-- Solo Shuffle rounds: clickable All + R1..R6 tabs showing each round's 3v3 teams and stats
+	local rounds = SUI.MatchRecorder.Codec.ParseRounds(m.srounds, m.rstats, m.players, m.me)
+	local hasRounds = #rounds > 0
+	if view.detailRound and not rounds[view.detailRound] then view.detailRound = nil end
+	local activeRound = view.detailRound and rounds[view.detailRound] or nil
+
+	for _, b in ipairs(p.roundButtons) do b:Hide() end
+	if hasRounds then
+		local rx = 0
+		for bi = 0, #rounds do
+			local btn = p.roundButtons[bi + 1]
+			if not btn then
+				btn = FlatButton(p, "", 62, function(self)
+					view.detailRound = self.roundIndex
+					H.ShowDetail(p.summary)
+				end)
+				btn:SetHeight(20)
+				p.roundButtons[bi + 1] = btn
 			end
-			local fdp = tonumber(fd) and m.players[tonumber(fd)]
-			local mark = won == "1" and "|cff55ff55W|r" or won == "0" and "|cffff5555L|r" or "?"
-			parts[#parts + 1] = string.format("R%d %s %s%s", i, mark, table.concat(mates, "+"),
-				fdp and fdp.name and (" (died: " .. fdp.name:match("^([^-]+)") .. ")") or "")
+			btn.roundIndex = bi == 0 and nil or bi
+			local bw
+			if bi == 0 then
+				bw = 54
+				btn.text:SetText("All")
+			else
+				local r = rounds[bi]
+				local mark = r.won == true and "|cff55ff55W|r" or r.won == false and "|cffff5555L|r" or "?"
+				bw = 62
+				btn.text:SetText(string.format("R%d %s", bi, mark))
+			end
+			btn:SetWidth(bw)
+			btn:ClearAllPoints()
+			btn:SetPoint("TOPLEFT", rx, -70)
+			btn:SetSelected(view.detailRound == btn.roundIndex)
+			btn:Show()
+			rx = rx + bw + 4
 		end
-		extra[#extra + 1] = table.concat(parts, "   ")
+	end
+
+	p.line3:ClearAllPoints()
+	p.line3:SetPoint("TOPLEFT", 0, hasRounds and -96 or -70)
+	local extra = {}
+	if activeRound then
+		local res = activeRound.won == true and "|cff55ff55Win|r" or activeRound.won == false and "|cffff5555Loss|r" or "Round"
+		extra[#extra + 1] = string.format("Round %d: %s", activeRound.n, res)
+		if activeRound.dur then extra[#extra + 1] = "Length " .. Clock(activeRound.dur) end
+		local fdp = activeRound.firstDeath and m.players[activeRound.firstDeath]
+		if fdp and fdp.name then extra[#extra + 1] = "First death: " .. fdp.name:match("^([^-]+)") end
+		if not activeRound.hasStats then
+			extra[#extra + 1] = "|cff888888Per-round damage/healing wasn't recorded for this match|r"
+		end
+	elseif hasRounds then
+		extra[#extra + 1] = string.format("%d rounds  ·  Select a round above for 3v3 teams and stats", #rounds)
 	end
 	if m.src == "RT" then extra[#extra + 1] = "|cff888888Imported from Rated Tracker|r" end
 	p.line3:SetText(table.concat(extra, "    "))
 	p.loadout:SetShown(m.loadout ~= nil)
 
-	-- map stat columns (flag caps, bases...) in the order the game gave them
+	-- map stat columns (flag caps, bases...) in the order the game gave them (full match view only)
 	local statIDs, seen = {}, {}
-	for _, pl in ipairs(m.players) do
-		for id in tostring(pl.stats or ""):gmatch("(%d+):") do
-			id = tonumber(id)
-			if not seen[id] then seen[id] = true; statIDs[#statIDs + 1] = id end
+	if not activeRound then
+		for _, pl in ipairs(m.players) do
+			for id in tostring(pl.stats or ""):gmatch("(%d+):") do
+				id = tonumber(id)
+				if not seen[id] then seen[id] = true; statIDs[#statIDs + 1] = id end
+			end
 		end
 	end
 	local names = D.Archive().statNames
@@ -529,6 +571,7 @@ function H.ShowDetail(summary)
 	end
 
 	-- header
+	local headerY = hasRounds and -116 or -88
 	for _, h in ipairs(p.statHeaders) do h:Hide() end
 	local x = 6
 	for ci, col in ipairs(cols) do
@@ -550,7 +593,7 @@ function H.ShowDetail(summary)
 		end
 		h.key = col.key
 		h:ClearAllPoints()
-		h:SetPoint("TOPLEFT", x, -88)
+		h:SetPoint("TOPLEFT", x, headerY)
 		h:SetSize(col[2] - 4, 16)
 		h.text:SetWidth(col[2] - 4)
 		local active = sortKey == col.key
@@ -562,12 +605,35 @@ function H.ShowDetail(summary)
 	end
 
 	-- players: my team first, then the enemy team; clicking a column sorts within each team so
-	-- teams always stay separated (Solo Shuffle has no fixed teams).
+	-- teams always stay separated (Solo Shuffle overall has no fixed teams, individual rounds do).
 	local me = m.players[m.me or 0]
 	local list = {}
-	for i, pl in ipairs(m.players) do pl._i = i; list[#list + 1] = pl end
+	if activeRound then
+		for i, pl in ipairs(m.players) do
+			local st = activeRound.stats[i]
+			local row = {
+				_i = i, _side = st and st.side or nil,
+				name = pl.name, class = pl.class, spec = pl.spec, race = pl.race,
+				rating = pl.rating, rchg = pl.rchg, mmr = pl.mmr,
+				dmg = st and st.dmg or nil,
+				heal = st and st.heal or nil,
+				kb = st and st.kb or nil,
+				deaths = (st and st.deaths ~= nil) and st.deaths or (activeRound.firstDeath == i and 1 or nil),
+			}
+			list[#list + 1] = row
+		end
+	else
+		for i, pl in ipairs(m.players) do pl._i = i; list[#list + 1] = pl end
+	end
 	local shuffle = m.bracket == "shuffle" or m.bracket == "shuffle-u"
-	local teamOf = (not shuffle and me) and function(pl) return pl.team == me.team and 0 or 1 end or nil
+	local teamOf
+	if activeRound then
+		local hasSides = false
+		for _, pl in ipairs(list) do if pl._side ~= nil then hasSides = true break end end
+		if hasSides then teamOf = function(pl) return pl._side == 0 and 0 or 1 end end
+	elseif not shuffle and me then
+		teamOf = function(pl) return pl.team == me.team and 0 or 1 end
+	end
 	table.sort(list, function(a, b)
 		local ta = teamOf and teamOf(a) or 0
 		local tb = teamOf and teamOf(b) or 0
@@ -575,7 +641,7 @@ function H.ShowDetail(summary)
 		return (a.dmg or 0) + (a.heal or 0) > (b.dmg or 0) + (b.heal or 0)
 	end)
 	if sortKey then H.SortDetail(list, sortKey, view.detailDesc, teamOf) end
-	local y = -108
+	local y = hasRounds and -136 or -108
 	local lastTeam
 	for ri, r in ipairs(p.rows) do
 		local pl = list[ri]
@@ -593,8 +659,13 @@ function H.ShowDetail(summary)
 			if not classFile and pl.class then local _, file = GetClassInfo(pl.class); classFile = file end
 			local nameText = ClassColored(pl.name or "?", classFile)
 			if pl._i == m.me then nameText = "|cff" .. SUI.ACCENT_HEX .. ">|r " .. nameText end
+			if activeRound and activeRound.firstDeath == pl._i then nameText = nameText .. " |cffff5555(1st)|r" end
 			local parsed = SUI.MatchRecorder.Codec.ParseStats(pl.stats)
-			local values = { nameText, SpecIcon(pl.spec, 14) .. " " .. SpecName(pl.spec), Short(pl.dmg), Short(pl.heal), pl.kb or "", pl.deaths or "",
+			local dmgText = (activeRound and not activeRound.hasStats) and "|cff777777-|r" or Short(pl.dmg)
+			local healText = (activeRound and not activeRound.hasStats) and "|cff777777-|r" or Short(pl.heal)
+			local kbText = pl.kb ~= nil and pl.kb or ((activeRound and not activeRound.hasStats) and "|cff777777-|r" or "")
+			local deathText = pl.deaths ~= nil and pl.deaths or ((activeRound and not activeRound.hasStats) and "|cff777777-|r" or "")
+			local values = { nameText, SpecIcon(pl.spec, 14) .. " " .. SpecName(pl.spec), dmgText, healText, kbText, deathText,
 				(pl.rating and pl.rating > 0) and pl.rating or "", (pl.rchg and pl.rchg ~= 0) and Signed(pl.rchg) or "", (pl.mmr == 0) and "N/A" or pl.mmr or "" }
 			for ci = #DETAIL_COLS + 1, #cols do values[ci] = parsed[cols[ci].stat] or "" end
 			local cx = 6

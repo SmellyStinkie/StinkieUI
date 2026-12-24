@@ -93,6 +93,37 @@ local function RoundsString(rounds, indexByName, ownerRealm)
 	return table.concat(out, "/")
 end
 
+-- Per-round player stats from Rated Tracker when present on round.players / allies / enemies.
+local function RoundStatsString(rounds, indexByName, ownerRealm)
+	if type(rounds) ~= "table" or #rounds == 0 then return nil end
+	local out, any = {}, false
+	for _, r in ipairs(rounds) do
+		local entries, seen = {}, {}
+		local function add(p, side)
+			if type(p) ~= "table" then return end
+			local idx = indexByName[FullName(p.name, ownerRealm) or ""]
+			if not idx or seen[idx] then return end
+			local dmg, heal, kb, deaths = Num(p.damage), Num(p.healing), Num(p.kills), Num(p.deaths)
+			if not (dmg or heal or kb or deaths) then return end
+			seen[idx] = true
+			any = true
+			entries[#entries + 1] = table.concat({
+				tostring(idx),
+				side ~= nil and tostring(side) or "",
+				dmg and tostring(dmg) or "",
+				heal and tostring(heal) or "",
+				kb and tostring(kb) or "",
+				deaths and tostring(deaths) or "",
+			}, ":")
+		end
+		for _, a in ipairs(type(r.allies) == "table" and r.allies or {}) do add(a, 0) end
+		for _, e in ipairs(type(r.enemies) == "table" and r.enemies or {}) do add(e, 1) end
+		for _, p in ipairs(type(r.players) == "table" and r.players or {}) do add(p, nil) end
+		out[#out + 1] = table.concat(entries, "+")
+	end
+	return any and table.concat(out, "/") or nil
+end
+
 -- One Rated Tracker match -> our match table, or nil + reason.
 function I.Convert(rt, bucket)
 	local bracket = I.BRACKETS[tostring(rt._bracketID or rt.bracket or bucket)]
@@ -157,6 +188,7 @@ function I.Convert(rt, bucket)
 		winner = Num(rt.winner),
 		queue = Num(rt.queueWaitSec),
 		srounds = shuffle and RoundsString(rt.shuffleRounds, indexByName, ownerRealm) or nil,
+		rstats = shuffle and RoundStatsString(rt.shuffleRounds, indexByName, ownerRealm) or nil,
 		src = "RT",
 		players = players,
 	}

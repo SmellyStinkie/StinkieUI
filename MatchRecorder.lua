@@ -28,12 +28,13 @@ C.VERSION = 1
 -- New fields go at the end so older lines keep decoding (missing trailing fields read as nil).
 -- ilvl is no longer recorded (0.38.0); its slot stays so saved lines keep their layout.
 -- queue: seconds in queue; srounds: Solo Shuffle rounds "won.duration.ally:ally.firstDeath/..."
--- (won 1/0/x, players by index); src: where the line came from ("RT" = Rated Tracker import).
+-- (won 1/0/x, players by index); src: where the line came from ("RT" = Rated Tracker import);
+-- rstats: Solo Shuffle per-round player stats "idx:side:dmg:heal:kb:deaths+.../..." (side 0=my team, 1=enemy).
 C.TOP = { "t", "char", "bracket", "map", "mapID", "dur", "result", "rating", "ratingAfter", "mmr", "mmrAfter",
 	"teamMMR", "enemyMMR", "spec", "hero", "loadout", "pvpTalents", "ilvl", "rounds", "season", "me", "team", "winner",
-	"queue", "srounds", "src", "scoreA", "scoreH" }
-C.TOP_STRING = { char = true, bracket = true, map = true, loadout = true, pvpTalents = true, result = true, srounds = true, src = true }
-C.NO_INTERN = { srounds = true, pvpTalents = true } -- unique per match: kept inline
+	"queue", "srounds", "src", "scoreA", "scoreH", "rstats" }
+C.TOP_STRING = { char = true, bracket = true, map = true, loadout = true, pvpTalents = true, result = true, srounds = true, src = true, rstats = true }
+C.NO_INTERN = { srounds = true, pvpTalents = true, rstats = true } -- unique per match: kept inline
 C.PLAYER = { "name", "class", "spec", "race", "team", "role", "dmg", "heal", "kb", "deaths", "hk", "rating", "rchg", "mmr", "mmrchg", "stats" }
 C.PLAYER_STRING = { name = true, race = true, stats = true }
 
@@ -136,6 +137,70 @@ function C.ParseStats(s)
 	local t = {}
 	for id, v in tostring(s or ""):gmatch("(%d+):(%-?%d+)") do t[tonumber(id)] = tonumber(v) end
 	return t
+end
+
+-- Parses srounds ("won.dur.ally:ally.fd/...") and rstats ("idx:side:dmg:heal:kb:deaths+.../...")
+-- into a list of round tables ready for the Match History detail view.
+function C.ParseRounds(srounds, rstats, players, meIdx)
+	local srParts = (srounds and srounds ~= "") and split(srounds, "/") or {}
+	local rsParts = (rstats and rstats ~= "") and split(rstats, "/") or {}
+	local count = math.max(#srParts, #rsParts)
+	if count == 0 then return {} end
+	local rounds = {}
+	for i = 1, count do
+		local r = { n = i, allies = {}, stats = {}, hasStats = false }
+		local allySet = {}
+		local sr = srParts[i]
+		if sr and sr ~= "" then
+			local f = split(sr, ".")
+			if f[1] == "1" then r.won = true elseif f[1] == "0" then r.won = false end
+			local dur = tonumber(f[2])
+			if dur and dur > 0 then r.dur = dur end
+			for idx in tostring(f[3] or ""):gmatch("%d+") do
+				idx = tonumber(idx)
+				if idx and not allySet[idx] then
+					allySet[idx] = true
+					r.allies[#r.allies + 1] = idx
+				end
+			end
+			local fd = tonumber(f[4])
+			if fd and fd > 0 then r.firstDeath = fd end
+		end
+		local rs = rsParts[i]
+		if rs and rs ~= "" then
+			for _, entry in ipairs(split(rs, "+")) do
+				if entry ~= "" then
+					local f = split(entry, ":")
+					local pIdx = tonumber(f[1])
+					if pIdx then
+						local side = tonumber(f[2])
+						local dmg = tonumber(f[3])
+						local heal = tonumber(f[4])
+						local kb = tonumber(f[5])
+						local deaths = tonumber(f[6])
+						r.stats[pIdx] = { side = side, dmg = dmg, heal = heal, kb = kb, deaths = deaths }
+						if dmg or heal or kb or deaths then r.hasStats = true end
+						if side == 0 and pIdx ~= meIdx and not allySet[pIdx] then
+							allySet[pIdx] = true
+							r.allies[#r.allies + 1] = pIdx
+						end
+					end
+				end
+			end
+		end
+		-- Fill team sides from allies + me when rstats didn't record them (e.g. Rated Tracker imports)
+		if players and meIdx and #r.allies > 0 then
+			for pIdx = 1, #players do
+				local st = r.stats[pIdx]
+				if not st then st = {}; r.stats[pIdx] = st end
+				if st.side == nil then
+					st.side = (pIdx == meIdx or allySet[pIdx]) and 0 or 1
+				end
+			end
+		end
+		rounds[i] = r
+	end
+	return rounds
 end
 
 ---------------------------------------------------------------------------
@@ -301,7 +366,7 @@ function R.Read(statNames)
 	if n == 0 then return nil, "no scores yet" end
 	local myGUID = UnitGUID("player")
 	local myName = MyName()
-	local players, me = {}, nil
+	local players, me, guidToIdx = {}, nil, {}
 	for i = 1, n do
 		local s = C_PvP.GetScoreInfo(i)
 		if s then
@@ -323,6 +388,7 @@ function R.Read(statNames)
 				stats = StatsString(s.stats, statNames),
 			}
 			players[#players + 1] = p
+			if readable(s.guid) then guidToIdx[s.guid] = #players end
 			local isMe = (readable(s.guid) and readable(myGUID) and s.guid == myGUID)
 				or (readable(s.name) and s.name:match("^([^-]+)") == myName)
 			if isMe and not me then me = #players end
@@ -412,7 +478,438 @@ function R.Read(statNames)
 		local ok, a, h = pcall(R.ReadScore)
 		if ok and a then m.scoreA, m.scoreH = a, h end
 	end
+	if isShuffle then
+		pcall(R.AttachShuffleRounds, m, guidToIdx, victoryStat)
+	end
 	return m
+end
+
+---------------------------------------------------------------------------
+-- Solo Shuffle per-round tracking
+-- Records teammates, duration, winner, first death, and per-player round stats.
+-- Between rounds we diff the cumulative scoreboard whenever it is readable; if Midnight keeps
+-- scoreboard numbers hidden until match end, we fall back to Blizzard's Damage Meter combat
+-- sessions once the match finishes and the player is out of combat.
+---------------------------------------------------------------------------
+local shuffle = { active = false, rounds = {} }
+R.shuffle = shuffle
+
+local function IsShuffleMatch()
+	local P = C_PvP
+	return P and ((P.IsRatedSoloShuffle and P.IsRatedSoloShuffle()) or (P.IsSoloShuffle and P.IsSoloShuffle())) or false
+end
+
+function R.ResetShuffle()
+	shuffle.active = false
+	shuffle.lastState = nil
+	shuffle.rounds = {}
+	shuffle.current = nil
+	shuffle.prevSnap = nil
+	shuffle.pendingSnap = nil
+	shuffle.snapTries = 0
+end
+
+local function FullUnit(unit)
+	local name, realm = UnitName(unit)
+	if not readable(name) or name == "" then return nil end
+	local r = (readable(realm) and realm ~= "") and R.Realm(realm) or MyRealm()
+	return name .. "-" .. r
+end
+
+local function ReadPartyAllies()
+	local out = {}
+	for i = 1, 2 do
+		local u = "party" .. i
+		if UnitExists(u) then
+			local full = FullUnit(u)
+			local guid = UnitGUID(u)
+			if full or readable(guid) then
+				out[#out + 1] = { name = full, guid = readable(guid) and guid or nil }
+			end
+		end
+	end
+	return #out > 0 and out or nil
+end
+
+local function ReadFirstDead()
+	local units = { "player", "party1", "party2", "arena1", "arena2", "arena3" }
+	for _, u in ipairs(units) do
+		if UnitExists(u) then
+			local dead = UnitIsDeadOrGhost(u)
+			if readable(dead) and dead then
+				local full = FullUnit(u)
+				local guid = UnitGUID(u)
+				return {
+					isAlly = (u == "player" or u:sub(1, 5) == "party"),
+					name = full,
+					guid = readable(guid) and guid or nil,
+				}
+			end
+		end
+	end
+	return nil
+end
+
+local function DamageMeterSessionSet()
+	local set = {}
+	local dm = C_DamageMeter
+	if not (dm and dm.GetAvailableCombatSessions) then return set, nil end
+	local ok, list = pcall(dm.GetAvailableCombatSessions)
+	if not (ok and type(list) == "table") then return set, nil end
+	local newest
+	for _, s in ipairs(list) do
+		if s and readable(s.sessionID) then
+			set[s.sessionID] = true
+			if not newest or s.sessionID > newest then newest = s.sessionID end
+		end
+	end
+	return set, newest
+end
+
+local function NewDamageMeterSession(before)
+	local dm = C_DamageMeter
+	if not (dm and dm.GetAvailableCombatSessions) then return nil end
+	local ok, list = pcall(dm.GetAvailableCombatSessions)
+	if not (ok and type(list) == "table") then return nil end
+	local best
+	for _, s in ipairs(list) do
+		if s and readable(s.sessionID) and not (before and before[s.sessionID]) then
+			if not best or s.sessionID > best then best = s.sessionID end
+		end
+	end
+	return best
+end
+
+-- Snapshot of the cumulative Solo Shuffle scoreboard (returns nil while values are hidden).
+function R.SnapshotScore()
+	local n = GetNumBattlefieldScores() or 0
+	if n == 0 then return nil end
+	local myGUID = UnitGUID("player")
+	local myName = MyName()
+	local victoryStat = C_PvP.GetCustomVictoryStatID and C_PvP.GetCustomVictoryStatID() or 0
+	if not readable(victoryStat) then victoryStat = 0 end
+	local byKey, myKey, myTeam, myWins = {}, nil, nil, nil
+	local totalDmg, totalDeaths = 0, 0
+	for i = 1, n do
+		local s = C_PvP.GetScoreInfo(i)
+		if s then
+			if not readable(s.damageDone) then return nil end
+			local full = s.name
+			if readable(full) and not full:find("-") then full = full .. "-" .. MyRealm() end
+			local guid = readable(s.guid) and s.guid or nil
+			local key = guid or (readable(full) and full) or tostring(i)
+			local wins = (victoryStat > 0) and C.ParseStats(StatsString(s.stats))[victoryStat] or nil
+			local dmg = s.damageDone or 0
+			local heal = readable(s.healingDone) and s.healingDone or 0
+			local kb = readable(s.killingBlows) and s.killingBlows or 0
+			local deaths = readable(s.deaths) and s.deaths or 0
+			local team = readable(s.faction) and s.faction or nil
+			byKey[key] = { key = key, name = readable(full) and full or nil, guid = guid, team = team,
+				dmg = dmg, heal = heal, kb = kb, deaths = deaths, wins = wins }
+			totalDmg = totalDmg + dmg
+			totalDeaths = totalDeaths + deaths
+			local isMe = (guid and readable(myGUID) and guid == myGUID)
+				or (readable(s.name) and myName and s.name:match("^([^-]+)") == myName)
+			if isMe and not myKey then
+				myKey, myTeam, myWins = key, team, wins
+			end
+		end
+	end
+	if not myKey then return nil end
+	local arenaFaction = GetBattlefieldArenaFaction and GetBattlefieldArenaFaction()
+	if readable(arenaFaction) then myTeam = arenaFaction end
+	return { byKey = byKey, myKey = myKey, myTeam = myTeam, myWins = myWins, totalDmg = totalDmg, totalDeaths = totalDeaths }
+end
+
+-- Computes one round's per-player stats by subtracting the previous cumulative snapshot.
+function R.ApplySnapshotDiff(round, prev, cur)
+	if not (round and cur and cur.byKey) then return false end
+	local statsByKey = {}
+	local allies = {}
+	local anyWinGain, deadKey = false, nil
+	for key, p in pairs(cur.byKey) do
+		local op = prev and prev.byKey and prev.byKey[key]
+		local dd = math.max(0, (p.dmg or 0) - (op and op.dmg or 0))
+		local dh = math.max(0, (p.heal or 0) - (op and op.heal or 0))
+		local dkb = math.max(0, (p.kb or 0) - (op and op.kb or 0))
+		local dth = math.max(0, (p.deaths or 0) - (op and op.deaths or 0))
+		local side = (cur.myTeam ~= nil and p.team ~= nil) and (p.team == cur.myTeam and 0 or 1) or nil
+		statsByKey[key] = { name = p.name, guid = p.guid, side = side, dmg = dd, heal = dh, kb = dkb, deaths = dth }
+		if side == 0 and key ~= cur.myKey then
+			allies[#allies + 1] = { name = p.name, guid = p.guid }
+		end
+		if dth > 0 and not deadKey then deadKey = { name = p.name, guid = p.guid, side = side } end
+		if p.wins and p.wins > (op and op.wins or 0) then anyWinGain = true end
+	end
+	round.statsByKey = statsByKey
+	if #allies > 0 then round.allies = allies end
+	if cur.myWins ~= nil then
+		local prevWins = prev and prev.myWins or 0
+		if cur.myWins > prevWins then round.won = true
+		elseif anyWinGain then round.won = false end
+	end
+	if not round.firstDeath and deadKey then
+		round.firstDeath = { name = deadKey.name, guid = deadKey.guid }
+		if round.won == nil and deadKey.side ~= nil then round.won = (deadKey.side == 1) end
+	end
+	return true
+end
+
+-- Reads per-round damage, healing and deaths from a finished Damage Meter combat session.
+function R.ReadDamageMeterRound(sessionID)
+	local dm = C_DamageMeter
+	local T = Enum and Enum.DamageMeterType
+	if not (sessionID and dm and dm.GetCombatSessionFromID and T) then return nil end
+	local statsByKey, dur, firstDeath, earliest = {}, nil, nil, nil
+	local function add(metric, field)
+		if metric == nil then return end
+		local ok, sess = pcall(dm.GetCombatSessionFromID, sessionID, metric)
+		if not (ok and type(sess) == "table" and type(sess.combatSources) == "table") then return end
+		if not dur and readable(sess.durationSeconds) and sess.durationSeconds > 0 then
+			dur = math.floor(sess.durationSeconds + 0.5)
+		end
+		for _, src in ipairs(sess.combatSources) do
+			if src and readable(src.totalAmount) then
+				local guid = readable(src.sourceGUID) and src.sourceGUID or nil
+				local name = readable(src.name) and src.name or nil
+				local key = guid or name
+				if key then
+					local row = statsByKey[key] or { name = name, guid = guid }
+					statsByKey[key] = row
+					if field == "deaths" then
+						row.deaths = (row.deaths or 0) + 1
+						local dt = readable(src.deathTimeSeconds) and src.deathTimeSeconds or nil
+						if not firstDeath or (dt and (not earliest or dt < earliest)) then
+							earliest = dt
+							firstDeath = { name = name, guid = guid }
+						end
+					else
+						row[field] = math.floor(src.totalAmount + 0.5)
+					end
+				end
+			end
+		end
+	end
+	add(T.DamageDone, "dmg")
+	add(T.HealingDone, "heal")
+	add(T.Deaths, "deaths")
+	if not next(statsByKey) then return nil end
+	return { statsByKey = statsByKey, firstDeath = firstDeath, dur = dur }
+end
+
+local function TryShuffleSnapshot()
+	local idx = shuffle.pendingSnap
+	if not idx or not shuffle.rounds[idx] then return end
+	shuffle.snapTries = (shuffle.snapTries or 0) + 1
+	local snap = R.SnapshotScore()
+	local prev = shuffle.prevSnap
+	local changed = snap and (not prev
+		or snap.totalDeaths > prev.totalDeaths
+		or snap.totalDmg > prev.totalDmg
+		or (snap.myWins and prev.myWins and snap.myWins ~= prev.myWins))
+	if changed then
+		R.ApplySnapshotDiff(shuffle.rounds[idx], prev, snap)
+		shuffle.prevSnap = snap
+		shuffle.pendingSnap = nil
+		return
+	end
+	if shuffle.snapTries < 6 then
+		C_Timer.After(1, TryShuffleSnapshot)
+	else
+		shuffle.pendingSnap = nil
+	end
+end
+
+local function EndShuffleRound(isFinal)
+	local cur = shuffle.current
+	if not cur then return end
+	shuffle.current = nil
+	if not cur.startAt and not isFinal then return end
+	if cur.startAt then
+		cur.dur = math.max(1, math.floor(GetTime() - cur.startAt + 0.5))
+	end
+	if not cur.allies then cur.allies = ReadPartyAllies() end
+	local dead = ReadFirstDead()
+	if dead then
+		if not cur.firstDeath then cur.firstDeath = { name = dead.name, guid = dead.guid } end
+		if cur.won == nil then cur.won = not dead.isAlly end
+	end
+	cur.dmSessionID = NewDamageMeterSession(cur.dmBefore)
+	cur.dmBefore = nil
+	shuffle.rounds[#shuffle.rounds + 1] = cur
+	if not isFinal then
+		shuffle.pendingSnap = #shuffle.rounds
+		shuffle.snapTries = 0
+		if RequestBattlefieldScoreData then RequestBattlefieldScoreData() end
+		C_Timer.After(0.5, TryShuffleSnapshot)
+	end
+end
+
+function R.OnShuffleState()
+	if not (cfg().enabled and IsShuffleMatch()) then return end
+	if not shuffle.active then
+		R.ResetShuffle()
+		shuffle.active = true
+	end
+	local curState = C_PvP.GetActiveMatchState and C_PvP.GetActiveMatchState()
+	if not readable(curState) then return end
+	local S = Enum and Enum.PvPMatchState
+	local STARTUP = S and S.StartUp or 2
+	local ENGAGED = S and S.Engaged or 3
+	local POSTROUND = S and S.PostRound or 4
+	local prev = shuffle.lastState
+	shuffle.lastState = curState
+	if curState == STARTUP then
+		if not shuffle.current then
+			local dmBefore = DamageMeterSessionSet()
+			shuffle.current = { dmBefore = dmBefore, allies = ReadPartyAllies() }
+		elseif not shuffle.current.allies then
+			shuffle.current.allies = ReadPartyAllies()
+		end
+	elseif curState == ENGAGED then
+		if not shuffle.current then
+			local dmBefore = DamageMeterSessionSet()
+			shuffle.current = { dmBefore = dmBefore }
+		end
+		if not shuffle.current.startAt then shuffle.current.startAt = GetTime() end
+		if not shuffle.current.allies then shuffle.current.allies = ReadPartyAllies() end
+	elseif curState == POSTROUND and prev ~= POSTROUND then
+		EndShuffleRound(false)
+	end
+end
+
+-- Maps recorded round tables to final player indexes and encodes srounds + rstats.
+function R.EncodeShuffleRounds(rounds, players, meIdx, guidToIdx)
+	if type(rounds) ~= "table" or #rounds == 0 or type(players) ~= "table" or #players == 0 then return nil, nil end
+	local byFull, byBase = {}, {}
+	for i, p in ipairs(players) do
+		if p.name then
+			byFull[p.name] = i
+			local base = p.name:match("^([^-]+)")
+			if base and not byBase[base] then byBase[base] = i end
+		end
+	end
+	local function resolve(ref)
+		if type(ref) == "number" then return players[ref] and ref or nil end
+		if type(ref) ~= "table" then return nil end
+		if ref.guid and guidToIdx and guidToIdx[ref.guid] then return guidToIdx[ref.guid] end
+		if ref.name then
+			if byFull[ref.name] then return byFull[ref.name] end
+			local base = ref.name:match("^([^-]+)")
+			if base and byBase[base] then return byBase[base] end
+		end
+		return nil
+	end
+	local srOut, rsOut, anyStats = {}, {}, false
+	for _, r in ipairs(rounds) do
+		local allyList, allySet = {}, {}
+		for _, a in ipairs(r.allies or {}) do
+			local idx = resolve(a)
+			if idx and idx ~= meIdx and not allySet[idx] then
+				allySet[idx] = true
+				allyList[#allyList + 1] = idx
+			end
+		end
+		local byIdx = {}
+		for _, st in pairs(r.statsByKey or {}) do
+			local idx = resolve(st)
+			if idx then
+				byIdx[idx] = st
+				if st.side == 0 and idx ~= meIdx and not allySet[idx] then
+					allySet[idx] = true
+					allyList[#allyList + 1] = idx
+				end
+			end
+		end
+		table.sort(allyList)
+		local fd = resolve(r.firstDeath) or 0
+		local won = r.won
+		if won == nil and fd > 0 and meIdx and #allyList > 0 then
+			won = not (fd == meIdx or allySet[fd])
+		end
+		local wonStr = (won == true and "1") or (won == false and "0") or "x"
+		local allyStr = {}
+		for _, idx in ipairs(allyList) do allyStr[#allyStr + 1] = tostring(idx) end
+		srOut[#srOut + 1] = table.concat({ wonStr, tostring(r.dur or 0), table.concat(allyStr, ":"), tostring(fd) }, ".")
+
+		local rsEntries = {}
+		for pIdx = 1, #players do
+			local st = byIdx[pIdx]
+			if st and (st.dmg or st.heal or st.kb or st.deaths) then
+				anyStats = true
+				local side = st.side
+				if side == nil and meIdx and #allyList > 0 then
+					side = (pIdx == meIdx or allySet[pIdx]) and 0 or 1
+				end
+				rsEntries[#rsEntries + 1] = table.concat({
+					tostring(pIdx),
+					side ~= nil and tostring(side) or "",
+					st.dmg ~= nil and tostring(st.dmg) or "",
+					st.heal ~= nil and tostring(st.heal) or "",
+					st.kb ~= nil and tostring(st.kb) or "",
+					st.deaths ~= nil and tostring(st.deaths) or "",
+				}, ":")
+			end
+		end
+		rsOut[#rsOut + 1] = table.concat(rsEntries, "+")
+	end
+	return table.concat(srOut, "/"), anyStats and table.concat(rsOut, "/") or nil
+end
+
+-- Builds srounds and rstats for a completed Solo Shuffle match without mutating shuffle.rounds.
+function R.AttachShuffleRounds(m, guidToIdx, victoryStat)
+	if not (shuffle.active and #shuffle.rounds > 0) then return end
+	local copies = {}
+	for i, r in ipairs(shuffle.rounds) do
+		copies[i] = {
+			dur = r.dur, won = r.won, allies = r.allies, firstDeath = r.firstDeath,
+			statsByKey = r.statsByKey, dmSessionID = r.dmSessionID,
+		}
+	end
+	-- Final round diff from the final scoreboard when earlier rounds had scoreboard snapshots
+	local last = copies[#copies]
+	if last and not last.statsByKey and shuffle.prevSnap then
+		local byKey, myKey = {}, nil
+		local idxToGuid = {}
+		for g, i in pairs(guidToIdx or {}) do idxToGuid[i] = g end
+		for i, p in ipairs(m.players) do
+			local guid = idxToGuid[i]
+			local key = guid or p.name or tostring(i)
+			local wins = (victoryStat and victoryStat > 0) and C.ParseStats(p.stats)[victoryStat] or nil
+			byKey[key] = { key = key, name = p.name, guid = guid, team = p.team,
+				dmg = p.dmg or 0, heal = p.heal or 0, kb = p.kb or 0, deaths = p.deaths or 0, wins = wins }
+			if i == m.me then myKey = key end
+		end
+		if myKey then
+			R.ApplySnapshotDiff(last, shuffle.prevSnap, { byKey = byKey, myKey = myKey, myTeam = m.team, myWins = m.rounds })
+		end
+	end
+	-- Midnight fallback: fill any round missing scoreboard diffs from Blizzard's Damage Meter
+	for _, r in ipairs(copies) do
+		if not r.statsByKey and r.dmSessionID then
+			local dm = R.ReadDamageMeterRound(r.dmSessionID)
+			if dm then
+				r.statsByKey = dm.statsByKey
+				if not r.dur and dm.dur then r.dur = dm.dur end
+				if not r.firstDeath and dm.firstDeath then r.firstDeath = dm.firstDeath end
+			end
+		end
+	end
+	-- If only one round is missing its W/L and we know total rounds won, deduce it
+	if m.rounds then
+		local wins, unknown = 0, {}
+		for _, r in ipairs(copies) do
+			if r.won == true then wins = wins + 1
+			elseif r.won == nil then unknown[#unknown + 1] = r end
+		end
+		if #unknown == 1 then
+			local rem = m.rounds - wins
+			if rem == 0 or rem == 1 then unknown[1].won = (rem == 1) end
+		end
+	end
+	local srounds, rstats = R.EncodeShuffleRounds(copies, m.players, m.me, guidToIdx)
+	if srounds and srounds ~= "" then m.srounds = srounds end
+	if rstats and rstats ~= "" then m.rstats = rstats end
 end
 
 ---------------------------------------------------------------------------
@@ -518,6 +1015,7 @@ local function Reset() state.done, state.pending, state.tries, state.candidate =
 
 local function Finish(m)
 	state.done, state.pending, state.candidate = true, false, nil
+	R.ResetShuffle()
 	local key = R.BRACKET_SETTING[m.bracket]
 	-- queue time (waiting outside other matches only), taken even if this bracket isn't saved
 	local queued = ns.QueueInfo and ns.QueueInfo.TakeQueue and ns.QueueInfo.TakeQueue(m.bracket)
@@ -560,7 +1058,20 @@ R.TryRecord = TryRecord
 
 function R:Init()
 	MyName(); MyRealm()
-	ns:On("PVP_MATCH_ACTIVE", Reset)
+	ns:On("PVP_MATCH_ACTIVE", function()
+		Reset()
+		if IsShuffleMatch() then R.OnShuffleState() end
+	end)
+	ns:On("PVP_MATCH_STATE_CHANGED", function() R.OnShuffleState() end)
+	local function captureAllies()
+		if shuffle.active and shuffle.current and not shuffle.current.allies then
+			shuffle.current.allies = ReadPartyAllies()
+		end
+	end
+	ns:On("GROUP_ROSTER_UPDATE", captureAllies)
+	ns:On("ARENA_PREP_OPPONENT_SPECIALIZATIONS", function()
+		if IsShuffleMatch() then R.OnShuffleState(); captureAllies() end
+	end)
 	ns:On("PLAYER_ENTERING_WORLD", function()
 		MyName(); MyRealm()
 		if C_PvP.IsMatchComplete and C_PvP.IsMatchComplete() then return end
@@ -572,16 +1083,19 @@ function R:Init()
 			R.Note("left before the scoreboard could be read", nil, R.lastFailure)
 		end
 		Reset()
+		if not IsShuffleMatch() then R.ResetShuffle() else R.OnShuffleState() end
 	end)
 	ns:On("PVP_MATCH_COMPLETE", function()
 		if not cfg().enabled or state.done or state.pending then return end
 		if C_Commentator and C_Commentator.IsSpectating and C_Commentator.IsSpectating() then return end
+		if shuffle.active then EndShuffleRound(true) end
 		state.pending, state.tries = true, 0
 		R.Note("match ended")
 		RequestBattlefieldScoreData()
 		C_Timer.After(1, TryRecord)
 	end)
 	ns:On("UPDATE_BATTLEFIELD_SCORE", function()
+		if shuffle.pendingSnap then TryShuffleSnapshot() end
 		if state.pending and not state.done and state.tries > 0 then TryRecord() end
 	end)
 end

@@ -637,6 +637,9 @@ local function BuildUnitPage(page, unit)
 	page:Check("Show power bar", Getter(cfg, "showPower"), Setter(cfg, "showPower"))
 	page:Slider("Power height", 1, 30, 1, Getter(cfg, "powerHeight"), Setter(cfg, "powerHeight"))
 	page:Check("Shields (absorbs and overshield)", function() return cfg().shields ~= false end, Setter(cfg, "shields"))
+	if unit == "player" then
+		page:Check("Incoming heals and heal absorbs", Getter(cfg, "healPrediction"), Setter(cfg, "healPrediction"))
+	end
 	if unit == "player" or unit == "target" or unit == "focus" then
 		page:Check("Color health bar when dispellable", Getter(cfg, "dispelColor"), Setter(cfg, "dispelColor"))
 		page:Check("Dispel border when dispellable", Getter(cfg, "dispelBorder"), Setter(cfg, "dispelBorder"))

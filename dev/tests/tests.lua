@@ -6518,6 +6518,179 @@ do
 	flushErrors("target dispel friendly vs enemy groups")
 end
 
+-- tracked buff bars: BarBG is snapped to Bar so Blizzard's shadow offsets don't protrude
+do
+	local CD = ns.Cooldowns
+	local item = CreateFrame("Frame", nil, UIParent)
+	local bar = CreateFrame("StatusBar", nil, item)
+	local bg = bar:CreateTexture(nil, "BACKGROUND")
+	local cleared, snappedTo = false, nil
+	bg.ClearAllPoints = function() cleared = true end
+	bg.SetAllPoints = function(_, target) snappedTo = target end
+	bar.BarBG = bg
+	bar.Name = bar:CreateFontString(nil, "OVERLAY")
+	bar.Duration = bar:CreateFontString(nil, "OVERLAY")
+	item.Bar = bar
+	local oldSkin = ns.db.cooldowns.skinBlizzard
+	ns.db.cooldowns.skinBlizzard = true
+	CD.SkinItem(item)
+	check("tracked bar SkinItem clears and snaps BarBG to bar", cleared and snappedTo == bar)
+	ns.db.cooldowns.skinBlizzard = oldSkin
+	flushErrors("tracked bar BarBG snap")
+end
+
+-- player frame incoming heals and heal absorbs
+do
+	local UF = ns.UF
+	local f = UF.frames.player
+	local c = ns.db.units.player
+	local oldPred = c.healPrediction
+	local oldCalc = f.calc
+	check("player frame builds HealPredict and HealAbsorb bars", f.HealPredict ~= nil and f.HealAbsorb ~= nil and f.SUIHealPredict == true)
+	f.calc = {
+		GetDamageAbsorbs = function() return 0, false end,
+		GetIncomingHeals = function() return 25000 end,
+		GetHealAbsorbs = function() return 6000 end,
+	}
+	c.healPrediction = true
+	UF.UpdateHealth(f, true)
+	check("player frame shows incoming heals and heal absorbs when enabled",
+		f.HealPredict:GetValue() == 25000 and f.HealAbsorb:GetValue() == 6000)
+	c.healPrediction = false
+	UF.UpdateHealth(f, true)
+	check("player frame clears incoming heals and heal absorbs when disabled",
+		f.HealPredict:GetValue() == 0 and f.HealAbsorb:GetValue() == 0)
+	f.calc = oldCalc
+	c.healPrediction = oldPred
+	UF.UpdateHealth(f, true)
+	flushErrors("player incoming heals")
+end
+
+-- Match History: Solo Shuffle individual round stats (codec, snapshot diff, DamageMeter fallback, detail UI)
+do
+	local R = ns.MatchRecorder
+	local C = R.Codec
+	local H = StinkieUI_History
+	local D = H.Data
+
+	-- codec round-trip with rstats + backwards compatibility without rstats
+	local players = {
+		{ name = "Stinkie-Area52", class = 9, spec = 265, team = 0, dmg = 900000, heal = 120000, kb = 3, deaths = 1, rating = 2100, rchg = 24, mmr = 2150 },
+		{ name = "MateA-Area52", class = 1, spec = 71, team = 0, dmg = 850000, heal = 40000, kb = 2, deaths = 1 },
+		{ name = "HealA-Area52", class = 5, spec = 256, team = 0, dmg = 110000, heal = 1400000, kb = 0, deaths = 1 },
+		{ name = "FoeA-Tichondrius", class = 8, spec = 64, team = 1, dmg = 780000, heal = 50000, kb = 1, deaths = 2 },
+		{ name = "FoeB-Tichondrius", class = 4, spec = 261, team = 1, dmg = 720000, heal = 30000, kb = 1, deaths = 1 },
+		{ name = "HealB-Tichondrius", class = 11, spec = 105, team = 1, dmg = 90000, heal = 1350000, kb = 0, deaths = 0 },
+	}
+	local m = {
+		t = 1700000000, char = "Stinkie-Area52", bracket = "shuffle", map = "Nagrand Arena",
+		dur = 480, result = "W", rounds = 4, me = 1, team = 0,
+		srounds = "1.75.2:3.4/0.92.4:6.1",
+		rstats = "1:0:220000:30000:1:0+2:0:180000:10000:0:0+3:0:20000:360000:0:0+4:1:190000:12000:0:1+5:1:150000:5000:0:0+6:1:15000:310000:0:0/1:0:140000:25000:0:1+4:0:200000:10000:0:0+6:0:18000:290000:0:0+2:1:240000:8000:1:0+5:1:210000:6000:0:0+3:1:12000:330000:0:0",
+		players = players,
+	}
+	local line = C.Encode(m)
+	local dec = C.Decode(line)
+	check("rstats survives codec round-trip", dec.rstats == m.rstats and dec.srounds == m.srounds and #dec.players == 6)
+
+	local parsed = C.ParseRounds(dec.srounds, dec.rstats, dec.players, dec.me)
+	check("ParseRounds decodes both rounds with per-round stats and teams",
+		#parsed == 2 and parsed[1].won == true and parsed[1].dur == 75 and parsed[1].firstDeath == 4
+		and parsed[1].hasStats == true and parsed[1].stats[1].dmg == 220000 and parsed[1].stats[4].side == 1
+		and parsed[2].won == false and parsed[2].stats[4].side == 0 and parsed[2].stats[2].side == 1)
+
+	-- Rated Tracker import with srounds only (no rstats): still infers 3v3 teams
+	local rtParsed = C.ParseRounds("1.80.2:3.4", nil, players, 1)
+	check("ParseRounds infers 3v3 team sides from srounds when rstats is absent",
+		#rtParsed == 1 and rtParsed[1].hasStats == false and rtParsed[1].stats[1].side == 0
+		and rtParsed[1].stats[2].side == 0 and rtParsed[1].stats[3].side == 0 and rtParsed[1].stats[4].side == 1)
+
+	-- snapshot diff calculation across two consecutive rounds
+	local snap1 = {
+		myKey = "g1", myTeam = 0, myWins = 1, totalDmg = 400000, totalDeaths = 1,
+		byKey = {
+			g1 = { key = "g1", name = "Stinkie-Area52", guid = "g1", team = 0, dmg = 220000, heal = 30000, kb = 1, deaths = 0, wins = 1 },
+			g2 = { key = "g2", name = "MateA-Area52", guid = "g2", team = 0, dmg = 180000, heal = 10000, kb = 0, deaths = 0, wins = 1 },
+			g4 = { key = "g4", name = "FoeA-Tichondrius", guid = "g4", team = 1, dmg = 190000, heal = 12000, kb = 0, deaths = 1, wins = 0 },
+		},
+	}
+	local snap2 = {
+		myKey = "g1", myTeam = 1, myWins = 1, totalDmg = 850000, totalDeaths = 2,
+		byKey = {
+			g1 = { key = "g1", name = "Stinkie-Area52", guid = "g1", team = 1, dmg = 360000, heal = 55000, kb = 1, deaths = 1, wins = 1 },
+			g2 = { key = "g2", name = "MateA-Area52", guid = "g2", team = 0, dmg = 420000, heal = 18000, kb = 1, deaths = 0, wins = 2 },
+			g4 = { key = "g4", name = "FoeA-Tichondrius", guid = "g4", team = 1, dmg = 390000, heal = 22000, kb = 0, deaths = 1, wins = 0 },
+		},
+	}
+	local r1, r2 = { dur = 75 }, { dur = 92 }
+	R.ApplySnapshotDiff(r1, nil, snap1)
+	R.ApplySnapshotDiff(r2, snap1, snap2)
+	check("ApplySnapshotDiff computes exact per-round deltas, winner and firstDeath",
+		r1.won == true and r1.statsByKey.g1.dmg == 220000 and r1.firstDeath.guid == "g4"
+		and r2.won == false and r2.statsByKey.g1.dmg == 140000 and r2.statsByKey.g2.dmg == 240000
+		and r2.statsByKey.g2.kb == 1 and r2.statsByKey.g2.side == 1 and r2.statsByKey.g4.side == 0 and r2.firstDeath.guid == "g1")
+
+	-- DamageMeter fallback when between-round scoreboards stayed hidden
+	local oldDM = rawget(_G, "C_DamageMeter")
+	local oldEnumDM = Enum.DamageMeterType
+	Enum.DamageMeterType = { DamageDone = 0, HealingDone = 2, Deaths = 9 }
+	rawset(_G, "C_DamageMeter", {
+		GetCombatSessionFromID = function(sid, metric)
+			if sid ~= 42 then return nil end
+			if metric == 0 then
+				return { durationSeconds = 64, combatSources = {
+					{ sourceGUID = "g1", name = "Stinkie", totalAmount = 310000 },
+					{ sourceGUID = "g4", name = "FoeA", totalAmount = 250000 },
+				} }
+			elseif metric == 2 then
+				return { combatSources = { { sourceGUID = "g1", name = "Stinkie", totalAmount = 45000 } } }
+			elseif metric == 9 then
+				return { combatSources = { { sourceGUID = "g4", name = "FoeA", totalAmount = 1, deathTimeSeconds = 63 } } }
+			end
+		end,
+	})
+	R.ResetShuffle()
+	R.shuffle.active = true
+	R.shuffle.rounds = { { dmSessionID = 42, allies = { { name = "MateA-Area52" }, { name = "HealA-Area52" } } } }
+	local dmMatch = { bracket = "shuffle", rounds = 1, me = 1, team = 0, players = players }
+	R.AttachShuffleRounds(dmMatch, { g1 = 1, g4 = 4 }, 0)
+	local dmParsed = C.ParseRounds(dmMatch.srounds, dmMatch.rstats, players, 1)
+	check("DamageMeter fallback fills per-round dmg, heal, deaths, duration, firstDeath and W/L",
+		#dmParsed == 1 and dmParsed[1].dur == 64 and dmParsed[1].won == true and dmParsed[1].firstDeath == 4
+		and dmParsed[1].stats[1].dmg == 310000 and dmParsed[1].stats[1].heal == 45000 and dmParsed[1].stats[4].deaths == 1)
+	R.ResetShuffle()
+	rawset(_G, "C_DamageMeter", oldDM)
+	Enum.DamageMeterType = oldEnumDM
+
+	-- Match History detail UI: round tabs and team separation in Round 1
+	local oldArch = D.Archive()
+	D.SetArchive({ v = 1, dict = {}, records = {}, statNames = {} })
+	D.AddMatch(m)
+	D.BuildSummaries()
+	if not H.DetailRoundButton(1) then H.Toggle() end
+	local sum = D.summaries[1]
+	H.ShowDetail(sum)
+	local bAll, bR1, bR2 = H.DetailRoundButton(1), H.DetailRoundButton(2), H.DetailRoundButton(3)
+	check("Match History detail builds All + R1..R2 tabs for Solo Shuffle",
+		bAll and bAll:IsShown() and bR1 and bR1:IsShown() and bR2 and bR2:IsShown())
+	-- Click Round 1 button and verify Round 1 stats & team separation
+	bR1:GetScript("OnClick")(bR1)
+	check("Clicking R1 selects Round 1 tab", bR1.selected == true and bAll.selected == false)
+	-- Click Damage header while on R1: teams must still stay separated (my team rows 1-3, enemies rows 4-6)
+	local dmgHdr = H.DetailHeader(3)
+	dmgHdr:GetScript("OnClick")(dmgHdr)
+	local p = bR1:GetParent()
+	local r1Top3 = (p.rows[1].cells[1]:GetText() or "") .. (p.rows[2].cells[1]:GetText() or "") .. (p.rows[3].cells[1]:GetText() or "")
+	local r1Bot3 = (p.rows[4].cells[1]:GetText() or "") .. (p.rows[5].cells[1]:GetText() or "") .. (p.rows[6].cells[1]:GetText() or "")
+	check("Round 1 keeps my team on top and enemies below with first death tag",
+		r1Top3:find("Stinkie", 1, true) ~= nil and r1Top3:find("MateA", 1, true) ~= nil and r1Top3:find("HealA", 1, true) ~= nil
+		and r1Bot3:find("FoeA", 1, true) ~= nil and r1Bot3:find("(1st)", 1, true) ~= nil)
+	check("Round 1 shows round damage (220k) instead of match total (900k)",
+		(p.rows[1].cells[3]:GetText() == "220k"))
+	D.SetArchive(oldArch)
+	flushErrors("Solo Shuffle individual round stats")
+end
+
 -- calls to names the mock doesn't know: any that match one of our own local functions means a
 -- function used before (or outside) its definition, which is a real error in the game
 local locals = {}

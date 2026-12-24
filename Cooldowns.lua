@@ -58,6 +58,9 @@ local function SkinItem(item)
 		if first then bar:SetStatusBarColor(ns.GetUnitClassColor("player"):GetRGB()) end
 		if bar.BarBG then
 			local c = ns.db.colors.healthBackground
+			-- Blizzard's BarBG is oversized (-2,+2 / +4,-7) for its drop-shadow art; snap it to the bar.
+			bar.BarBG:ClearAllPoints()
+			bar.BarBG:SetAllPoints(bar)
 			bar.BarBG:SetColorTexture(c[1], c[2], c[3], c[4] or 1)
 		end
 		if bar.Pip then bar.Pip:SetAlpha(0) end

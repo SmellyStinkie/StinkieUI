@@ -18,9 +18,32 @@ UF.unitOrder = { "player", "target", "targettarget", "focus", "pet" }
 ---------------------------------------------------------------------------
 -- Element updates (shared with party frames)
 ---------------------------------------------------------------------------
+local HEAL_COLOR, HEAL_ABSORB_COLOR = { 0.35, 0.95, 0.45, 0.45 }, { 0.55, 0.08, 0.08, 0.75 }
+
+-- Incoming heals sit right after health (before shields); heal absorbs eat backwards into the
+-- health's right edge. Numbers can be hidden values, so they only ever go straight to the bars.
+function UF.UpdatePrediction(f)
+	local heal, eaten = f.HealPredict, f.HealAbsorb
+	if not (heal and f.SUIHealPredict) then return end
+	local cfg = ns.db.units and ns.db.units[f.unit]
+	local calc = f.calc
+	local connected = f.unit and UnitIsConnected(f.unit)
+	if not (calc and calc.GetIncomingHeals and cfg and cfg.healPrediction and (ns.issecret(connected) or connected)) then
+		heal:SetValue(0)
+		eaten:SetValue(0)
+		return
+	end
+	local max = UnitHealthMax(f.unit)
+	heal:SetMinMaxValues(0, max)
+	eaten:SetMinMaxValues(0, max)
+	heal:SetValue((calc:GetIncomingHeals()))
+	eaten:SetValue((calc:GetHealAbsorbs()))
+end
+
 function UF.UpdateHealth(f, immediate)
 	local u = f.unit
 	ns.UpdateHealthBar(f, u, immediate)
+	if f.SUIHealPredict then UF.UpdatePrediction(f) end
 	if f.HealthText:IsShown() then
 		f.HealthText:SetText(ns.FormatHealth(u, f.healthTextMode))
 	end
@@ -278,7 +301,11 @@ function UF.RegisterUnitEvents(f)
 		f:RegisterUnitEvent(e, u)
 	end
 	f:RegisterEvent("PARTY_LEADER_CHANGED")
-	if u == "player" then f:RegisterEvent("UPDATE_SHAPESHIFT_FORM") end
+	if u == "player" then
+		f:RegisterEvent("UPDATE_SHAPESHIFT_FORM")
+		f:RegisterUnitEvent("UNIT_HEAL_PREDICTION", u)
+		f:RegisterUnitEvent("UNIT_HEAL_ABSORB_AMOUNT_CHANGED", u)
+	end
 	if u == "target" then f:RegisterEvent("PLAYER_TARGET_CHANGED") end
 	if u == "focus" then f:RegisterEvent("PLAYER_FOCUS_CHANGED") end
 	if u == "target" or u == "focus" then f:RegisterUnitEvent("UNIT_CLASSIFICATION_CHANGED", u) end
@@ -419,6 +446,12 @@ function UF.Layout(f, cfg)
 	local shields = cfg.shields ~= false
 	f.Absorb:SetShown(shields)
 	f.OverAbsorb:SetShown(shields)
+	if f.SUIHealPredict then
+		f.HealPredict:SetSize(w, h)
+		f.HealPredict:SetStatusBarColor(HEAL_COLOR[1], HEAL_COLOR[2], HEAL_COLOR[3], HEAL_COLOR[4])
+		f.HealAbsorb:SetSize(w, h)
+		f.HealAbsorb:SetStatusBarColor(HEAL_ABSORB_COLOR[1], HEAL_ABSORB_COLOR[2], HEAL_ABSORB_COLOR[3], HEAL_ABSORB_COLOR[4])
+	end
 
 	f.Power:SetShown(showPower)
 	f.PowerSeparator:SetShown(showPower)
@@ -636,6 +669,22 @@ function UF:Init()
 				f.DispelBorder = ns.CreateDispelBorder(f, f, cfg.width, totalH, helpful)
 			end
 			if unit == "player" then
+				local health = f.Health
+				local heal = ns.CreateBar(health)
+				heal:SetPoint("TOPLEFT", health:GetStatusBarTexture(), "TOPRIGHT")
+				heal:SetPoint("BOTTOMLEFT", health:GetStatusBarTexture(), "BOTTOMRIGHT")
+				f.HealPredict = heal
+				f.Absorb:ClearAllPoints()
+				f.Absorb:SetPoint("TOPLEFT", heal:GetStatusBarTexture(), "TOPRIGHT")
+				f.Absorb:SetPoint("BOTTOMLEFT", heal:GetStatusBarTexture(), "BOTTOMRIGHT")
+				local eaten = ns.CreateBar(health)
+				eaten:SetReverseFill(true)
+				eaten:SetPoint("TOPRIGHT", health:GetStatusBarTexture(), "TOPRIGHT")
+				eaten:SetPoint("BOTTOMRIGHT", health:GetStatusBarTexture(), "BOTTOMRIGHT")
+				eaten:SetFrameLevel(health:GetFrameLevel() + 1)
+				f.HealAbsorb = eaten
+				f.SUIHealPredict = true
+
 				local dm = ns.CreateBar(f)
 				ns.CreateBackdrop(dm)
 				dm:Hide()
