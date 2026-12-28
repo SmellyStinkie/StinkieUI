@@ -56,6 +56,47 @@ function Party.ShowStatus(f, state)
 	end
 end
 
+local READY_ART = {
+	ready = [[Interface\RaidFrame\ReadyCheck-Ready]],
+	notready = [[Interface\RaidFrame\ReadyCheck-NotReady]],
+	waiting = [[Interface\RaidFrame\ReadyCheck-Waiting]],
+}
+local READY_SECONDS = 6
+Party.READY_ART = READY_ART
+
+function Party.ShowReady(f, status)
+	f.readyStatus = status
+	local icon = f.Ready
+	if not icon then return end
+	local art = status and READY_ART[status]
+	if art and ns.db.party.readyCheck ~= false then
+		icon:SetTexture(art)
+		icon:Show()
+	else
+		icon:Hide()
+	end
+end
+
+function Party.UpdateReady(f)
+	if f.previewData then return end
+	local status = f.unit and UnitExists(f.unit) and GetReadyCheckStatus and GetReadyCheckStatus(f.unit) or nil
+	if issecret(status) then status = nil end
+	Party.ShowReady(f, status)
+end
+
+-- When a ready check ends, anyone still waiting counts as not ready, and icons stay up briefly.
+function Party.FinishReady()
+	Party.readyRun = (Party.readyRun or 0) + 1
+	local run = Party.readyRun
+	for _, f in ipairs(Party.frames) do
+		if f.readyStatus == "waiting" then Party.ShowReady(f, "notready") end
+	end
+	C_Timer.After(READY_SECONDS, function()
+		if Party.readyRun ~= run then return end
+		for _, f in ipairs(Party.frames) do Party.ShowReady(f, nil) end
+	end)
+end
+
 function Party.UpdateStatus(f)
 	if f.previewData then return end -- test mode shows its own sample
 	Party.ShowStatus(f, f.unit and UnitExists(f.unit) and Party.StatusState(f.unit) or nil)
@@ -233,6 +274,8 @@ local function CreatePartyFrame(unit, index)
 
 	f.StatusIcon = f.TextLayer:CreateTexture(nil, "OVERLAY", nil, 5)
 	f.StatusIcon:Hide()
+	f.Ready = f.TextLayer:CreateTexture(nil, "OVERLAY", nil, 6)
+	f.Ready:Hide()
 
 	f.Marker = f.TextLayer:CreateTexture(nil, "OVERLAY")
 	f.Marker:SetTexture(ns.MARKER_TEXTURE)
@@ -376,6 +419,11 @@ local function LayoutPartyFrame(f, index)
 	f.StatusIcon:SetSize(ss, ss)
 	f.StatusIcon:ClearAllPoints()
 	f.StatusIcon:SetPoint("CENTER", f.Health, "CENTER", 0, 0)
+	local rcs = math.min(ss, math.max(8, cfg.height - 2))
+	f.Ready:SetSize(rcs, rcs)
+	f.Ready:ClearAllPoints()
+	f.Ready:SetPoint("CENTER", f.Health, "CENTER", 0, 0)
+	if not f.preview then Party.UpdateReady(f) end
 	LayoutHighlight(f)
 
 	local AA = ns.db.arenaAssist
@@ -570,7 +618,8 @@ function Party:Init()
 
 	local ev = CreateFrame("Frame")
 	for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "ARENA_PREP_OPPONENT_SPECIALIZATIONS",
-		"GROUP_ROSTER_UPDATE", "PVP_MATCH_STATE_CHANGED", "ARENA_CROWD_CONTROL_SPELL_UPDATE", "ARENA_COOLDOWNS_UPDATE" }) do
+		"GROUP_ROSTER_UPDATE", "PVP_MATCH_STATE_CHANGED", "ARENA_CROWD_CONTROL_SPELL_UPDATE", "ARENA_COOLDOWNS_UPDATE",
+		"READY_CHECK", "READY_CHECK_CONFIRM", "READY_CHECK_FINISHED" }) do
 		ev:RegisterEvent(e)
 	end
 	ev:SetScript("OnEvent", function(_, event, unit, spellID)
@@ -582,6 +631,11 @@ function Party:Init()
 			for _, f in ipairs(Party.frames) do
 				if f.unit == unit or unit == nil then UpdateTrinketCooldown(f) end
 			end
+		elseif event == "READY_CHECK" or event == "READY_CHECK_CONFIRM" then
+			Party.readyRun = (Party.readyRun or 0) + 1
+			for _, f in ipairs(Party.frames) do Party.UpdateReady(f) end
+		elseif event == "READY_CHECK_FINISHED" then
+			Party.FinishReady()
 		else
 			if event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" or event == "GROUP_ROSTER_UPDATE" then Party:UpdateVisibility() end
 			RequestTrinkets()
@@ -817,6 +871,7 @@ function Party.FillPreview(f, i)
 	f.RoleIcon:SetShown(cfg.healerIcon ~= false and d.healer and true or false)
 	f.TankIcon:SetShown(cfg.tankIcon and d.tank and true or false)
 	Party.ShowStatus(f, i == 3 and "summonPending" or nil) -- test mode: one sample, so its size can be seen
+	Party.ShowReady(f, i == 1 and "ready" or nil) -- test mode: one ready check sample
 	f.Highlight:SetAlpha(i == 2 and 1 or 0)
 	f:SetAlpha(1)
 	Party.LayoutPreview(f)
@@ -846,6 +901,7 @@ function Party:SetTestMode(on, preset)
 		else
 			f.preview = nil
 			f.previewData = nil
+			Party.ShowReady(f, nil)
 			if f.SUIPreview then for _, p in pairs(f.SUIPreview) do p:Hide() end end
 			f.Trinket.cd:Clear()
 			f.Trinket:Hide()

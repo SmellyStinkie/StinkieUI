@@ -6688,7 +6688,291 @@ do
 	check("Round 1 shows round damage (220k) instead of match total (900k)",
 		(p.rows[1].cells[3]:GetText() == "220k"))
 	D.SetArchive(oldArch)
+
+	-- Solo Shuffle fixes: preserve live party allies against shifted scoreboard factions + sum multi-segment DamageMeter sessions
+	local shiftedSnap = {
+		myKey = "g1", myTeam = 0, myWins = 1, totalDmg = 400000, totalDeaths = 1,
+		byKey = {
+			g1 = { key = "g1", name = "Stinkie-Area52", guid = "g1", team = 0, dmg = 200000, heal = 10000, kb = 1, deaths = 0, wins = 1 },
+			g2 = { key = "g2", name = "MateA-Area52", guid = "g2", team = 1, dmg = 180000, heal = 10000, kb = 0, deaths = 0, wins = 1 },
+			g3 = { key = "g3", name = "HealA-Area52", guid = "g3", team = 1, dmg = 20000, heal = 300000, kb = 0, deaths = 0, wins = 1 },
+			g4 = { key = "g4", name = "FoeA-Tichondrius", guid = "g4", team = 0, dmg = 190000, heal = 5000, kb = 0, deaths = 1, wins = 0 },
+		},
+	}
+	local liveRound = { dur = 60, allies = { { name = "MateA-Area52", guid = "g2" }, { name = "HealA-Area52", guid = "g3" } } }
+	R.ApplySnapshotDiff(liveRound, nil, shiftedSnap)
+	check("ApplySnapshotDiff keeps live party allies even when scoreboard factions shifted",
+		liveRound.statsByKey.g2.side == 0 and liveRound.statsByKey.g3.side == 0 and liveRound.statsByKey.g4.side == 1)
+
+	local oldDM2, oldEnumDM2 = rawget(_G, "C_DamageMeter"), Enum.DamageMeterType
+	Enum.DamageMeterType = { DamageDone = 0, HealingDone = 2, Deaths = 9 }
+	rawset(_G, "C_DamageMeter", {
+		GetCombatSessionFromID = function(sid, metric)
+			if metric == 0 then
+				if sid == 10 then return { durationSeconds = 30, combatSources = { { sourceGUID = "g1", name = "Stinkie", totalAmount = 120000 } } } end
+				if sid == 11 then return { durationSeconds = 25, combatSources = { { sourceGUID = "g1", name = "Stinkie", totalAmount = 180000 } } } end
+			elseif metric == 2 then
+				if sid == 10 then return { combatSources = { { sourceGUID = "g1", name = "Stinkie", totalAmount = 20000 } } } end
+				if sid == 11 then return { combatSources = { { sourceGUID = "g1", name = "Stinkie", totalAmount = 35000 } } } end
+			end
+		end,
+	})
+	local multiDM = R.ReadDamageMeterRound({ 10, 11 })
+	check("ReadDamageMeterRound sums damage, healing and duration across multiple combat segments in one round",
+		multiDM and multiDM.dur == 55 and multiDM.statsByKey.g1.dmg == 300000 and multiDM.statsByKey.g1.heal == 55000)
+	rawset(_G, "C_DamageMeter", oldDM2)
+	Enum.DamageMeterType = oldEnumDM2
 	flushErrors("Solo Shuffle individual round stats")
+end
+
+-- Shaman class resource bar (Elemental Maelstrom + Enhancement Maelstrom Weapon)
+do
+	local CP = ns.ClassPower
+	local oldClass, oldPT, oldPower, oldPowerMax = UnitClass, UnitPowerType, UnitPower, UnitPowerMax
+	local oldGetSpec = C_SpecializationInfo.GetSpecialization
+	local oldGetAura = C_UnitAuras and C_UnitAuras.GetPlayerAuraBySpellID
+	UnitClass = function() return "Shaman", "SHAMAN" end
+	UnitPowerType = function() return Enum.PowerType.Maelstrom end
+	UnitPowerMax = function() return 100 end
+	UnitPower = function() return 65 end
+	C_SpecializationInfo.GetSpecialization = function() return 1 end
+	CP:UpdateResource()
+	check("Elemental Shaman shows Maelstrom on Class Resource bar",
+		CP.powerType == Enum.PowerType.Maelstrom and CP.bar:IsShown() and CP.bar:GetValue() == 65)
+
+	C_SpecializationInfo.GetSpecialization = function() return 2 end
+	UnitPowerType = function() return Enum.PowerType.Mana end
+	C_UnitAuras.GetPlayerAuraBySpellID = function(id) return id == 344179 and { applications = 7 } or nil end
+	CP:UpdateResource()
+	check("Enhancement Shaman shows Maelstrom Weapon stacks on Class Resource bar",
+		CP.powerType == "MAELSTROM_WEAPON" and CP.bar:IsShown() and CP.bar:GetValue() == 7 and CP.bar.Text:GetText() == 7)
+
+	UnitClass, UnitPowerType, UnitPower, UnitPowerMax = oldClass, oldPT, oldPower, oldPowerMax
+	C_SpecializationInfo.GetSpecialization = oldGetSpec
+	C_UnitAuras.GetPlayerAuraBySpellID = oldGetAura
+	CP:UpdateResource()
+	flushErrors("Shaman class resource bar")
+end
+
+-- Action bar RANGE_INDICATOR placeholder hidden so missing-glyph rectangle never renders
+do
+	local AB = ns.ActionBars
+	local oldRI = rawget(_G, "RANGE_INDICATOR")
+	rawset(_G, "RANGE_INDICATOR", "●")
+	local btn = CreateFrame("Button", nil, UIParent)
+	btn.HotKey = btn:CreateFontString(nil, "OVERLAY")
+	local oldHK = ns.db.actionBars.hotkeys
+	ns.db.actionBars.hotkeys = true
+	btn.HotKey:SetText("●")
+	AB.SyncHotkeyAlpha(btn)
+	check("action bar hides RANGE_INDICATOR placeholder via alpha", btn.HotKey:GetAlpha() == 0)
+	btn.HotKey:SetText("Q")
+	AB.SyncHotkeyAlpha(btn)
+	check("action bar keeps real keybind text visible", btn.HotKey:GetAlpha() == 1)
+	ns.db.actionBars.hotkeys = oldHK
+	rawset(_G, "RANGE_INDICATOR", oldRI)
+	flushErrors("action bar RANGE_INDICATOR hide")
+end
+
+-- Flag Cap: enemy carrier distance uses enemy cap base even when revealed late in Blitz
+do
+	local FC = ns.FlagCap
+	local L = FC.Logic
+	local wsg = FC.BASE_SPOTS[1339]
+	-- Alliance flag (carried by Horde) appearing right inside Horde base (Blitz delayed reveal) must still cap at Horde base
+	local capA = L.CapSpotFor(wsg, "Alliance", wsg.Horde.x, wsg.Horde.y, 1000, 1000, 50)
+	local capH = L.CapSpotFor(wsg, "Horde", wsg.Alliance.x, wsg.Alliance.y, 1000, 1000, 50)
+	check("Alliance flag always caps at Horde base (even if first revealed at Horde base)", capA == wsg.Horde)
+	check("Horde flag always caps at Alliance base (even if first revealed at Alliance base)", capH == wsg.Alliance)
+	flushErrors("Flag Cap faction cap spots")
+end
+
+-- Player power bar: only show when using Mana (e.g. hide Shadow Insanity, show Holy Mana)
+do
+	local UF = ns.UF
+	local f = UF.frames.player
+	local c = ns.db.units.player
+	local oldOnly, oldShow, oldPT = c.powerOnlyMana, c.showPower, UnitPowerType
+	c.showPower = true
+	c.powerOnlyMana = true
+	UnitPowerType = function() return Enum.PowerType.Insanity end
+	UF.SyncPowerBar(f)
+	check("powerOnlyMana hides player power bar when resource is Insanity", not f.Power:IsShown())
+	UnitPowerType = function() return Enum.PowerType.Mana end
+	UF.SyncPowerBar(f)
+	check("powerOnlyMana shows player power bar when resource is Mana", f.Power:IsShown())
+	c.powerOnlyMana, c.showPower, UnitPowerType = oldOnly, oldShow, oldPT
+	UF.SyncPowerBar(f)
+	flushErrors("player powerOnlyMana option")
+end
+
+-- Party frames: ready check status on by default
+do
+	local P = ns.Party
+	check("party readyCheck is on by default", ns.db.party.readyCheck == true)
+	local f = P.frames[1]
+	if f then
+		P.ShowReady(f, "waiting")
+		check("party ready check shows waiting icon", f.Ready:IsShown() and f.readyStatus == "waiting")
+		P.FinishReady()
+		check("party FinishReady converts waiting to notready", f.readyStatus == "notready" and f.Ready:IsShown())
+		ns.db.party.readyCheck = false
+		P.ShowReady(f, "ready")
+		check("party ready check hides when option is off", not f.Ready:IsShown())
+		ns.db.party.readyCheck = true
+		P.ShowReady(f, nil)
+	end
+	flushErrors("party ready check")
+end
+
+-- Blitz auto-assist: off by default, promotes everyone when leader in Blitz
+do
+	local M = ns.Misc
+	local A = ns.db.misc.auto
+	check("blitzAssist is off by default (preset rule)", A.blitzAssist == false)
+	local oldLeader, oldBlitz, oldEveryone, oldPartyInfo = UnitIsGroupLeader, C_PvP.IsRatedSoloRBG, rawget(_G, "IsEveryoneAssistant"), rawget(_G, "C_PartyInfo")
+	local setCalls = 0
+	rawset(_G, "C_PartyInfo", { SetEveryoneIsAssistant = function(v) if v then setCalls = setCalls + 1 end; return true end })
+	rawset(_G, "IsEveryoneAssistant", function() return false end)
+	C_PvP.IsRatedSoloRBG = function() return true end
+	UnitIsGroupLeader = function() return true end
+	M.blitzAssistDone = nil
+	M.ApplyBlitzAssist()
+	check("blitzAssist does nothing when disabled", setCalls == 0)
+	A.blitzAssist = true
+	M.ApplyBlitzAssist()
+	check("blitzAssist sets everyone assistant when leader in Blitz", setCalls == 1 and M.blitzAssistDone == true)
+	M.ApplyBlitzAssist()
+	check("blitzAssist only triggers once per Blitz match", setCalls == 1)
+	M.blitzAssistDone = nil
+	C_PvP.IsRatedSoloRBG = function() return false end
+	M.ApplyBlitzAssist()
+	check("blitzAssist does nothing outside Blitz", setCalls == 1)
+	A.blitzAssist = false
+	M.blitzAssistDone = nil
+	UnitIsGroupLeader, C_PvP.IsRatedSoloRBG = oldLeader, oldBlitz
+	rawset(_G, "IsEveryoneAssistant", oldEveryone)
+	rawset(_G, "C_PartyInfo", oldPartyInfo)
+	flushErrors("Blitz auto-assist")
+end
+
+-- M+ Dungeon Teleporter popup
+do
+	local TP = ns.MPlusTeleport
+	local c = ns.db.misc.mplusTeleport
+	check("M+ teleporter is off by default (preset rule)", c.enabled == false)
+	local oldLFG = rawget(_G, "C_LFGList")
+	local oldSB = rawget(_G, "C_SpellBook")
+	local oldFlyout = rawget(_G, "C_Flyout")
+	local oldSpellCD = C_Spell.GetSpellCooldown
+	local oldSpellName = C_Spell.GetSpellName
+	local oldSpellDesc = C_Spell.GetSpellDescription
+	local oldKnown = rawget(_G, "IsSpellKnown")
+	local oldInst = GetInstanceInfo
+	local oldNow = GetTime
+
+	local known = {}
+	rawset(_G, "C_SpellBook", {
+		IsSpellKnown = function(id) return known[id] == true end,
+		GetNumSpellBookSkillLines = function() return 1 end,
+		GetSpellBookSkillLineInfo = function() return { itemIndexOffset = 0, numSpellBookItems = 1 } end,
+		GetSpellBookItemInfo = function() return { itemType = Enum.SpellBookItemType.Flyout, actionID = 99 } end,
+	})
+	rawset(_G, "C_Flyout", {
+		GetFlyoutInfo = function(fid) return "Hero's Path", "", 1, fid == 99 end,
+		GetFlyoutSlotInfo = function(fid, j) if fid == 99 and j == 1 then return 999999, 999999, true end end,
+	})
+	rawset(_G, "IsSpellKnown", function(id) return known[id] == true end)
+	C_Spell.GetSpellName = function(id) return id == 1254400 and "Path of the Windrunners" or "Teleport" end
+	C_Spell.GetSpellDescription = function(id) return id == 999999 and "Teleport to the entrance of Future Spire." or "" end
+	local cdStart, cdDur = 0, 0
+	C_Spell.GetSpellCooldown = function() return { startTime = cdStart, duration = cdDur, isEnabled = true } end
+	local now = 1000
+	GetTime = function() return now end
+	GetInstanceInfo = function() return "Dornogal", "none", 0, "", 0, 0, false, 2552 end
+	rawset(_G, "C_LFGList", {
+		GetSearchResultInfo = function(id)
+			if id == 1 then return { activityIDs = { 501 } } end
+			if id == 2 then return { activityIDs = { 502 } } end
+			if id == 3 then return { activityIDs = { 503 } } end
+		end,
+		GetActivityInfoTable = function(aid)
+			if aid == 501 then return { mapID = 2805, fullName = "Windrunner Spire (Mythic Keystone)", categoryID = 2, isMythicPlusActivity = true } end
+			if aid == 502 then return { mapID = 1209, fullName = "Skyreach (Mythic Keystone)", categoryID = 2, isMythicPlusActivity = true } end
+			if aid == 503 then return { mapID = 9999, fullName = "Future Spire (Mythic Keystone)", categoryID = 2, isMythicPlusActivity = true } end
+		end,
+	})
+
+	-- off: does nothing
+	known[1254400] = true
+	TP.OnJoinedGroup(1)
+	check("M+ teleporter does not show when disabled", not (TP.frame and TP.frame:IsShown()))
+
+	-- enabled, spell NOT learned: does not show
+	c.enabled = true
+	known[1254400] = false
+	TP.OnJoinedGroup(1)
+	check("M+ teleporter does not show when spell is not learned", not (TP.frame and TP.frame:IsShown()))
+
+	-- enabled, spell learned, ready: shows secure button with spell attribute
+	known[1254400] = true
+	TP.OnJoinedGroup(1)
+	check("M+ teleporter shows when joining a dungeon with a learned teleport",
+		TP.frame and TP.frame:IsShown() and TP.frame.btn:GetAttribute("type") == "spell"
+		and TP.frame.btn:GetAttribute("spell") == 1254400
+		and TP.frame.btn.dungeon:GetText() == "Windrunner Spire"
+		and TP.frame.btn.status:GetText():find("Path of the Windrunners", 1, true) ~= nil)
+
+	-- on cooldown: displays remaining time
+	cdStart, cdDur = 1000, 7200 -- 2h 0m
+	TP.UpdateCooldown()
+	check("M+ teleporter shows remaining cooldown when spell is on cooldown",
+		TP.frame.btn.status:GetText() == "On cooldown: 2h 0m")
+	cdStart, cdDur = 0, 0
+
+	-- Esc proxy dismisses popup without putting the protected popup frame in UISpecialFrames
+	local inSpecial, proxyInSpecial = false, false
+	for _, n in ipairs(UISpecialFrames) do
+		if n == "StinkieUI_MPlusTeleport" then inSpecial = true end
+		if n == "StinkieUI_MPlusTeleportEsc" then proxyInSpecial = true end
+	end
+	check("M+ teleporter registers non-secure Esc proxy, not protected frame, in UISpecialFrames",
+		proxyInSpecial and not inSpecial)
+	TP.esc:Hide()
+	check("hiding Esc proxy dismisses M+ teleport popup", not TP.frame:IsShown())
+
+	-- Skyreach supports legacy WoD spell ID (159898) if Midnight ID (1254555) isn't known
+	known[159898] = true
+	TP.OnJoinedGroup(2)
+	check("Skyreach falls back to learned legacy WoD teleport spell",
+		TP.frame:IsShown() and TP.frame.btn:GetAttribute("spell") == 159898)
+	TP.frame.close:GetScript("OnClick")(TP.frame.close)
+	check("clicking X button dismisses M+ teleport popup", not TP.frame:IsShown())
+
+	-- Future-proof Hero's Path flyout fallback matches unmapped dungeons by description
+	known[999999] = true
+	TP.OnJoinedGroup(3)
+	check("M+ teleporter discovers unmapped future dungeons via Hero's Path flyouts",
+		TP.frame:IsShown() and TP.frame.btn:GetAttribute("spell") == 999999)
+	TP.Hide()
+
+	-- Already inside the dungeon: does not pop up
+	GetInstanceInfo = function() return "Windrunner Spire", "party", 8, "", 5, 0, false, 2805 end
+	now = 1020
+	TP.OnJoinedGroup(1)
+	check("M+ teleporter skips popup if already inside the dungeon", not TP.frame:IsShown())
+
+	c.enabled = false
+	rawset(_G, "C_LFGList", oldLFG)
+	rawset(_G, "C_SpellBook", oldSB)
+	rawset(_G, "C_Flyout", oldFlyout)
+	C_Spell.GetSpellCooldown = oldSpellCD
+	C_Spell.GetSpellName = oldSpellName
+	C_Spell.GetSpellDescription = oldSpellDesc
+	rawset(_G, "IsSpellKnown", oldKnown)
+	GetInstanceInfo = oldInst
+	GetTime = oldNow
+	flushErrors("M+ Dungeon Teleporter")
 end
 
 -- calls to names the mock doesn't know: any that match one of our own local functions means a

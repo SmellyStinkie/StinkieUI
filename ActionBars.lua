@@ -5,6 +5,7 @@ local _, ns = ...
 
 local AB = {}
 ns.ActionBars = AB
+local issecret = ns.issecret
 
 AB.BARS = {
 	{ "MainActionBar", "Action Bar 1" },
@@ -59,13 +60,40 @@ local function ApplyBarText(fs, style, cfg)
 	end
 end
 
+-- Blizzard puts RANGE_INDICATOR ("●", U+25CF) in HotKey on unbound buttons; most bundled
+-- fonts lack that glyph and render a missing-glyph rectangle. Hide that placeholder via alpha
+-- (never change its text, which Blizzard's range updater compares against RANGE_INDICATOR).
+local function SyncHotkeyAlpha(b, shown)
+	local hk = b and b.HotKey
+	if not hk then return end
+	local t = hk:GetText()
+	if RANGE_INDICATOR and not issecret(t) and t == RANGE_INDICATOR then
+		hk:SetAlpha(0)
+		return
+	end
+	if shown ~= nil then
+		hk:SetAlpha(shown and 1 or 0)
+		return
+	end
+	local cfg = ns.db.actionBars
+	if cfg.hotkeys then
+		hk:SetAlpha(1)
+	elseif cfg.hotkeysHover then
+		local bar = b:GetParent()
+		hk:SetAlpha((bar and bar.SUIHotkeysShown) and 1 or 0)
+	else
+		hk:SetAlpha(0)
+	end
+end
+AB.SyncHotkeyAlpha = SyncHotkeyAlpha
+
 local function StyleText(b)
 	local cfg = ns.db.actionBars
 	if b.HotKey then
 		ApplyBarText(b.HotKey, cfg.hotkeyStyle, cfg)
 		b.HotKey:ClearAllPoints()
 		b.HotKey:SetPoint("TOPRIGHT", b, "TOPRIGHT", cfg.hotkeyX or -2, cfg.hotkeyY or -2)
-		b.HotKey:SetAlpha(cfg.hotkeys and 1 or 0)
+		SyncHotkeyAlpha(b, cfg.hotkeys)
 	end
 	if b.Count then
 		ApplyBarText(b.Count, cfg.countStyle, cfg)
@@ -138,6 +166,12 @@ function AB.SkinButton(b)
 		ns.IconBorder(b)
 		if b.UpdateButtonArt then
 			hooksecurefunc(b, "UpdateButtonArt", StripArt)
+		end
+		if b.UpdateHotkeys then
+			hooksecurefunc(b, "UpdateHotkeys", function(self) pcall(SyncHotkeyAlpha, self) end)
+		end
+		if b.SetHotkeys then
+			hooksecurefunc(b, "SetHotkeys", function(self) pcall(SyncHotkeyAlpha, self) end)
 		end
 	end
 	if icon then ns.ZoomIcon(icon) end
@@ -302,7 +336,7 @@ local function UpdateHotkeyHover()
 			if over ~= (bar.SUIHotkeysShown or false) then
 				bar.SUIHotkeysShown = over
 				for _, b in ipairs(bar.actionButtons or {}) do
-					if b.HotKey then b.HotKey:SetAlpha(over and 1 or 0) end
+					SyncHotkeyAlpha(b, over)
 				end
 			end
 		end
@@ -343,6 +377,11 @@ function AB:Init()
 	if type(ActionButton_UpdateCooldownNumberHidden) == "function" then
 		hooksecurefunc("ActionButton_UpdateCooldownNumberHidden", function(b)
 			if skinned[b] then AB.StyleCooldownNumbers(b) end
+		end)
+	end
+	if type(ActionButton_UpdateRangeIndicator) == "function" then
+		hooksecurefunc("ActionButton_UpdateRangeIndicator", function(b)
+			if skinned[b] then pcall(SyncHotkeyAlpha, b) end
 		end)
 	end
 	ns:On("PLAYER_ENTERING_WORLD", function() C_Timer.After(0, function() ns:RunOOC(SkinAll) end) end)

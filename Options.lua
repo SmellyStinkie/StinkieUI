@@ -635,6 +635,9 @@ local function BuildUnitPage(page, unit)
 	page:Slider("Width", 40, 400, 1, Getter(cfg, "width"), Setter(cfg, "width"))
 	page:Slider("Health height", 4, 80, 1, Getter(cfg, "height"), Setter(cfg, "height"))
 	page:Check("Show power bar", Getter(cfg, "showPower"), Setter(cfg, "showPower"))
+	if unit == "player" then
+		page:Check("Only show power bar when using Mana", Getter(cfg, "powerOnlyMana"), Setter(cfg, "powerOnlyMana"))
+	end
 	page:Slider("Power height", 1, 30, 1, Getter(cfg, "powerHeight"), Setter(cfg, "powerHeight"))
 	page:Check("Shields (absorbs and overshield)", function() return cfg().shields ~= false end, Setter(cfg, "shields"))
 	if unit == "player" then
@@ -788,8 +791,9 @@ local function BuildPartyPage(page)
 	page:Slider("Healer cross size", 6, 100, 1, Getter(cfg, "healerSize"), Setter(cfg, "healerSize"))
 	page:Check("Shield on tanks", Getter(cfg, "tankIcon"), Setter(cfg, "tankIcon"))
 	page:Slider("Tank shield size", 6, 100, 1, Getter(cfg, "tankSize"), Setter(cfg, "tankSize"))
+	page:Check("Ready check status", function() return cfg().readyCheck ~= false end, Setter(cfg, "readyCheck"))
 	page:Check("Summon and resurrection icons", Getter(cfg, "statusIcons"), Setter(cfg, "statusIcons"))
-	page:Slider("Summon and resurrection icon size", 8, 100, 1, Getter(cfg, "statusIconSize"), Setter(cfg, "statusIconSize"))
+	page:Slider("Ready check and status icon size", 8, 100, 1, Getter(cfg, "statusIconSize"), Setter(cfg, "statusIconSize"))
 	page:Check("Raid icon (star, skull...)", Getter(cfg, "marker"), Setter(cfg, "marker"))
 	page:Slider("Raid icon size", 6, 100, 1, Getter(cfg, "markerSize"), Setter(cfg, "markerSize"))
 	page:Dropdown("Raid icon goes", { { "TOP", "Top edge" }, { "BOTTOM", "Bottom edge" }, { "LEFT", "Left edge" }, { "RIGHT", "Right edge" }, { "CENTER", "Middle" } },
@@ -1367,6 +1371,13 @@ local function BuildAutomationPage(page)
 	page:Header("Error messages")
 	page:Check("Hide error messages", Getter(auto, "hideErrors"), Setter(auto, "hideErrors"))
 	page:Note("Hides the red text like Not enough mana, and its voice line. Yellow quest progress text stays.", 36)
+	if not ns.IS_FOREVER then
+		local function tp() return ns.db.misc.mplusTeleport end
+		page:Header("Mythic+")
+		page:Check("Dungeon teleport popup when joining a group", Getter(tp, "enabled"), Setter(tp, "enabled"))
+		page:Button("Test teleport popup", function() if ns.MPlusTeleport and ns.MPlusTeleport.Test then ns.MPlusTeleport.Test() end end)
+		page:Note("When you join a Group Finder dungeon group for a dungeon whose teleport you have learned, shows a clickable button to cast it (or its remaining cooldown). Press Esc or X to dismiss.", 54)
+	end
 	page:Column(2)
 	page:Header("Quests")
 	page:Check("Accept quests", Getter(auto, "questAccept"), Setter(auto, "questAccept"))
@@ -1379,6 +1390,8 @@ local function BuildAutomationPage(page)
 	page:Header("Battlegrounds")
 	page:Check("Release when you die", Getter(auto, "releasePvP"), Setter(auto, "releasePvP"))
 	page:Note("Battlegrounds and Blitz only. With a soulstone or similar, the choice stays yours.", 36)
+	page:Check("Give everyone assist in Blitz (when leader)", Getter(auto, "blitzAssist"), Setter(auto, "blitzAssist"))
+	page:Note("Automatically turns on Everyone Is Assistant when you're the instance leader in Battleground Blitz.", 36)
 	page:Check("Say in chat what was done", Getter(auto, "announce"), Setter(auto, "announce"))
 end
 

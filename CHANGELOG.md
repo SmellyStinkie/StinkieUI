@@ -1,5 +1,15 @@
 # Stinkie UI changelog
 
+## 0.62.0
+- Mythic+ Dungeon Teleporter: new opt-in popup (Quality of Life > Automation > Mythic+) when you join a Group Finder dungeon group for a dungeon whose Keystone Hero teleport you have learned. Click the popup to cast the teleport, see remaining cooldown if it's on cooldown, or dismiss with Esc or X. Covers Midnight Season 1 plus earlier M+ seasons, with automatic Hero's Path flyout lookup for future seasons.
+- Class Resource (Shaman): added Shaman resource tracking — Elemental Maelstrom and Enhancement Maelstrom Weapon stacks now show on the Class Resource bar.
+- Player frame: added **Only show power bar when using Mana** under Unit Frames > Player so specs like Shadow hide the bar while specs like Holy or Discipline show it automatically without changing options.
+- Party frames: added ready check status icons (on by default, toggle under Unit Frames > Party), matching Raid frames.
+- Flag Cap Indicator (Blitz): fixed enemy flag carrier distance pointing to the friendly base after Blitz's delayed map reveal; both carriers now always measure distance to their own cap point.
+- Action Bars: fixed a missing-glyph rectangle (`▯`) appearing in the top-right corner of unbound action and pet bar icons when using bundled fonts.
+- Match History (`/mh`): fixed Solo Shuffle round team splits staying stale from Round 1 or shifting on post-round scoreboards, waited out premature all-zero Round 1 snapshots, and summed all Damage Meter segments in a round so stealth/drink combat drops no longer lose earlier damage or healing.
+- Automation (Blitz): added **Give everyone assist in Blitz (when leader)** under Quality of Life > Automation > Battlegrounds (off by default).
+
 ## 0.61.0
 - Player frame: added incoming heals (heal prediction) and heal absorbs to the health bar, with an **Incoming heals and heal absorbs** toggle under Unit Frames > Player (on by default).
 - Match History (`/mh`): added individual round stats for Solo Shuffle matches — click `All` or `R1`–`R6` in a match's detail view to see each round's 3v3 team split, result, duration, first death, and per-round Damage, Healing, Killing Blows, and Deaths (with sorting that keeps both teams separated).

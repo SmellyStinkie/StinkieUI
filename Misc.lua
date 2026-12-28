@@ -11,6 +11,7 @@ local function gcfg() return ns.db.misc.gcd end
 local function dcfg() return ns.db.misc.decor end
 local function qcfg() return ns.db.misc.quickBuy end
 local function acfg() return ns.db.misc.auto end
+local function tpcfg() return ns.db.misc.mplusTeleport end
 
 ---------------------------------------------------------------------------
 -- GCD History
@@ -877,6 +878,39 @@ function MISC.ApplyHideErrors()
 	end
 end
 
+---------------------------------------------------------------------------
+-- Battleground Blitz: give everyone raid assist when you're the instance leader
+---------------------------------------------------------------------------
+local function IsBlitzMatch()
+	local P = C_PvP
+	return P and ((P.IsRatedSoloRBG and P.IsRatedSoloRBG()) or (P.IsSoloRBG and P.IsSoloRBG())) or false
+end
+
+function MISC.ApplyBlitzAssist()
+	if not IsBlitzMatch() then
+		MISC.blitzAssistDone = nil
+		return
+	end
+	if not acfg().blitzAssist or MISC.blitzAssistDone then return end
+	local isLeader = (LE_PARTY_CATEGORY_INSTANCE and UnitIsGroupLeader("player", LE_PARTY_CATEGORY_INSTANCE))
+		or UnitIsGroupLeader("player")
+	if ns.issecret(isLeader) or not isLeader then return end
+	if IsEveryoneAssistant and IsEveryoneAssistant() then
+		MISC.blitzAssistDone = true
+		return
+	end
+	ns:RunOOC(function()
+		if not (acfg().blitzAssist and IsBlitzMatch()) or MISC.blitzAssistDone then return end
+		local setAll = (C_PartyInfo and C_PartyInfo.SetEveryoneIsAssistant) or SetEveryoneIsAssistant
+		if not setAll then return end
+		local ok, updated = pcall(setAll, true)
+		if ok and updated ~= false then
+			MISC.blitzAssistDone = true
+			Say("Gave raid assist to everyone in Blitz.")
+		end
+	end)
+end
+
 local function InitAuto()
 	ns:On("GOSSIP_SHOW", MISC.OnGossip)
 	ns:On("QUEST_GREETING", MISC.OnQuestGreeting)
@@ -885,6 +919,13 @@ local function InitAuto()
 	ns:On("QUEST_COMPLETE", MISC.OnQuestComplete)
 	ns:On("MERCHANT_SHOW", MISC.OnMerchant)
 	ns:On("PLAYER_DEAD", MISC.OnDead)
+	ns:On("PLAYER_ENTERING_WORLD", function()
+		if not IsBlitzMatch() then MISC.blitzAssistDone = nil end
+		MISC.ApplyBlitzAssist()
+	end)
+	ns:On("GROUP_ROSTER_UPDATE", MISC.ApplyBlitzAssist)
+	ns:On("PARTY_LEADER_CHANGED", MISC.ApplyBlitzAssist)
+	ns:On("PVP_MATCH_STATE_CHANGED", MISC.ApplyBlitzAssist)
 	MISC.ApplyHideErrors()
 end
 
@@ -1223,6 +1264,434 @@ local function InitTalents()
 end
 
 ---------------------------------------------------------------------------
+-- M+ Dungeon Teleporter
+-- When you join a Group Finder dungeon group for a dungeon whose teleport spell you have learned,
+-- shows a clickable secure button to cast the teleport (or displays the remaining cooldown).
+-- Dismissable via X or Esc. Uses a tiny non-secure proxy frame in UISpecialFrames so pressing Esc
+-- during combat never calls Hide() on a protected frame (zero ADDON_ACTION_BLOCKED / zero taint).
+---------------------------------------------------------------------------
+local TP = {}
+ns.MPlusTeleport = TP
+
+-- Instance mapID -> candidate Keystone Hero teleport spell IDs (checked in order; first learned wins).
+TP.MAP_TELEPORT = {
+	-- Midnight Season 1
+	[2805] = { 1254400 },         -- Windrunner Spire
+	[2811] = { 1254572 },         -- Magisters' Terrace
+	[2874] = { 1254559 },         -- Maisara Caverns
+	[2915] = { 1254563 },         -- Nexus-Point Xenas
+	[2526] = { 393273 },          -- Algeth'ar Academy
+	[1753] = { 1254551 },         -- Seat of the Triumvirate
+	[1209] = { 1254555, 159898 }, -- Skyreach (Midnight + legacy WoD)
+	[658]  = { 1254557 },         -- Pit of Saron
+	-- The War Within
+	[2660] = { 445417 },          -- Ara-Kara, City of Echoes
+	[2661] = { 445440 },          -- Cinderbrew Meadery
+	[2669] = { 445416 },          -- City of Threads
+	[2651] = { 445441 },          -- Darkflame Cleft
+	[2649] = { 445444 },          -- Priory of the Sacred Flame
+	[2662] = { 445414 },          -- The Dawnbreaker
+	[2648] = { 445443 },          -- The Rookery
+	[2652] = { 445269 },          -- The Stonevault
+	[2773] = { 1216786 },         -- Operation: Floodgate
+	[2830] = { 1237215 },         -- Eco-Dome Al'dani
+	-- Dragonflight
+	[2520] = { 393267 },          -- Brackenhide Hollow
+	[2527] = { 393283 },          -- Halls of Infusion
+	[2519] = { 393276 },          -- Neltharus
+	[2521] = { 393256 },          -- Ruby Life Pools
+	[2515] = { 393279 },          -- The Azure Vault
+	[2516] = { 393262 },          -- The Nokhud Offensive
+	[2451] = { 393222 },          -- Uldaman: Legacy of Tyr
+	[2579] = { 424197 },          -- Dawn of the Infinite
+	-- Shadowlands
+	[2286] = { 354462 },          -- The Necrotic Wake
+	[2289] = { 354463 },          -- Plaguefall
+	[2290] = { 354464 },          -- Mists of Tirna Scithe
+	[2287] = { 354465 },          -- Halls of Atonement
+	[2285] = { 354466 },          -- Spires of Ascension
+	[2293] = { 354467 },          -- Theater of Pain
+	[2291] = { 354468 },          -- De Other Side
+	[2284] = { 354469 },          -- Sanguine Depths
+	[2441] = { 367416 },          -- Tazavesh, the Veiled Market
+	-- Battle for Azeroth
+	[1763] = { 424187 },          -- Atal'Dazar
+	[1754] = { 410071 },          -- Freehold
+	[2097] = { 373274 },          -- Operation: Mechagon
+	[1822] = { 445418, 464256 },  -- Siege of Boralus (Alliance / Horde)
+	[1594] = { 467553, 467555 },  -- The MOTHERLODE!! (Alliance / Horde)
+	[1841] = { 410074 },          -- The Underrot
+	[1862] = { 424167 },          -- Waycrest Manor
+	-- Legion
+	[1501] = { 424153 },          -- Black Rook Hold
+	[1571] = { 393766 },          -- Court of Stars
+	[1466] = { 424163 },          -- Darkheart Thicket
+	[1477] = { 393764 },          -- Halls of Valor
+	[1458] = { 410078 },          -- Neltharion's Lair
+	[1651] = { 373262 },          -- Return to Karazhan
+	-- Warlords of Draenor
+	[1182] = { 159897 },          -- Auchindoun
+	[1175] = { 159895 },          -- Bloodmaul Slag Mines
+	[1208] = { 159900 },          -- Grimrail Depot
+	[1195] = { 159896 },          -- Iron Docks
+	[1176] = { 159899 },          -- Shadowmoon Burial Grounds
+	[1279] = { 159901 },          -- The Everbloom
+	[1358] = { 159902 },          -- Upper Blackrock Spire
+	-- Mists of Pandaria
+	[962]  = { 131225 },          -- Gate of the Setting Sun
+	[994]  = { 131222 },          -- Mogu'shan Palace
+	[1001] = { 131231 },          -- Scarlet Halls
+	[1004] = { 131229 },          -- Scarlet Monastery
+	[1007] = { 131232 },          -- Scholomance
+	[959]  = { 131206 },          -- Shado-Pan Monastery
+	[1011] = { 131228 },          -- Siege of Niuzao Temple
+	[961]  = { 131205 },          -- Stormstout Brewery
+	[960]  = { 131204 },          -- Temple of the Jade Serpent
+	-- Cataclysm
+	[670]  = { 445424 },          -- Grim Batol
+	[643]  = { 424142 },          -- Throne of the Tides
+	[657]  = { 410080 },          -- The Vortex Pinnacle
+}
+
+function TP.IsLearned(spellID)
+	if not spellID then return false end
+	if C_SpellBook and C_SpellBook.IsSpellKnown then
+		local ok, known = pcall(C_SpellBook.IsSpellKnown, spellID)
+		if ok and known then return true end
+	end
+	if IsSpellKnown then
+		local ok, known = pcall(IsSpellKnown, spellID)
+		if ok and known then return true end
+	end
+	if IsPlayerSpell then
+		local ok, known = pcall(IsPlayerSpell, spellID)
+		if ok and known then return true end
+	end
+	return false
+end
+
+local function CleanDungeonName(name)
+	if type(name) ~= "string" then return "" end
+	name = name:gsub("%s*%([^%)]*%)", "")
+	return strtrim(name)
+end
+
+-- Future-proof fallback: scans learned Hero's Path flyout spells whose description mentions
+-- the dungeon name, so new M+ seasons work even before their spell IDs are added to MAP_TELEPORT.
+local function FindInFlyouts(dungeonName)
+	local clean = CleanDungeonName(dungeonName):lower()
+	if #clean < 4 then return nil end
+	local SB = C_SpellBook
+	local getFlyoutInfo = (C_Flyout and C_Flyout.GetFlyoutInfo) or GetFlyoutInfo
+	local getSlotInfo = (C_Flyout and C_Flyout.GetFlyoutSlotInfo) or GetFlyoutSlotInfo
+	if not (SB and SB.GetNumSpellBookSkillLines and SB.GetSpellBookSkillLineInfo and SB.GetSpellBookItemInfo
+		and getFlyoutInfo and getSlotInfo and C_Spell and C_Spell.GetSpellDescription) then return nil end
+	local bank = Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player or 0
+	local flyoutType = Enum and Enum.SpellBookItemType and Enum.SpellBookItemType.Flyout or 3
+	local lines = SB.GetNumSpellBookSkillLines() or 0
+	for li = 1, lines do
+		local info = SB.GetSpellBookSkillLineInfo(li)
+		if info and info.itemIndexOffset and info.numSpellBookItems then
+			for slot = info.itemIndexOffset + 1, info.itemIndexOffset + info.numSpellBookItems do
+				local item = SB.GetSpellBookItemInfo(slot, bank)
+				if item and item.itemType == flyoutType and item.actionID then
+					local _, _, numSlots, isKnown = getFlyoutInfo(item.actionID)
+					if isKnown and numSlots and numSlots > 0 then
+						for j = 1, numSlots do
+							local sid, _, slotKnown = getSlotInfo(item.actionID, j)
+							if sid and slotKnown and TP.IsLearned(sid) then
+								local ok, desc = pcall(C_Spell.GetSpellDescription, sid)
+								if ok and type(desc) == "string" and not issecret(desc) and desc:lower():find(clean, 1, true) then
+									return sid
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+function TP.FindTeleport(mapID, dungeonName)
+	local list = mapID and TP.MAP_TELEPORT[mapID]
+	if list then
+		for _, sid in ipairs(list) do
+			if TP.IsLearned(sid) then return sid end
+		end
+	end
+	if dungeonName and dungeonName ~= "" then
+		return FindInFlyouts(dungeonName)
+	end
+	return nil
+end
+
+-- Returns remaining seconds (0 when ready), startTime, duration.
+function TP.GetCooldown(spellID)
+	if not spellID then return 0, 0, 0 end
+	local start, dur, enabled
+	if C_Spell and C_Spell.GetSpellCooldown then
+		local ok, info = pcall(C_Spell.GetSpellCooldown, spellID)
+		if ok and type(info) == "table" then
+			start, dur, enabled = info.startTime, info.duration, info.isEnabled
+		end
+	elseif GetSpellCooldown then
+		start, dur, enabled = GetSpellCooldown(spellID)
+	end
+	if issecret(start) or issecret(dur) or not start or not dur then return 0, 0, 0 end
+	if enabled == false or enabled == 0 or start == 0 or dur <= 1.5 then return 0, 0, 0 end
+	local rem = (start + dur) - GetTime()
+	if rem <= 0 then return 0, 0, 0 end
+	return rem, start, dur
+end
+
+function TP.FormatCooldown(rem)
+	if not rem or rem <= 0 then return "" end
+	local s = math.ceil(rem)
+	if s >= 3600 then
+		local h = math.floor(s / 3600)
+		local m = math.floor((s % 3600) / 60)
+		return string.format("%dh %dm", h, m)
+	elseif s >= 60 then
+		local m = math.floor(s / 60)
+		return string.format("%dm %02ds", m, s % 60)
+	end
+	return string.format("%ds", s)
+end
+
+local function BuildTeleportFrame()
+	if TP.frame then return TP.frame end
+	local B = ns.BRAND
+	local f = CreateFrame("Frame", "StinkieUI_MPlusTeleport", UIParent)
+	f:SetSize(286, 86)
+	f:SetFrameStrata("DIALOG")
+	f:SetClampedToScreen(true)
+	f:SetMovable(true)
+	f:EnableMouse(true)
+	f:RegisterForDrag("LeftButton")
+	f:SetScript("OnDragStart", function(self) if not InCombatLockdown() then self:StartMoving() end end)
+	f:SetScript("OnDragStop", function(self)
+		self:StopMovingOrSizing()
+		if not InCombatLockdown() then tpcfg().point = ns.CalculatePoint(self) end
+	end)
+	local bg = f:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints()
+	bg:SetColorTexture(B.bg[1], B.bg[2], B.bg[3], 0.96)
+	ns.CreateBackdrop(f, 0)
+	local bar = f:CreateTexture(nil, "ARTWORK")
+	bar:SetPoint("TOPLEFT"); bar:SetPoint("TOPRIGHT"); bar:SetHeight(2)
+	bar:SetColorTexture(ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3], 1)
+
+	f.title = ns.CreateText(f, 11, "LEFT")
+	f.title:SetPoint("TOPLEFT", 10, -7)
+	f.title:SetTextColor(ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3])
+	f.title:SetText("M+ TELEPORT")
+
+	local close = CreateFrame("Button", nil, f)
+	close:SetSize(18, 18)
+	close:SetPoint("TOPRIGHT", -5, -4)
+	close.text = ns.CreateText(close, 12, "CENTER")
+	close.text:SetPoint("CENTER")
+	close.text:SetText("x")
+	close.text:SetTextColor(0.75, 0.72, 0.68)
+	close:SetScript("OnEnter", function(self) self.text:SetTextColor(1, 1, 1) end)
+	close:SetScript("OnLeave", function(self) self.text:SetTextColor(0.75, 0.72, 0.68) end)
+	close:SetScript("OnClick", function() TP.Hide() end)
+	f.close = close
+
+	-- Secure button covers the icon + dungeon label so clicking anywhere on the row casts the teleport.
+	local btn = CreateFrame("Button", "StinkieUI_MPlusTeleportBtn", f, "SecureActionButtonTemplate")
+	btn:SetPoint("TOPLEFT", 8, -24)
+	btn:SetPoint("BOTTOMRIGHT", -8, 16)
+	btn:RegisterForClicks("AnyUp")
+	local btnBg = btn:CreateTexture(nil, "BACKGROUND")
+	btnBg:SetAllPoints()
+	btnBg:SetColorTexture(0.14, 0.12, 0.10, 0.9)
+	btn.bg = btnBg
+	ns.IconBorder(btn)
+	btn:SetScript("OnEnter", function(self)
+		self.bg:SetColorTexture(B.plum[1] * 0.75, B.plum[2] * 0.75, B.plum[3] * 0.75, 0.95)
+	end)
+	btn:SetScript("OnLeave", function(self)
+		self.bg:SetColorTexture(0.14, 0.12, 0.10, 0.9)
+	end)
+
+	local iconBox = CreateFrame("Frame", nil, btn)
+	iconBox:SetSize(38, 38)
+	iconBox:SetPoint("LEFT", 4, 0)
+	local icon = iconBox:CreateTexture(nil, "ARTWORK")
+	icon:SetAllPoints()
+	ns.ZoomIcon(icon)
+	ns.IconBorder(iconBox)
+	local cd = CreateFrame("Cooldown", nil, iconBox, "CooldownFrameTemplate")
+	cd:SetAllPoints()
+	cd:SetDrawEdge(false)
+	btn.icon = icon
+	btn.cd = cd
+
+	btn.dungeon = ns.CreateText(btn, 13, "LEFT")
+	btn.dungeon:SetPoint("TOPLEFT", iconBox, "TOPRIGHT", 8, -2)
+	btn.dungeon:SetPoint("RIGHT", -6, 0)
+	btn.dungeon:SetTextColor(B.cream[1], B.cream[2], B.cream[3])
+
+	btn.status = ns.CreateText(btn, 11, "LEFT")
+	btn.status:SetPoint("BOTTOMLEFT", iconBox, "BOTTOMRIGHT", 8, 3)
+	btn.status:SetPoint("RIGHT", -6, 0)
+	f.btn = btn
+
+	f.hint = ns.CreateText(f, 10, "CENTER")
+	f.hint:SetPoint("BOTTOM", 0, 3)
+	f.hint:SetTextColor(0.58, 0.56, 0.52)
+	f.hint:SetText("Esc or X to dismiss")
+
+	-- Non-secure proxy in UISpecialFrames handles Esc safely without touching protected frames in combat.
+	local esc = CreateFrame("Frame", "StinkieUI_MPlusTeleportEsc", UIParent)
+	esc:SetSize(1, 1)
+	esc:Hide()
+	esc:SetScript("OnHide", function()
+		if TP.frame and TP.frame:IsShown() then TP.Hide() end
+	end)
+	if type(UISpecialFrames) == "table" then table.insert(UISpecialFrames, "StinkieUI_MPlusTeleportEsc") end
+	TP.esc = esc
+
+	local accum = 0
+	f:SetScript("OnUpdate", function(_, dt)
+		accum = accum + dt
+		if accum < 0.5 then return end
+		accum = 0
+		TP.UpdateCooldown()
+	end)
+
+	ns:ApplyPoint(f, tpcfg().point)
+	ns:RegisterMover("mplusTeleport", f, "M+ Teleporter",
+		function() return tpcfg().point end,
+		function(p) tpcfg().point = p end)
+	f:Hide()
+	TP.frame = f
+	return f
+end
+
+function TP.UpdateCooldown()
+	local f = TP.frame
+	if not (f and f:IsShown()) then return end
+	local sid = TP.spellID
+	local rem, start, dur = TP.GetCooldown(sid)
+	if rem > 0 then
+		f.btn.status:SetText("On cooldown: " .. TP.FormatCooldown(rem))
+		f.btn.status:SetTextColor(1.00, 0.45, 0.35)
+		if f.btn.cd and start > 0 and dur > 0 then f.btn.cd:SetCooldown(start, dur) end
+	else
+		local spellName = sid and C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(sid)
+		if spellName and not issecret(spellName) and spellName ~= "" then
+			f.btn.status:SetText("Click to cast: " .. spellName)
+		else
+			f.btn.status:SetText("Click to teleport")
+		end
+		f.btn.status:SetTextColor(ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3])
+		if f.btn.cd and f.btn.cd.Clear then f.btn.cd:Clear() end
+	end
+end
+
+function TP.Show(spellID, dungeonName, mapID, isTest)
+	if not spellID then return false end
+	ns:RunOOC(function()
+		local f = BuildTeleportFrame()
+		TP.spellID = spellID
+		TP.mapID = mapID
+		TP.isTest = isTest or nil
+		f.btn:SetAttribute("type", "spell")
+		f.btn:SetAttribute("spell", spellID)
+		local tex = C_Spell and C_Spell.GetSpellTexture and C_Spell.GetSpellTexture(spellID)
+		f.btn.icon:SetTexture(tex or [[Interface\Icons\Spell_Arcane_PortalDalaran]])
+		ns.ZoomIcon(f.btn.icon)
+		f.btn.dungeon:SetText(CleanDungeonName(dungeonName) ~= "" and CleanDungeonName(dungeonName) or "Dungeon")
+		f.title:SetText(isTest and "M+ TELEPORT (PREVIEW)" or "M+ TELEPORT")
+		ns:ApplyPoint(f, tpcfg().point)
+		f:Show()
+		if TP.esc then TP.esc:Show() end
+		TP.UpdateCooldown()
+	end)
+	return true
+end
+
+function TP.Hide()
+	TP.spellID, TP.mapID, TP.isTest = nil, nil, nil
+	if TP.esc and TP.esc:IsShown() then TP.esc:Hide() end
+	if TP.frame then
+		ns:RunOOC(function()
+			if TP.frame then TP.frame:Hide() end
+		end)
+	end
+end
+
+function TP.Test()
+	local sid, name, mapID
+	for mID, list in pairs(TP.MAP_TELEPORT) do
+		for _, id in ipairs(list) do
+			if TP.IsLearned(id) then
+				sid, mapID = id, mID
+				name = C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(id) or "Mythic+ Dungeon"
+				break
+			end
+		end
+		if sid then break end
+	end
+	TP.Show(sid or 1254400, name or "Windrunner Spire", mapID or 2805, true)
+end
+
+local lastHandledID, lastHandledAt = nil, 0
+
+function TP.OnJoinedGroup(searchResultID)
+	if ns.IS_FOREVER or not tpcfg().enabled then return end
+	if not searchResultID or not (C_LFGList and C_LFGList.GetSearchResultInfo and C_LFGList.GetActivityInfoTable) then return end
+	local now = GetTime()
+	if searchResultID == lastHandledID and (now - lastHandledAt) < 10 then return end
+	local info = C_LFGList.GetSearchResultInfo(searchResultID)
+	if type(info) ~= "table" then return end
+	local actID = (type(info.activityIDs) == "table" and info.activityIDs[1]) or info.activityID
+	if not actID then return end
+	local act = C_LFGList.GetActivityInfoTable(actID)
+	if type(act) ~= "table" then return end
+	-- Only dungeon activities (categoryID 2 = Dungeons, or M+/Mythic dungeon flags, or known dungeon mapID)
+	if not (act.categoryID == 2 or act.isMythicPlusActivity or act.isMythicActivity or (act.mapID and TP.MAP_TELEPORT[act.mapID])) then return end
+	local mapID = act.mapID
+	local _, _, _, _, _, _, _, curInst = GetInstanceInfo()
+	if mapID and not issecret(curInst) and curInst == mapID then return end
+	local dName = act.fullName or act.shortName or ""
+	local spellID = TP.FindTeleport(mapID, dName)
+	if not spellID then return end
+	lastHandledID, lastHandledAt = searchResultID, now
+	TP.Show(spellID, dName, mapID, false)
+end
+
+local function InitMPlusTeleport()
+	if ns.IS_FOREVER then return end
+	ns:On("LFG_LIST_JOINED_GROUP", function(_, searchResultID)
+		pcall(TP.OnJoinedGroup, searchResultID)
+	end)
+	ns:On("LFG_LIST_APPLICATION_STATUS_UPDATED", function(_, searchResultID, newStatus)
+		if newStatus == "inviteaccepted" then pcall(TP.OnJoinedGroup, searchResultID) end
+	end)
+	ns:On("UNIT_SPELLCAST_SUCCEEDED", function(_, unit, _, spellID)
+		if unit == "player" and TP.spellID and not issecret(spellID) and spellID == TP.spellID then
+			TP.Hide()
+		end
+	end)
+	ns:On("PLAYER_ENTERING_WORLD", function()
+		if not (TP.frame and TP.frame:IsShown() and not TP.isTest) then return end
+		local _, _, _, _, _, _, _, curInst = GetInstanceInfo()
+		if TP.mapID and not issecret(curInst) and curInst == TP.mapID then TP.Hide() end
+	end)
+	ns:On("GROUP_ROSTER_UPDATE", function()
+		if TP.frame and TP.frame:IsShown() and not TP.isTest and not IsInGroup() then TP.Hide() end
+	end)
+	ns:On("SPELL_UPDATE_COOLDOWN", function()
+		if TP.frame and TP.frame:IsShown() then TP.UpdateCooldown() end
+	end)
+end
+
+---------------------------------------------------------------------------
 function MISC:Init()
 	InitGCD()
 	InitAPM()
@@ -1230,10 +1699,12 @@ function MISC:Init()
 	InitQuickBuy()
 	InitAuto()
 	InitTalents()
+	InitMPlusTeleport()
 end
 
 function MISC:Refresh()
 	MISC.ApplyHideErrors()
+	MISC.ApplyBlitzAssist()
 	if not holder then return end
 	LayoutHolder()
 	for _, e in ipairs(icons) do

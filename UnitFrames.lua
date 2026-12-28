@@ -59,6 +59,57 @@ function UF.UpdateHealthColor(f)
 	f.Health:SetStatusBarColor(color:GetRGB())
 end
 
+function UF.ShouldShowPower(f, cfg)
+	if not (cfg and cfg.showPower and cfg.powerHeight and cfg.powerHeight > 0) then return false end
+	if f.unit == "player" and cfg.powerOnlyMana then
+		local pt = UnitPowerType("player")
+		if not ns.issecret(pt) and pt ~= nil then
+			local manaType = Enum and Enum.PowerType and Enum.PowerType.Mana or 0
+			return pt == manaType
+		end
+	end
+	return true
+end
+
+-- Switches the player power bar on/off when powerOnlyMana is enabled (e.g. Shadow <-> Holy spec
+-- or Druid shapeshift). Bar visibility updates immediately; frame height resizes out of combat.
+function UF.SyncPowerBar(f)
+	if f.unit ~= "player" then return end
+	local cfg = ns.db.units and ns.db.units.player
+	if not cfg then return end
+	local want = UF.ShouldShowPower(f, cfg)
+	if want == (f.Power:IsShown() and true or false) then return end
+	local px = ns.Pixel(f)
+	local ph = want and cfg.powerHeight or 0
+	f.Power:SetShown(want)
+	f.PowerSeparator:SetShown(want)
+	if want then
+		f.Health:SetHeight(cfg.height)
+		f.PowerSeparator:ClearAllPoints()
+		f.PowerSeparator:SetPoint("TOPLEFT", f.Health, "BOTTOMLEFT")
+		f.PowerSeparator:SetPoint("TOPRIGHT", f.Health, "BOTTOMRIGHT")
+		f.PowerSeparator:SetHeight(px)
+		f.Power:ClearAllPoints()
+		f.Power:SetPoint("BOTTOMLEFT")
+		f.Power:SetPoint("BOTTOMRIGHT")
+		f.Power:SetHeight(ph)
+	elseif InCombatLockdown() then
+		-- Frame can't shrink until combat ends; stretch health bar to avoid an empty gap underneath.
+		f.Health:SetHeight(f:GetHeight())
+	end
+	ns:RunOOC(function()
+		local c = ns.db.units and ns.db.units.player
+		if not c then return end
+		local show = UF.ShouldShowPower(f, c)
+		local p = ns.Pixel(f)
+		local totalH = c.height + (show and (c.powerHeight + p) or 0)
+		f:SetSize(c.width, totalH)
+		f.Health:SetHeight(c.height)
+		ns.UpdateBackdrop(f)
+		if f.DispelBorder then ns.ResizeDispelTint(f.DispelBorder, c.width, totalH) end
+	end)
+end
+
 function UF.UpdatePower(f, immediate)
 	if not f.Power:IsShown() then return end
 	local u = f.unit
@@ -263,8 +314,9 @@ local function OnEvent(f, event, unit)
 		or event == "UNIT_HEAL_PREDICTION" or event == "UNIT_HEAL_ABSORB_AMOUNT_CHANGED" then -- (raid frames ask for these two)
 		UF.UpdateHealth(f)
 		if event == "UNIT_HEALTH" then UF.UpdateHealthColor(f) end
-	elseif event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" or event == "UNIT_MAXPOWER" or event == "UNIT_DISPLAYPOWER" or event == "UPDATE_SHAPESHIFT_FORM" then
-		local snap = event == "UNIT_DISPLAYPOWER" or event == "UPDATE_SHAPESHIFT_FORM"
+	elseif event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" or event == "UNIT_MAXPOWER" or event == "UNIT_DISPLAYPOWER" or event == "UPDATE_SHAPESHIFT_FORM" or event == "PLAYER_SPECIALIZATION_CHANGED" then
+		local snap = event == "UNIT_DISPLAYPOWER" or event == "UPDATE_SHAPESHIFT_FORM" or event == "PLAYER_SPECIALIZATION_CHANGED"
+		if snap and f.unit == "player" then UF.SyncPowerBar(f) end
 		UF.UpdatePower(f, snap)
 		if f.DruidMana then UF.UpdateDruidMana(f, snap) end
 	elseif event == "UNIT_NAME_UPDATE" then
@@ -303,6 +355,7 @@ function UF.RegisterUnitEvents(f)
 	f:RegisterEvent("PARTY_LEADER_CHANGED")
 	if u == "player" then
 		f:RegisterEvent("UPDATE_SHAPESHIFT_FORM")
+		f:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
 		f:RegisterUnitEvent("UNIT_HEAL_PREDICTION", u)
 		f:RegisterUnitEvent("UNIT_HEAL_ABSORB_AMOUNT_CHANGED", u)
 	end
@@ -430,7 +483,7 @@ end
 function UF.Layout(f, cfg)
 	local px = ns.Pixel(f)
 	local w, h = cfg.width, cfg.height
-	local showPower = cfg.showPower and cfg.powerHeight > 0
+	local showPower = UF.ShouldShowPower(f, cfg)
 	local ph = showPower and cfg.powerHeight or 0
 	f:SetSize(w, h + (showPower and (ph + px) or 0))
 	f.smooth = true
@@ -728,7 +781,7 @@ function UF:Refresh()
 				ns.ResizeDispelTint(f.DispelTint, cfg.width, cfg.height)
 			end
 			if f.DispelBorder then
-				local totalH = cfg.height + ((cfg.showPower and cfg.powerHeight > 0) and (cfg.powerHeight + ns.Pixel(f)) or 0)
+				local totalH = cfg.height + (UF.ShouldShowPower(f, cfg) and (cfg.powerHeight + ns.Pixel(f)) or 0)
 				ns.ResizeDispelTint(f.DispelBorder, cfg.width, totalH)
 			end
 			UF.UpdateDispel(f)

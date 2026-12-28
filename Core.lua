@@ -386,6 +386,7 @@ ns.defaults = {
 	units = {
 		player = unit({
 			width = 150, height = 24, showPower = true, powerHeight = 6,
+			powerOnlyMana = false, -- only show the power bar when your current resource is Mana (e.g. hide on Shadow, show on Holy)
 			healPrediction = true, -- incoming heals and heal absorbs on the health bar
 			druidMana = false, druidManaHeight = 5, -- Druids: show a mana bar under the frame while shifted (or always if power bar is off)
 			dispelColor = false, dispelBorder = false, -- highlight when you have a debuff you can dispel
@@ -463,6 +464,7 @@ ns.defaults = {
 		rangeFade = true,
 		healerIcon = true, healerSize = 12,
 		tankIcon = false, tankSize = 14, -- a shield on tanks
+		readyCheck = true, -- ready check answers in the middle of the frame
 		statusIcons = true, statusIconSize = 24, -- a summon or resurrection on its way, in the middle of the health bar
 		nameStyle = text(12),
 		healthStyle = text(12),
@@ -838,12 +840,18 @@ ns.defaults = {
 			repair = false, repairGuild = false,
 			sellJunk = false,
 			releasePvP = false,
+			blitzAssist = false, -- give everyone raid assist when you're the leader in Battleground Blitz
 			hideErrors = false, -- red messages like "Not enough mana"
 			announce = true,
 		},
 		-- copy talent loadouts between characters of the same class
 		talentSync = {
 			overwrite = true, -- update an existing loadout if it already has the same name
+		},
+		-- Mythic+ dungeon teleport popup when joining a dungeon group (off until enabled)
+		mplusTeleport = {
+			enabled = false,
+			point = { "CENTER", 0, 140 },
 		},
 	},
 	cursor = {

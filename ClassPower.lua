@@ -10,6 +10,8 @@ ns.ClassPower = CP
 
 local PT = Enum.PowerType
 local SPEC_MAGE_ARCANE, SPEC_MONK_WINDWALKER, SPEC_WARLOCK_DESTRUCTION = 1, 3, 3
+local SPEC_SHAMAN_ELEMENTAL, SPEC_SHAMAN_ENHANCEMENT = 1, 2
+local MAELSTROM_WEAPON_SPELL, MAELSTROM_WEAPON_MAX = 344179, 10
 
 -- default colors per resource (used unless a custom color is set)
 local resourceColors = {
@@ -21,6 +23,8 @@ local resourceColors = {
 	[PT.Essence] = { 0.30, 0.80, 0.90 },
 	[PT.Rage] = { 0.85, 0.18, 0.18 },
 	[PT.Energy] = { 1.00, 0.90, 0.20 },
+	[PT.Maelstrom] = { 0.00, 0.50, 1.00 },
+	MAELSTROM_WEAPON = { 0.00, 0.50, 1.00 },
 }
 CP.resourceColors = resourceColors
 
@@ -49,6 +53,13 @@ local function GetResource()
 		if spec == SPEC_MAGE_ARCANE then return PT.ArcaneCharges end
 	elseif class == "EVOKER" then
 		return PT.Essence
+	elseif class == "SHAMAN" then
+		local pt = UnitPowerType("player")
+		if spec == SPEC_SHAMAN_ELEMENTAL or (not issecret(pt) and PT.Maelstrom and pt == PT.Maelstrom) then
+			return PT.Maelstrom
+		elseif spec == SPEC_SHAMAN_ENHANCEMENT then
+			return "MAELSTROM_WEAPON"
+		end
 	end
 end
 CP.GetResource = GetResource
@@ -83,27 +94,37 @@ function CP:Update()
 		return
 	end
 	local pt = CP.powerType
-	local max = UnitPowerMax("player", pt)
-	local secretMax = issecret(max)
-	if not secretMax and (not max or max <= 0) then
-		bar:Hide()
-		return
-	end
-	local cur
-	if CP.fractional then
-		local raw = UnitPower("player", pt, true)
-		if issecret(raw) then
-			cur = UnitPower("player", pt)
-		else
-			local mod = UnitPowerDisplayMod(pt)
-			cur = (mod and mod > 0) and (raw / mod) or raw
+	local max, secretMax, cur
+	if pt == "MAELSTROM_WEAPON" then
+		max, secretMax, cur = MAELSTROM_WEAPON_MAX, false, 0
+		if C_UnitAuras and C_UnitAuras.GetPlayerAuraBySpellID then
+			local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, MAELSTROM_WEAPON_SPELL)
+			if ok and type(aura) == "table" and aura.applications ~= nil then
+				cur = aura.applications
+			end
 		end
 	else
-		cur = UnitPower("player", pt)
-		-- Classic / WoW Forever stores combo points on the target rather than player power
-		if pt == PT.ComboPoints and not issecret(cur) and (not cur or cur == 0) and GetComboPoints then
-			local cp = GetComboPoints("player", "target")
-			if issecret(cp) or (cp and cp > 0) then cur = cp end
+		max = UnitPowerMax("player", pt)
+		secretMax = issecret(max)
+		if not secretMax and (not max or max <= 0) then
+			bar:Hide()
+			return
+		end
+		if CP.fractional then
+			local raw = UnitPower("player", pt, true)
+			if issecret(raw) then
+				cur = UnitPower("player", pt)
+			else
+				local mod = UnitPowerDisplayMod(pt)
+				cur = (mod and mod > 0) and (raw / mod) or raw
+			end
+		else
+			cur = UnitPower("player", pt)
+			-- Classic / WoW Forever stores combo points on the target rather than player power
+			if pt == PT.ComboPoints and not issecret(cur) and (not cur or cur == 0) and GetComboPoints then
+				local cp = GetComboPoints("player", "target")
+				if issecret(cp) or (cp and cp > 0) then cur = cp end
+			end
 		end
 	end
 
@@ -132,7 +153,14 @@ function CP:UpdateResource()
 	CP.powerType, CP.fractional = GetResource()
 	local cfg = ns.db.classPower
 	local c = (cfg.useCustomColor or not resourceColors[CP.powerType]) and cfg.color or resourceColors[CP.powerType]
-	if CP.bar then CP.bar:SetStatusBarColor(c[1], c[2], c[3]) end
+	if CP.bar then
+		CP.bar:SetStatusBarColor(c[1], c[2], c[3])
+		if CP.powerType == "MAELSTROM_WEAPON" then
+			CP.bar:RegisterUnitEvent("UNIT_AURA", "player")
+		else
+			CP.bar:UnregisterEvent("UNIT_AURA")
+		end
+	end
 	CP:Update()
 end
 
@@ -171,7 +199,7 @@ function CP:Init()
 	bar:RegisterEvent("SPELLS_CHANGED")
 	bar:SetScript("OnEvent", function(_, event)
 		if event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" or event == "UNIT_MAXPOWER"
-			or event == "PLAYER_TARGET_CHANGED" or event == "COMBO_TARGET_CHANGED" then
+			or event == "PLAYER_TARGET_CHANGED" or event == "COMBO_TARGET_CHANGED" or event == "UNIT_AURA" then
 			CP:Update()
 		else
 			CP:UpdateResource()

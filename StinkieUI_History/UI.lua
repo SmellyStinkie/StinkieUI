@@ -615,10 +615,10 @@ function H.ShowDetail(summary)
 				_i = i, _side = st and st.side or nil,
 				name = pl.name, class = pl.class, spec = pl.spec, race = pl.race,
 				rating = pl.rating, rchg = pl.rchg, mmr = pl.mmr,
-				dmg = st and st.dmg or nil,
-				heal = st and st.heal or nil,
+				dmg = (st and st.dmg ~= nil) and st.dmg or (activeRound.hasStats and 0 or nil),
+				heal = (st and st.heal ~= nil) and st.heal or (activeRound.hasStats and 0 or nil),
 				kb = st and st.kb or nil,
-				deaths = (st and st.deaths ~= nil) and st.deaths or (activeRound.firstDeath == i and 1 or nil),
+				deaths = (st and st.deaths ~= nil) and st.deaths or (activeRound.firstDeath == i and 1 or (activeRound.hasStats and 0 or nil)),
 			}
 			list[#list + 1] = row
 		end

@@ -31,9 +31,13 @@ local FLAG_PATHS = {
 }
 local TEAM_COLOR = { Alliance = { 0.30, 0.60, 1.00 }, Horde = { 1.00, 0.25, 0.25 } }
 
--- The two flag rooms of each map, by uiMapID (Warsong Gulch old / current, Twin Peaks)
+-- The two flag rooms of each map, by uiMapID (Warsong Gulch old / current, Twin Peaks).
+-- Spot 1 is always Alliance base (North), spot 2 is always Horde base (South).
 local WARSONG = { { x = 0.489, y = 0.113 }, { x = 0.530, y = 0.930 } }
-FC.BASE_SPOTS = { [92] = WARSONG, [1339] = WARSONG, [206] = { { x = 0.609, y = 0.183 }, { x = 0.484, y = 0.849 } } }
+WARSONG.Alliance, WARSONG.Horde = WARSONG[1], WARSONG[2]
+local TWIN_PEAKS = { { x = 0.609, y = 0.183 }, { x = 0.484, y = 0.849 } }
+TWIN_PEAKS.Alliance, TWIN_PEAKS.Horde = TWIN_PEAKS[1], TWIN_PEAKS[2]
+FC.BASE_SPOTS = { [92] = WARSONG, [1339] = WARSONG, [206] = TWIN_PEAKS }
 -- a flag appearing further than this from both bases was dropped and picked up again
 FC.BASE_RANGE = 50
 
@@ -119,6 +123,16 @@ function L.CapSpot(spots, x, y, w, h, range)
 		if d and d <= range then return spots[i == 1 and 2 or 1] end
 	end
 	return nil
+end
+
+-- On maps with known faction bases, a flag always caps at the OPPOSITE team's base:
+-- the Alliance flag (carried by Horde) caps at the Horde base, and the Horde flag
+-- (carried by Alliance) caps at the Alliance base. Using faction avoids Blitz's delayed
+-- enemy-carrier map reveal making an enemy carrier look like they picked up at their own base.
+function L.CapSpotFor(spots, faction, x, y, w, h, range)
+	if faction == "Alliance" and spots.Horde then return spots.Horde end
+	if faction == "Horde" and spots.Alliance then return spots.Alliance end
+	return L.CapSpot(spots, x, y, w, h, range)
 end
 
 -- Which bar each flag goes in: under the score of the team CARRYING it. The Alliance flag is
@@ -526,7 +540,9 @@ function FC:Poll()
 		local ev = L.Step(f, now, x, y, mapW, mapH, carrier ~= nil)
 		local known = FC.BASE_SPOTS[mapID]
 		if known then
-			if f.present and not wasPresent then
+			if faction and (known.Alliance or known.Horde) then
+				f.capSpot = L.CapSpotFor(known, faction, f.x, f.y, mapW, mapH, FC.BASE_RANGE)
+			elseif f.present and not wasPresent then
 				f.capSpot = L.CapSpot(known, f.x, f.y, mapW, mapH, FC.BASE_RANGE) or f.capSpot
 			end
 		elseif ev == "PICKUP" then
