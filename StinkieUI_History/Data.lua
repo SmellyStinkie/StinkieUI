@@ -9,6 +9,26 @@ local Codec = SUI.MatchRecorder.Codec
 local D = {}
 H.Data = D
 
+-- Human-readable expansion season names (e.g. PvP S42 -> "Midnight S2", M+ S17 -> "Midnight S2").
+local PVP_SEASONS = {
+	[30] = "Shadowlands S1", [31] = "Shadowlands S2", [32] = "Shadowlands S3", [33] = "Shadowlands S4",
+	[34] = "Dragonflight S1", [35] = "Dragonflight S2", [36] = "Dragonflight S3", [37] = "Dragonflight S4",
+	[38] = "War Within S1", [39] = "War Within S2", [40] = "War Within S3",
+	[41] = "Midnight S1", [42] = "Midnight S2", [43] = "Midnight S3", [44] = "Midnight S4",
+}
+local PVE_SEASONS = {
+	[9] = "Dragonflight S1", [10] = "Dragonflight S2", [11] = "Dragonflight S3", [12] = "Dragonflight S4",
+	[13] = "War Within S1", [14] = "War Within S2", [15] = "War Within S3",
+	[16] = "Midnight S1", [17] = "Midnight S2", [18] = "Midnight S3", [19] = "Midnight S4",
+}
+
+function D.SeasonName(id, mode)
+	local n = tonumber(id)
+	if not n then return tostring(id or "") end
+	local map = (mode == "mplus" or mode == "raid") and PVE_SEASONS or PVP_SEASONS
+	return map[n] or ("Season " .. tostring(n))
+end
+
 ---------------------------------------------------------------------------
 -- Archive: StinkieUIMatchHistory = { v = 1, dict = { strings }, records = { lines }, statNames = {} }
 -- Strings that repeat (player names, maps, races, loadouts) are stored once in dict and written
@@ -189,32 +209,53 @@ function D.NormalizeMap(name)
 	return MAP_ALIAS[name] or name
 end
 
+function D.ModeOf(bracket)
+	if bracket == "mplus" then return "mplus" end
+	if type(bracket) == "string" and bracket:find("^raid") then return "raid" end
+	return "pvp"
+end
+
+local ROLE_FROM_FLAG = { [1] = "TANK", [2] = "DAMAGER", [4] = "HEALER", [8] = "DAMAGER" }
+function D.RoleOfSpec(specID, roleFlag)
+	if specID and specID ~= 0 and GetSpecializationInfoByID then
+		local ok, _, _, _, _, role = pcall(GetSpecializationInfoByID, specID)
+		if ok and (role == "TANK" or role == "HEALER" or role == "DAMAGER") then return role end
+	end
+	return roleFlag and ROLE_FROM_FLAG[roleFlag] or nil
+end
+
 function D.Summarize(m, index)
 	local me = m.players[m.me or 0]
+	local mode = D.ModeOf(m.bracket)
 	local s = {
-		i = index, t = m.t or 0, char = m.char, bracket = m.bracket, map = D.NormalizeMap(m.map), mapID = m.mapID,
+		i = index, t = m.t or 0, char = m.char, bracket = m.bracket, mode = mode,
+		map = D.NormalizeMap(m.map), mapID = m.mapID,
 		dur = m.dur, result = m.result, rating = m.rating, ratingAfter = m.ratingAfter,
 		mmr = m.mmr, mmrAfter = m.mmrAfter, teamMMR = m.teamMMR, enemyMMR = m.enemyMMR,
-		spec = m.spec, hero = m.hero, rounds = m.rounds, season = m.season, queue = m.queue, src = m.src,
-		dmg = me and me.dmg, heal = me and me.heal, kb = me and me.kb, deaths = me and me.deaths,
+		spec = m.spec, role = D.RoleOfSpec(m.spec, me and me.role), hero = m.hero, rounds = m.rounds, season = m.season, queue = m.queue, src = m.src,
+		keyLevel = m.keyLevel, upgrade = m.upgrade, par = m.par, boss = m.boss,
+		pveDeaths = m.pveDeaths, affixes = m.affixes, groupSize = #(m.players or {}),
+		dmg = me and me.dmg, heal = me and me.heal, kb = me and me.kb, deaths = me and me.deaths, hk = me and me.hk,
 		int = me and me.int, disp = me and me.disp, dtak = me and me.dtak,
-		enemySpecs = {}, enemies = {}, allies = {}, allySpecs = {}, names = {},
+		enemySpecs = {}, enemyClasses = {}, enemies = {}, allies = {}, allySpecs = {}, names = {},
 	}
 	if not me then return s end
 	local shuffle = m.bracket == "shuffle" or m.bracket == "shuffle-u"
+	local pve = mode == "mplus" or mode == "raid"
 	local teamDmg = {}
 	for pi, p in ipairs(m.players) do
 		if p.name then s.names[#s.names + 1] = p.name:lower() end
 		if pi ~= m.me then
-			if shuffle or p.team ~= me.team then
+			if not pve and (shuffle or p.team ~= me.team) then
 				s.enemySpecs[#s.enemySpecs + 1] = p.spec or 0
+				s.enemyClasses[#s.enemyClasses + 1] = p.class or 0
 				if p.name then s.enemies[#s.enemies + 1] = p.name end
 			else
-				s.allies[#s.allies + 1] = p.name
+				if p.name then s.allies[#s.allies + 1] = p.name end
 				s.allySpecs[#s.allySpecs + 1] = p.spec or 0
 			end
 		end
-		if p.team == me.team and p.dmg then teamDmg[#teamDmg + 1] = p.dmg end
+		if (pve or p.team == me.team) and p.dmg then teamDmg[#teamDmg + 1] = p.dmg end
 	end
 	-- Solo Shuffle with round data: track per-round teammates, enemies, comps, and first deaths
 	-- so Teammate / Opponent / Comp stats and First-Death analytics work accurately for Shuffle.
@@ -223,8 +264,14 @@ function D.Summarize(m, index)
 		if #parsed > 0 then
 			local sr, fdMe, fdAlly, fdEnemy, fdTotal = {}, 0, 0, 0, 0
 			local seenAlly, seenFoe = {}, {}
+			local hasAnyFD = false
+			local allWon = true
 			for _, r in ipairs(parsed) do
-				local rAllies, rEnemies, rAllySpecs, rEnemySpecs = {}, {}, {}, {}
+				if r.firstDeath and r.firstDeath > 0 then hasAnyFD = true end
+				if r.won ~= true then allWon = false end
+			end
+			for _, r in ipairs(parsed) do
+				local rAllies, rEnemies, rAllySpecs, rEnemySpecs, rEnemyClasses = {}, {}, {}, {}, {}
 				local allySet = {}
 				for _, idx in ipairs(r.allies or {}) do allySet[idx] = true end
 				for pi, p in ipairs(m.players) do
@@ -237,16 +284,28 @@ function D.Summarize(m, index)
 					elseif pi ~= m.me and side == 1 then
 						if p.name then rEnemies[#rEnemies + 1] = p.name; seenFoe[p.name] = true end
 						rEnemySpecs[#rEnemySpecs + 1] = p.spec or 0
+						rEnemyClasses[#rEnemyClasses + 1] = p.class or 0
 					end
 				end
 				if r.firstDeath and r.firstDeath > 0 then
-					fdTotal = fdTotal + 1
 					local fdSt = r.stats and r.stats[r.firstDeath]
 					local fdSide = fdSt and fdSt.side
 					if fdSide == nil and #r.allies > 0 then fdSide = (r.firstDeath == m.me or allySet[r.firstDeath]) and 0 or 1 end
-					if r.firstDeath == m.me then fdMe = fdMe + 1
-					elseif fdSide == 0 then fdAlly = fdAlly + 1
-					elseif fdSide == 1 then fdEnemy = fdEnemy + 1 end
+					if fdSide == nil and r.won ~= nil then fdSide = r.won and 1 or 0 end
+					if r.firstDeath == m.me then
+						fdMe = fdMe + 1; fdTotal = fdTotal + 1
+					elseif fdSide == 0 then
+						fdAlly = fdAlly + 1; fdTotal = fdTotal + 1
+					elseif fdSide == 1 then
+						fdEnemy = fdEnemy + 1; fdTotal = fdTotal + 1
+					end
+				elseif r.won == true and (hasAnyFD or allWon or m.src ~= "RT") then
+					-- A won Solo Shuffle round always ended on an enemy dying first (even when
+					-- Midnight hid the enemy's name/GUID so firstDeath wasn't resolved to a player).
+					fdEnemy = fdEnemy + 1; fdTotal = fdTotal + 1
+				elseif r.won == false and me and me.deaths == 0 and (hasAnyFD or m.src ~= "RT") then
+					-- Lost round while you had 0 total deaths in the lobby: a teammate died first.
+					fdAlly = fdAlly + 1; fdTotal = fdTotal + 1
 				end
 				if #rAllies > 0 or #rEnemies > 0 then
 					local myComp = { s.spec or 0 }
@@ -255,7 +314,7 @@ function D.Summarize(m, index)
 					for _, sp in ipairs(rEnemySpecs) do foeComp[#foeComp + 1] = sp end
 					sr[#sr + 1] = {
 						won = r.won, allies = rAllies, enemies = rEnemies,
-						allySpecs = rAllySpecs, enemySpecs = rEnemySpecs,
+						allySpecs = rAllySpecs, enemySpecs = rEnemySpecs, enemyClasses = rEnemyClasses,
 						allyComp = SortedKey(myComp), enemyComp = SortedKey(foeComp),
 					}
 				end
@@ -308,13 +367,35 @@ function D.BuildSummaries(onProgress)
 	end
 	table.sort(out, function(x, y) return x.t > y.t end)
 	D.summaries = out
+	D.summarySeq = (D.summarySeq or 0) + 1
 	D.dirty = false
 	return out
 end
 
 function D.Release()
 	D.summaries = nil
+	D.summarySeq = (D.summarySeq or 0) + 1
 	collectgarbage("collect")
+end
+
+-- Rolling 24-hour session snapshot for the given mode's summaries.
+function D.TodaySummary(list, now)
+	now = now or time()
+	local start = now - 86400
+	local out = { games = 0, w = 0, l = 0, d = 0, net = 0, rated = 0 }
+	for _, s in ipairs(list or {}) do
+		if s.bracket ~= "shuffle-round" and (s.t or 0) >= start then
+			out.games = out.games + 1
+			if s.result == "W" then out.w = out.w + 1
+			elseif s.result == "L" then out.l = out.l + 1
+			elseif s.result == "D" then out.d = out.d + 1 end
+			if s.rating and s.ratingAfter then
+				out.net = out.net + (s.ratingAfter - s.rating)
+				out.rated = out.rated + 1
+			end
+		end
+	end
+	return out
 end
 
 ---------------------------------------------------------------------------
@@ -326,10 +407,11 @@ local GROUPS = {
 	shuffleAll = { shuffle = true, ["shuffle-u"] = true },
 	blitzAll = { blitz = true, ["blitz-u"] = true },
 	bgAll = { bg = true, rbg = true, blitz = true, ["blitz-u"] = true, brawl = true },
+	raidAll = { ["raid-lfr"] = true, ["raid-normal"] = true, ["raid-heroic"] = true, ["raid-mythic"] = true, raid = true },
 }
 D.BRACKET_GROUPS = GROUPS
 
-local SHUFFLE_ROUND_GROUPS = { teammate = true, opponent = true, enemySpec = true, comp = true, allyComp = true }
+local SHUFFLE_ROUND_GROUPS = { teammate = true, opponent = true, enemySpec = true, enemyClass = true, comp = true, allyComp = true }
 
 local function RoundKeys(r, by)
 	if by == "teammate" then return r.allies
@@ -337,6 +419,10 @@ local function RoundKeys(r, by)
 	elseif by == "enemySpec" then
 		local seen, out = {}, {}
 		for _, id in ipairs(r.enemySpecs or {}) do if id ~= 0 and not seen[id] then seen[id] = true; out[#out + 1] = id end end
+		return out
+	elseif by == "enemyClass" then
+		local seen, out = {}, {}
+		for _, id in ipairs(r.enemyClasses or {}) do if id and id ~= 0 and not seen[id] then seen[id] = true; out[#out + 1] = id end end
 		return out
 	elseif by == "comp" then return r.enemyComp ~= "" and { r.enemyComp } or {}
 	elseif by == "allyComp" then return r.allyComp ~= "" and { r.allyComp } or {}
@@ -347,12 +433,16 @@ end
 function D.Match(s, f)
 	-- single imported Shuffle rounds only show when picked, so they never count twice
 	if not f.bracket and s.bracket == "shuffle-round" then return false end
+	if f.mode and (s.mode or D.ModeOf(s.bracket)) ~= f.mode then return false end
 	if f.bracket then
 		local g = GROUPS[f.bracket]
 		if g then if not g[s.bracket] then return false end
 		elseif s.bracket ~= f.bracket then return false end
 	end
+	if f.keyMin and (not s.keyLevel or s.keyLevel < f.keyMin) then return false end
+	if f.boss and s.boss ~= f.boss then return false end
 	if f.char and s.char ~= f.char then return false end
+	if f.role and s.role ~= f.role then return false end
 	if f.spec and s.spec ~= f.spec then return false end
 	if f.map and s.map ~= f.map then return false end
 	if f.season and s.season ~= f.season then return false end
@@ -397,7 +487,13 @@ end
 local RESULT_WORDS = { W = "win won victory", L = "loss lost defeat", D = "draw" }
 function D.SearchText(s)
 	if s.searchText then return s.searchText end
-	local parts = { s.map or "", s.bracket or "", RESULT_WORDS[s.result or ""] or "", s.char or "", D.GetNote(s) or "" }
+	local extra = ""
+	if s.mode == "mplus" then
+		extra = (s.keyLevel and ("+" .. s.keyLevel .. " ") or "") .. (s.result == "W" and "timed" or "depleted")
+	elseif s.mode == "raid" then
+		extra = (s.boss or "") .. " " .. (s.result == "W" and "kill" or "wipe")
+	end
+	local parts = { s.map or "", s.bracket or "", RESULT_WORDS[s.result or ""] or "", s.char or "", D.GetNote(s) or "", extra }
 	local SH = StinkieUI_Shared
 	local labels = SH and SH.MatchRecorder and SH.MatchRecorder.BRACKET_LABEL
 	local label = labels and labels[s.bracket or ""]
@@ -484,6 +580,11 @@ D.GROUP_BY = {
 		for _, id in ipairs(s.enemySpecs) do if id ~= 0 and not seen[id] then seen[id] = true; out[#out + 1] = id end end
 		return out
 	end,
+	enemyClass = function(s)
+		local seen, out = {}, {}
+		for _, id in ipairs(s.enemyClasses or {}) do if id and id ~= 0 and not seen[id] then seen[id] = true; out[#out + 1] = id end end
+		return out
+	end,
 	mySpec = function(s) return s.spec end,
 	-- separate shared hero trees by spec (e.g. Hellcaller Destruction vs Hellcaller Affliction)
 	hero = function(s)
@@ -518,6 +619,13 @@ D.GROUP_BY = {
 	char = function(s) return s.char end,
 	bracket = function(s) return s.bracket end,
 	season = function(s) return s.season end,
+	boss = function(s) return s.boss end,
+	keyLevel = function(s) return s.keyLevel end,
+	upgrade = function(s)
+		if s.mode ~= "mplus" then return nil end
+		if s.result ~= "W" then return "Depleted" end
+		return "+" .. tostring(math.max(1, s.upgrade or 1))
+	end,
 }
 
 function D.Group(list, by)
@@ -756,13 +864,31 @@ function D.MatchSummaryText(m, specName, heroName)
 		if n >= 1e3 then return string.format("%.0fk", n / 1e3) end
 		return tostring(n)
 	end
-	local res = (m.rounds and (m.bracket == "shuffle" or m.bracket == "shuffle-u")) and (m.rounds .. "-" .. (6 - m.rounds))
-		or (m.result == "W" and "Win" or m.result == "L" and "Loss" or m.result == "D" and "Draw" or "-")
+	local res
+	if m.bracket == "mplus" then
+		res = m.result == "W" and ("Timed (+" .. math.max(1, m.upgrade or 1) .. ")") or "Depleted"
+	elseif m.bracket and m.bracket:find("^raid") then
+		res = m.result == "W" and "Kill" or "Wipe"
+	else
+		res = (m.rounds and (m.bracket == "shuffle" or m.bracket == "shuffle-u")) and (m.rounds .. "-" .. (6 - m.rounds))
+			or (m.result == "W" and "Win" or m.result == "L" and "Loss" or m.result == "D" and "Draw" or "-")
+	end
 	local dur = m.dur and string.format("%d:%02d", math.floor(m.dur / 60), m.dur % 60) or "?"
-	local head = string.format("%s | %s | %s | %s", labels[m.bracket] or m.bracket or "?", D.NormalizeMap(m.map) or "?", res, dur)
-	if m.rating and m.ratingAfter then
-		local d = m.ratingAfter - m.rating
-		head = head .. string.format(" | Rating %d -> %d (%s%d)", m.rating, m.ratingAfter, d >= 0 and "+" or "", d)
+	local head
+	if m.bracket == "mplus" then
+		local parStr = m.par and string.format(" / %d:%02d", math.floor(m.par / 60), m.par % 60) or ""
+		head = string.format("Mythic+ +%d %s | %s | %s%s | %d deaths", m.keyLevel or 0, m.map or "?", res, dur, parStr, m.pveDeaths or 0)
+		if m.rating and m.ratingAfter and m.ratingAfter > m.rating then
+			head = head .. string.format(" | Score %d -> %d (+%d)", m.rating, m.ratingAfter, m.ratingAfter - m.rating)
+		end
+	elseif m.bracket and m.bracket:find("^raid") then
+		head = string.format("%s %s (%s) | %s | %s", labels[m.bracket] or "Raid", m.boss or "?", m.map or "?", res, dur)
+	else
+		head = string.format("%s | %s | %s | %s", labels[m.bracket] or m.bracket or "?", D.NormalizeMap(m.map) or "?", res, dur)
+		if m.rating and m.ratingAfter then
+			local d = m.ratingAfter - m.rating
+			head = head .. string.format(" | Rating %d -> %d (%s%d)", m.rating, m.ratingAfter, d >= 0 and "+" or "", d)
+		end
 	end
 	local lines = { head }
 	local build = specName(m.spec)
@@ -809,6 +935,411 @@ function D.Streaks(list)
 		end
 	end
 	return bestW, bestL, cur, curType
+end
+
+local function ShortNum(n)
+	if not n then return "0" end
+	if n >= 1e6 then return string.format("%.1fM", n / 1e6) end
+	if n >= 1e3 then return string.format("%.0fk", n / 1e3) end
+	return tostring(math.floor(n + 0.5))
+end
+
+local function ClockStr(sec)
+	if not sec then return "?" end
+	return string.format("%d:%02d", math.floor(sec / 60), sec % 60)
+end
+
+-- Head-to-head record with and against a specific player across the given match list
+-- (counts Solo Shuffle per-round pairings accurately when round data exists).
+function D.PlayerHeadToHead(list, targetName)
+	if not targetName or targetName == "" then return nil end
+	local targetLo = targetName:lower()
+	local targetShort = targetLo:match("^([^-]+)") or targetLo
+	local hasRealm = targetLo:find("-", 1, true) ~= nil
+	local function matches(n)
+		if not n then return false end
+		local lo = n:lower()
+		if hasRealm then return lo == targetLo end
+		return lo == targetLo or (lo:match("^([^-]+)") or lo) == targetShort
+	end
+	local res = {
+		name = targetName, matches = 0, lastT = nil,
+		withW = 0, withL = 0, withG = 0,
+		againstW = 0, againstL = 0, againstG = 0,
+	}
+	for _, s in ipairs(list or {}) do
+		local hit = false
+		if s.shuffleRounds then
+			for _, r in ipairs(s.shuffleRounds) do
+				local inAlly, inEnemy = false, false
+				for _, n in ipairs(r.allies or {}) do if matches(n) then inAlly = true break end end
+				if not inAlly then
+					for _, n in ipairs(r.enemies or {}) do if matches(n) then inEnemy = true break end end
+				end
+				if inAlly then
+					hit = true
+					res.withG = res.withG + 1
+					if r.won == true then res.withW = res.withW + 1 elseif r.won == false then res.withL = res.withL + 1 end
+				elseif inEnemy then
+					hit = true
+					res.againstG = res.againstG + 1
+					if r.won == true then res.againstW = res.againstW + 1 elseif r.won == false then res.againstL = res.againstL + 1 end
+				end
+			end
+		else
+			local inAlly, inEnemy = false, false
+			for _, n in ipairs(s.allies or {}) do if matches(n) then inAlly = true break end end
+			if not inAlly then
+				for _, n in ipairs(s.enemies or {}) do if matches(n) then inEnemy = true break end end
+			end
+			if inAlly then
+				hit = true
+				res.withG = res.withG + 1
+				if s.result == "W" then res.withW = res.withW + 1 elseif s.result == "L" then res.withL = res.withL + 1 end
+			elseif inEnemy then
+				hit = true
+				res.againstG = res.againstG + 1
+				if s.result == "W" then res.againstW = res.againstW + 1 elseif s.result == "L" then res.againstL = res.againstL + 1 end
+			end
+		end
+		if hit then
+			res.matches = res.matches + 1
+			if not res.lastT or (s.t and s.t > res.lastT) then res.lastT = s.t end
+		end
+	end
+	local wDec = res.withW + res.withL
+	local aDec = res.againstW + res.againstL
+	res.winRateWith = wDec > 0 and (res.withW / wDec) or nil
+	res.winRateAgainst = aDec > 0 and (res.againstW / aDec) or nil
+	return res
+end
+
+-- Best Duo (highest win rate teammate) and Biggest Nemesis (lowest win rate opponent).
+function D.RivalsAndDuos(list, minGames)
+	minGames = minGames or 3
+	local bestDuo, nemesis
+	for _, g in ipairs(D.Group(list or {}, "teammate")) do
+		if g.games >= minGames and g.winRate then
+			if not bestDuo or g.winRate > bestDuo.winRate or (g.winRate == bestDuo.winRate and g.games > bestDuo.games) then
+				bestDuo = g
+			end
+		end
+	end
+	for _, g in ipairs(D.Group(list or {}, "opponent")) do
+		if g.games >= minGames and g.winRate then
+			if not nemesis or g.winRate < nemesis.winRate or (g.winRate == nemesis.winRate and g.games > nemesis.games) then
+				nemesis = g
+			end
+		end
+	end
+	return { bestDuo = bestDuo, nemesis = nemesis }
+end
+
+-- M+ key-level distribution (timed vs depleted per key level + summary metrics).
+function D.KeyLevelDist(list)
+	local byLvl = {}
+	local total, timed, depleted, sumLvl, sumDeaths, deathN, zeroDeath, bestKey = 0, 0, 0, 0, 0, 0, 0, 0
+	for _, s in ipairs(list or {}) do
+		if (s.mode or D.ModeOf(s.bracket)) == "mplus" and s.keyLevel and s.keyLevel > 0 then
+			total = total + 1
+			sumLvl = sumLvl + s.keyLevel
+			local e = byLvl[s.keyLevel] or { level = s.keyLevel, total = 0, timed = 0, depleted = 0 }
+			byLvl[s.keyLevel] = e
+			e.total = e.total + 1
+			if s.result == "W" then
+				timed = timed + 1
+				e.timed = e.timed + 1
+				if s.keyLevel > bestKey then bestKey = s.keyLevel end
+			else
+				depleted = depleted + 1
+				e.depleted = e.depleted + 1
+			end
+			if s.pveDeaths ~= nil then
+				sumDeaths = sumDeaths + s.pveDeaths
+				deathN = deathN + 1
+				if s.pveDeaths == 0 then zeroDeath = zeroDeath + 1 end
+			end
+		end
+	end
+	local levels = {}
+	for _, e in pairs(byLvl) do levels[#levels + 1] = e end
+	table.sort(levels, function(a, b) return a.level < b.level end)
+	return {
+		levels = levels, total = total, timed = timed, depleted = depleted,
+		timedRate = total > 0 and (timed / total) or nil,
+		avgKey = total > 0 and (sumLvl / total) or nil,
+		avgDeaths = deathN > 0 and (sumDeaths / deathN) or nil,
+		zeroDeath = zeroDeath, bestKey = bestKey > 0 and bestKey or nil,
+	}
+end
+
+-- Raid per-boss progression stats (kills, wipes, kill %, fastest kill, best DPS/HPS).
+function D.BossProgress(list)
+	local byBoss = {}
+	for _, s in ipairs(list or {}) do
+		if (s.mode or D.ModeOf(s.bracket)) == "raid" and s.boss then
+			local b = byBoss[s.boss] or {
+				boss = s.boss, raid = s.map, pulls = 0, kills = 0, wipes = 0,
+				durSum = 0, durN = 0, fastestKill = nil, bestDPS = nil, bestHPS = nil, lastT = 0,
+			}
+			byBoss[s.boss] = b
+			b.pulls = b.pulls + 1
+			if s.t and s.t > b.lastT then b.lastT = s.t end
+			if s.result == "W" then
+				b.kills = b.kills + 1
+				if s.dur and s.dur > 0 and (not b.fastestKill or s.dur < b.fastestKill) then b.fastestKill = s.dur end
+			else
+				b.wipes = b.wipes + 1
+			end
+			if s.dur and s.dur > 0 then
+				b.durSum, b.durN = b.durSum + s.dur, b.durN + 1
+				if s.dmg and s.dmg > 0 then
+					local dps = s.dmg / s.dur
+					if not b.bestDPS or dps > b.bestDPS then b.bestDPS = dps end
+				end
+				if s.heal and s.heal > 0 then
+					local hps = s.heal / s.dur
+					if not b.bestHPS or hps > b.bestHPS then b.bestHPS = hps end
+				end
+			end
+		end
+	end
+	local out = {}
+	for _, b in pairs(byBoss) do
+		b.killRate = b.pulls > 0 and (b.kills / b.pulls) or nil
+		b.avgDur = b.durN > 0 and (b.durSum / b.durN) or nil
+		out[#out + 1] = b
+	end
+	table.sort(out, function(x, y)
+		if x.pulls ~= y.pulls then return x.pulls > y.pulls end
+		return x.lastT > y.lastT
+	end)
+	return out
+end
+
+-- Oldest-first performance points for M+ (score, keyLevel, dps) and Raid (dps, hps) charts.
+function D.PvETrendPoints(list)
+	local out = {}
+	for i = #(list or {}), 1, -1 do
+		local s = list[i]
+		local dps = (s.dmg and s.dur and s.dur > 0) and (s.dmg / s.dur) or nil
+		local hps = (s.heal and s.dur and s.dur > 0) and (s.heal / s.dur) or nil
+		out[#out + 1] = {
+			summary = s, t = s.t, map = s.map, boss = s.boss, result = s.result,
+			score = s.ratingAfter, keyLevel = s.keyLevel, upgrade = s.upgrade,
+			dps = dps, hps = hps,
+		}
+	end
+	return out
+end
+
+-- Clickable Hall of Fame / Personal Records from a match / run / raid list.
+-- Tailors cards to mode ("pvp" | "mplus" | "raid"). Every card includes spec and tier styling.
+local RAID_DIFF_RANK = { ["raid-lfr"] = 1, raid = 2, ["raid-normal"] = 2, ["raid-heroic"] = 3, ["raid-mythic"] = 4 }
+local RAID_DIFF_NAME = { ["raid-lfr"] = "LFR", raid = "Raid", ["raid-normal"] = "Normal", ["raid-heroic"] = "Heroic", ["raid-mythic"] = "Mythic" }
+
+function D.PersonalRecords(list, specName, mode)
+	specName = specName or function(id) return id and ("Spec " .. tostring(id)) or "?" end
+	local peak, peakMMR, highKey, cleanKey, bloodyKey, highDiff, dmg, heal, dps, hps, dtak, kb, hk, deaths, intr, disp, fastWin, longMatch, longKill
+	local bestWin, bestWinSum, curWin = 0, nil, 0
+	local bestLoss, bestLossSum, curLoss = 0, nil, 0
+	local wipesByBoss, wipeSumByBoss = {}, {}
+	local function mmrOf(s)
+		if s.mmrAfter and s.mmrAfter > 0 then return s.mmrAfter end
+		if s.mmr and s.mmr > 0 then return s.mmr end
+		return nil
+	end
+	for i = #(list or {}), 1, -1 do
+		local s = list[i]
+		if s.result == "W" then
+			curWin = curWin + 1
+			curLoss = 0
+			if curWin > bestWin then bestWin, bestWinSum = curWin, s end
+		elseif s.result == "L" then
+			curLoss = curLoss + 1
+			curWin = 0
+			if curLoss > bestLoss then bestLoss, bestLossSum = curLoss, s end
+			if s.boss then
+				wipesByBoss[s.boss] = (wipesByBoss[s.boss] or 0) + 1
+				wipeSumByBoss[s.boss] = s
+			end
+		end
+		if s.ratingAfter and s.ratingAfter > 0 and (not peak or s.ratingAfter > peak.ratingAfter) then peak = s end
+		local mv = mmrOf(s)
+		if mv and (not peakMMR or mv > mmrOf(peakMMR)) then peakMMR = s end
+		if s.keyLevel and s.keyLevel > 0 and s.result == "W" then
+			if not highKey or s.keyLevel > highKey.keyLevel or (s.keyLevel == highKey.keyLevel and (s.upgrade or 0) > (highKey.upgrade or 0)) then
+				highKey = s
+			end
+		end
+		if s.pveDeaths ~= nil then
+			if s.result == "W" and (not cleanKey or s.pveDeaths < cleanKey.pveDeaths or (s.pveDeaths == cleanKey.pveDeaths and (s.keyLevel or 0) > (cleanKey.keyLevel or 0))) then
+				cleanKey = s
+			end
+			if s.pveDeaths > 0 and (not bloodyKey or s.pveDeaths > bloodyKey.pveDeaths) then bloodyKey = s end
+		end
+		if s.result == "W" and s.bracket and RAID_DIFF_RANK[s.bracket] then
+			if not highDiff or RAID_DIFF_RANK[s.bracket] > RAID_DIFF_RANK[highDiff.bracket] then highDiff = s end
+		end
+		if s.dmg and s.dmg > 0 and (not dmg or s.dmg > dmg.dmg) then dmg = s end
+		if s.heal and s.heal > 0 and (not heal or s.heal > heal.heal) then heal = s end
+		if s.dur and s.dur >= 30 then
+			if s.dmg and s.dmg > 0 then
+				local v = s.dmg / s.dur
+				if not dps or v > (dps.dmg / dps.dur) then dps = s end
+			end
+			if s.heal and s.heal > 0 then
+				local hv = s.heal / s.dur
+				if not hps or hv > (hps.heal / hps.dur) then hps = s end
+			end
+		end
+		if s.dtak and s.dtak > 0 and (not dtak or s.dtak > dtak.dtak) then dtak = s end
+		if s.kb and s.kb > 0 and (not kb or s.kb > kb.kb) then kb = s end
+		if s.hk and s.hk > 0 and (not hk or s.hk > hk.hk) then hk = s end
+		if s.deaths and s.deaths > 0 and (not deaths or s.deaths > deaths.deaths) then deaths = s end
+		if s.int and s.int > 0 and (not intr or s.int > intr.int) then intr = s end
+		if s.disp and s.disp > 0 and (not disp or s.disp > disp.disp) then disp = s end
+		if s.result == "W" and s.dur and s.dur > 0 then
+			if not fastWin or s.dur < fastWin.dur then fastWin = s end
+			if not longKill or s.dur > longKill.dur then longKill = s end
+		end
+		if s.dur and s.dur > 0 and (not longMatch or s.dur > longMatch.dur) then longMatch = s end
+	end
+	local BRACKET_NAME = {
+		blitz = "Blitz", ["blitz-u"] = "Blitz",
+		shuffle = "Shuffle", ["shuffle-u"] = "Shuffle",
+		["2v2"] = "2v2", ["3v3"] = "3v3", rbg = "RBG", bg = "BG", skirmish = "Skirmish", brawl = "Brawl",
+		mplus = "Mythic+", ["raid-lfr"] = "LFR", ["raid-normal"] = "Normal", ["raid-heroic"] = "Heroic", ["raid-mythic"] = "Mythic", raid = "Raid",
+	}
+	local function br(s)
+		local b = s and s.bracket
+		return b and (BRACKET_NAME[b] or (b:sub(1, 1):upper() .. b:sub(2))) or nil
+	end
+	local function sp(s) return (s and s.spec and s.spec ~= 0) and specName(s.spec) or "?" end
+	local function sea(s) return (s and s.season) and D.SeasonName(s.season, mode) or nil end
+	local function place(s) return s and (s.boss or s.map) or "?" end
+	local function keyTag(s) return s and s.keyLevel and ("+" .. s.keyLevel) or nil end
+	local function subParts(a, b, c)
+		local p = {}
+		if a and a ~= "" then p[#p + 1] = a end
+		if b and b ~= "" then p[#p + 1] = b end
+		if c and c ~= "" then p[#p + 1] = c end
+		return table.concat(p, " · ")
+	end
+	local out = {}
+	local function push(id, label, value, sub, summary, tier)
+		if summary then
+			out[#out + 1] = { id = id, label = label, value = value, sub = sub, summary = summary, tier = tier, spec = summary.spec }
+		end
+	end
+
+	if mode == "mplus" then
+		if peak then push("peak", "Peak M+ Score", tostring(peak.ratingAfter), subParts(sp(peak), sea(peak), peak.map), peak, "gold") end
+		if highKey then
+			local u = (highKey.upgrade and highKey.upgrade > 0) and (" (+" .. highKey.upgrade .. ")") or ""
+			push("highKey", "Highest Key Timed", "+" .. highKey.keyLevel .. u, subParts(sp(highKey), highKey.map, ClockStr(highKey.dur)), highKey, "gold")
+		end
+		if bestWin >= 2 and bestWinSum then push("streak", "Best Timed Streak", bestWin .. " Keys", subParts(sp(bestWinSum), sea(bestWinSum), date("%m/%d", bestWinSum.t)), bestWinSum, "accent") end
+		if bestLoss >= 2 and bestLossSum then push("lossStreak", "Deplete Streak", bestLoss .. " Keys", subParts(sp(bestLossSum), sea(bestLossSum), date("%m/%d", bestLossSum.t)), bestLossSum, "red") end
+		if dmg then push("dmg", "Top Overall Damage", ShortNum(dmg.dmg), subParts(sp(dmg), keyTag(dmg), dmg.map), dmg, "orange") end
+		if heal then push("heal", "Top Overall Healing", ShortNum(heal.heal), subParts(sp(heal), keyTag(heal), heal.map), heal, "green") end
+		if dps then push("dps", "Top Overall DPS", ShortNum(dps.dmg / dps.dur) .. "/s", subParts(sp(dps), keyTag(dps), dps.map), dps, "orange") end
+		if hps then push("hps", "Top Overall HPS", ShortNum(hps.heal / hps.dur) .. "/s", subParts(sp(hps), keyTag(hps), hps.map), hps, "green") end
+		if dtak then push("dtak", "Most Damage Taken", ShortNum(dtak.dtak), subParts(sp(dtak), keyTag(dtak), dtak.map), dtak, "blue") end
+		if intr then push("int", "Most Interrupts", tostring(intr.int), subParts(sp(intr), keyTag(intr), intr.map), intr, "blue") end
+		if disp then push("disp", "Most Dispels", tostring(disp.disp), subParts(sp(disp), keyTag(disp), disp.map), disp, "green") end
+		if deaths then push("deaths", "Most Personal Deaths", tostring(deaths.deaths), subParts(sp(deaths), keyTag(deaths), deaths.map), deaths, "red") end
+		if cleanKey then push("cleanKey", cleanKey.pveDeaths == 0 and "Deathless Key" or "Cleanest Timed Key", cleanKey.pveDeaths .. " Deaths", subParts(sp(cleanKey), keyTag(cleanKey), cleanKey.map), cleanKey, "accent") end
+		if bloodyKey then push("bloodyKey", "Bloodiest Key", bloodyKey.pveDeaths .. " Deaths", subParts(sp(bloodyKey), keyTag(bloodyKey), bloodyKey.map), bloodyKey, "red") end
+		if fastWin then push("fast", "Fastest Timed Key", ClockStr(fastWin.dur), subParts(sp(fastWin), keyTag(fastWin), fastWin.map), fastWin, "accent") end
+		if longMatch then push("long", "Longest Run", ClockStr(longMatch.dur), subParts(sp(longMatch), keyTag(longMatch), longMatch.map), longMatch, "plum") end
+		return out
+	elseif mode == "raid" then
+		local topWipeBoss, topWipes = nil, 0
+		for b, n in pairs(wipesByBoss) do if n > topWipes then topWipeBoss, topWipes = b, n end end
+		if highDiff then push("highDiff", "Highest Kill", RAID_DIFF_NAME[highDiff.bracket] or "Raid", subParts(sp(highDiff), highDiff.boss, highDiff.map), highDiff, "gold") end
+		if dps then push("dps", "Top Boss DPS", ShortNum(dps.dmg / dps.dur) .. "/s", subParts(sp(dps), br(dps), place(dps)), dps, "gold") end
+		if bestWin >= 2 and bestWinSum then push("streak", "Best Kill Streak", bestWin .. " Kills", subParts(sp(bestWinSum), place(bestWinSum), date("%m/%d", bestWinSum.t)), bestWinSum, "accent") end
+		if topWipeBoss and topWipes >= 2 then push("mostWipes", "Most Boss Wipes", topWipes .. " Wipes", subParts(sp(wipeSumByBoss[topWipeBoss]), topWipeBoss, wipeSumByBoss[topWipeBoss].map), wipeSumByBoss[topWipeBoss], "red") end
+		if dmg then push("dmg", "Top Boss Damage", ShortNum(dmg.dmg), subParts(sp(dmg), br(dmg), place(dmg)), dmg, "orange") end
+		if heal then push("heal", "Top Boss Healing", ShortNum(heal.heal), subParts(sp(heal), br(heal), place(heal)), heal, "green") end
+		if hps then push("hps", "Top Boss HPS", ShortNum(hps.heal / hps.dur) .. "/s", subParts(sp(hps), br(hps), place(hps)), hps, "green") end
+		if dtak then push("dtak", "Most Damage Taken", ShortNum(dtak.dtak), subParts(sp(dtak), br(dtak), place(dtak)), dtak, "blue") end
+		if intr then push("int", "Most Interrupts", tostring(intr.int), subParts(sp(intr), br(intr), place(intr)), intr, "blue") end
+		if disp then push("disp", "Most Dispels", tostring(disp.disp), subParts(sp(disp), br(disp), place(disp)), disp, "green") end
+		if deaths then push("deaths", "Most Personal Deaths", tostring(deaths.deaths), subParts(sp(deaths), br(deaths), place(deaths)), deaths, "red") end
+		if bloodyKey then push("bloodyKey", "Bloodiest Pull", bloodyKey.pveDeaths .. " Deaths", subParts(sp(bloodyKey), br(bloodyKey), place(bloodyKey)), bloodyKey, "red") end
+		if bestLoss >= 2 and bestLossSum then push("lossStreak", "Longest Wipe Streak", bestLoss .. " Wipes", subParts(sp(bestLossSum), place(bestLossSum), date("%m/%d", bestLossSum.t)), bestLossSum, "red") end
+		if fastWin then push("fast", "Fastest Boss Kill", ClockStr(fastWin.dur), subParts(sp(fastWin), br(fastWin), place(fastWin)), fastWin, "accent") end
+		if longKill then push("longKill", "Longest Boss Kill", ClockStr(longKill.dur), subParts(sp(longKill), br(longKill), place(longKill)), longKill, "plum") end
+		if longMatch and longMatch ~= longKill then push("long", "Longest Pull", ClockStr(longMatch.dur), subParts(sp(longMatch), br(longMatch), place(longMatch)), longMatch, "plum") end
+		return out
+	end
+
+	local allShuffle = #(list or {}) > 0
+	for _, s in ipairs(list or {}) do
+		if not IsShuffle(s) then allShuffle = false break end
+	end
+	local winStreakVal = allShuffle and (bestWin .. " Lobbies") or (bestWin .. "W")
+	local lossStreakVal = allShuffle and (bestLoss .. " Lobbies") or (bestLoss .. "L")
+	local winStreakLbl = allShuffle and "Best Win Streak (Lobbies)" or "Best Win Streak"
+	local lossStreakLbl = allShuffle and "Loss Streak (Lobbies)" or "Longest Loss Streak"
+	if peak then push("peak", "Peak Rating", tostring(peak.ratingAfter), subParts(sp(peak), br(peak), sea(peak) or peak.map or "?"), peak, "gold") end
+	if peakMMR then push("peakMMR", "Peak MMR", tostring(mmrOf(peakMMR)), subParts(sp(peakMMR), br(peakMMR), sea(peakMMR) or peakMMR.map or "?"), peakMMR, "gold") end
+	if bestWin >= 2 and bestWinSum then push("streak", winStreakLbl, winStreakVal, subParts(sp(bestWinSum), sea(bestWinSum), date("%m/%d", bestWinSum.t)), bestWinSum, "accent") end
+	if bestLoss >= 2 and bestLossSum then push("lossStreak", lossStreakLbl, lossStreakVal, subParts(sp(bestLossSum), sea(bestLossSum), date("%m/%d", bestLossSum.t)), bestLossSum, "red") end
+	if dmg then push("dmg", "Top Damage", ShortNum(dmg.dmg), subParts(sp(dmg), dmg.map or "?", ClockStr(dmg.dur)), dmg, "orange") end
+	if heal then push("heal", "Top Healing", ShortNum(heal.heal), subParts(sp(heal), heal.map or "?", ClockStr(heal.dur)), heal, "green") end
+	if dps then push("dps", "Top DPS", ShortNum(dps.dmg / dps.dur) .. "/s", subParts(sp(dps), dps.map or "?", ClockStr(dps.dur)), dps, "orange") end
+	if hps then push("hps", "Top HPS", ShortNum(hps.heal / hps.dur) .. "/s", subParts(sp(hps), hps.map or "?", ClockStr(hps.dur)), hps, "green") end
+	if dtak then push("dtak", "Most Damage Taken", ShortNum(dtak.dtak), subParts(sp(dtak), dtak.map or "?", ClockStr(dtak.dur)), dtak, "blue") end
+	if kb then push("kb", "Most Killing Blows", tostring(kb.kb), subParts(sp(kb), kb.map or "?", kb.result), kb, "red") end
+	if hk then push("hk", "Most Assists", tostring(hk.hk), subParts(sp(hk), hk.map or "?", hk.result), hk, "blue") end
+	if deaths then push("deaths", "Most Deaths", tostring(deaths.deaths), subParts(sp(deaths), deaths.map or "?", deaths.result), deaths, "red") end
+	if intr then push("int", "Most Interrupts", tostring(intr.int), subParts(sp(intr), intr.map or "?", intr.result), intr, "blue") end
+	if disp then push("disp", "Most Dispels", tostring(disp.disp), subParts(sp(disp), disp.map or "?", disp.result), disp, "green") end
+	if fastWin then push("fast", "Fastest Win", ClockStr(fastWin.dur), subParts(sp(fastWin), fastWin.map or "?", br(fastWin)), fastWin, "accent") end
+	if longMatch then push("long", "Longest Match", ClockStr(longMatch.dur), subParts(sp(longMatch), longMatch.map or "?", br(longMatch)), longMatch, "plum") end
+	return out
+end
+
+-- Solo Shuffle lobby breakdown: each player's round W-L and your record with/against them.
+function D.ShuffleLobby(m)
+	if not (m and (m.bracket == "shuffle" or m.bracket == "shuffle-u") and (m.srounds or m.rstats) and Codec.ParseRounds) then
+		return nil
+	end
+	local rounds = Codec.ParseRounds(m.srounds, m.rstats, m.players, m.me)
+	if #rounds == 0 then return nil end
+	local lobby = {}
+	for pi = 1, #(m.players or {}) do
+		lobby[pi] = { w = 0, l = 0, withW = 0, withL = 0, vsW = 0, vsL = 0 }
+	end
+	local any = false
+	for _, r in ipairs(rounds) do
+		if r.won ~= nil then
+			local allySet = {}
+			for _, idx in ipairs(r.allies or {}) do allySet[idx] = true end
+			for pi = 1, #(m.players or {}) do
+				local st = r.stats and r.stats[pi]
+				local side = st and st.side
+				if side == nil and #r.allies > 0 then side = (pi == m.me or allySet[pi]) and 0 or 1 end
+				if side == 0 or side == 1 then
+					any = true
+					local row = lobby[pi]
+					local wonThis = (side == 0 and r.won) or (side == 1 and not r.won)
+					if wonThis then row.w = row.w + 1 else row.l = row.l + 1 end
+					if pi ~= m.me then
+						if side == 0 then
+							if r.won then row.withW = row.withW + 1 else row.withL = row.withL + 1 end
+						else
+							if r.won then row.vsW = row.vsW + 1 else row.vsL = row.vsL + 1 end
+						end
+					end
+				end
+			end
+		end
+	end
+	return any and lobby or nil
 end
 
 ---------------------------------------------------------------------------

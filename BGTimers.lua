@@ -345,7 +345,25 @@ end
 ---------------------------------------------------------------------------
 local samples = {}
 
+local CTF_MAPS = {
+	["warsong gulch"] = true,
+	["twin peaks"] = true,
+}
+
+function L.IsCaptureTheFlagMap(name)
+	if type(name) ~= "string" then return false end
+	return CTF_MAPS[name:lower()] == true
+end
+
+local function IsCTFMap()
+	local instName = GetInstanceInfo and GetInstanceInfo()
+	if readable(instName) and L.IsCaptureTheFlagMap(instName) then return true end
+	local info = mapID and C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(mapID)
+	return info ~= nil and readable(info.name) and L.IsCaptureTheFlagMap(info.name)
+end
+
 local function ReadScore()
+	if IsCTFMap() then return nil end
 	local W = C_UIWidgetManager
 	if not (W and W.GetTopCenterWidgetSetID and W.GetAllWidgetsBySetID) then return nil end
 	local setID = W.GetTopCenterWidgetSetID()
@@ -354,8 +372,9 @@ local function ReadScore()
 	for _, w in ipairs(W.GetAllWidgetsBySetID(setID) or {}) do
 		if w.widgetType == DOUBLE then
 			local info = W.GetDoubleStatusBarWidgetVisualizationInfo(w.widgetID)
+			-- Resource score bars have large point caps (1500+); skip small flag-count bars (e.g. 3)
 			if info and readable(info.leftBarValue) and readable(info.rightBarValue) and readable(info.leftBarMax)
-				and info.leftBarMax > 0 and info.leftBarMax == info.rightBarMax then
+				and info.leftBarMax >= 100 and info.leftBarMax == info.rightBarMax then
 				return info.leftBarValue, info.rightBarValue, info.leftBarMax
 			end
 		end

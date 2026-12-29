@@ -371,6 +371,7 @@ ns.defaults = {
 	globalFont = true,      -- also apply the font to Blizzard's UI (tooltips, buffs, meters, settings, ...)
 	combatTextFont = false, -- floating combat text (needs relog)
 	worldNameFont = true,   -- names and guild names above characters, yours included (needs relog)
+	worldNameMinSize = 0,   -- minimum pixel size of floating 3D world names (0 = game default, controls WorldTextMinSize)
 	classColorHealth = true,
 	castEmpowerRanks = true, -- castbars: a line and number where each empower rank is reached
 	colors = {
@@ -390,6 +391,7 @@ ns.defaults = {
 			healPrediction = true, -- incoming heals and heal absorbs on the health bar
 			druidMana = false, druidManaHeight = 5, -- Druids: show a mana bar under the frame while shifted (or always if power bar is off)
 			dispelColor = false, dispelBorder = false, -- highlight when you have a debuff you can dispel
+			dispelAlpha = 0.55, dispelBorderThickness = 2, dispelGlow = "none",
 			auras = { enabled = true, size = 20, max = 8, position = "ABOVE", showSmall = true,
 				debuffs = true, debuffFilter = "all", debuffX = 0, debuffY = 0,
 				ccIcon = false, ccIconSize = 0, ccIconSide = "RIGHT",
@@ -402,6 +404,7 @@ ns.defaults = {
 			width = 150, height = 24, showPower = true, powerHeight = 6,
 			point = { "BOTTOM", 230, 240 },
 			dispelColor = false, dispelBorder = false, -- highlight when target has a dispellable debuff or purgeable buff
+			dispelAlpha = 0.55, dispelBorderThickness = 2, dispelGlow = "none",
 			eliteIcon = true, eliteSize = 16, eliteCorner = "TOPLEFT", -- gold star: elite / boss, silver: rare
 			auras = { enabled = true, size = 24, max = 8, position = "BELOW", showSmall = true,
 				debuffs = true, debuffFilter = "all", debuffX = 0, debuffY = 0,
@@ -418,6 +421,7 @@ ns.defaults = {
 			width = 120, height = 18, showPower = true, powerHeight = 4, textSize = 11,
 			point = { "BOTTOM", 230, 400 },
 			dispelColor = false, dispelBorder = false, -- highlight when focus has a dispellable debuff or purgeable buff
+			dispelAlpha = 0.55, dispelBorderThickness = 2, dispelGlow = "none",
 			eliteIcon = true, eliteSize = 14, eliteCorner = "TOPLEFT",
 			auras = { enabled = true, size = 20, max = 6, position = "BELOW", showSmall = true,
 				debuffs = true, debuffFilter = "mine", debuffX = 0, debuffY = 0,
@@ -439,7 +443,7 @@ ns.defaults = {
 	},
 	party = {
 		enabled = true, width = 130, height = 34,
-		targetThickness = 1, -- the outline on the party member you have targeted (pixels)
+		targetThickness = 1, targetColor = { 1, 1, 1 }, targetAlpha = 1, targetGlow = "none", -- the outline on the party member you have targeted
 		power = "all", -- all | healer | none
 		powerHeight = 5,
 		spacing = 10,
@@ -448,6 +452,7 @@ ns.defaults = {
 		trinketSide = "LEFT", -- trinket + defensives side; crowd control sits on the other side
 		ccIcon = true, defensiveIcon = true, dispelIcons = true,
 		dispelColor = false, dispelBorder = false, -- highlight the frame in the dispel color when a dispellable debuff is on them
+		dispelAlpha = 0.55, dispelBorderThickness = 2, dispelGlow = "none",
 		ccSize = 0, -- 0 = frame height
 		ccMax = 2,
 		dispelPosition = "BELOW", -- BELOW (row under the frame) | SIDE (after the CC icons) | HEALTH (the health bar's bottom left corner)
@@ -496,9 +501,11 @@ ns.defaults = {
 		mailCorner = "TOPRIGHT", -- square: TOPLEFT / TOPRIGHT / BOTTOMLEFT / BOTTOMRIGHT / DEFAULT
 		dielCorner = "TOPLEFT", -- WoW Forever's day / night icon on a square map: a corner | HIDE | DEFAULT
 		folio = true, folioCorner = "BOTTOMLEFT", folioScale = 0.7, folioInset = 14, folioX = 0, folioY = 0, -- Omnium Folio (expansion button)
+		buttonCollector = false, collectorCorner = "BOTTOMRIGHT", -- gather third-party addon minimap buttons into a flat tray
 	},
 	arenaAssist = {
 		countdownScale = 1.3, -- timer numbers on PvP Assist and party CC / trinket icons
+		conquestProgress = true, -- Legend / Strategist / Gladiator progress beside ratings on the PvP Rated tab
 		-- party frame extras
 		ccGlow = "pulse", ccGlowColor = { 1.00, 0.25, 0.25 }, ccGlowThickness = 2,
 		magicGlow = true, -- party CC and healer-in-CC icons glow blue when the CC is Magic (Singe Magic can remove it)
@@ -536,6 +543,17 @@ ns.defaults = {
 		bigCCSide = "RIGHT", bigBuffSide = "LEFT", -- which side of the nameplate each row sits on
 		bigHideSmall = true, -- don't repeat CC / defensives in the small row above the plate
 		bigGlow = "pulse", bigGlowColor = { 1.00, 0.25, 0.25 }, bigGlowThickness = 2,
+		-- Killing Blow alert (off until enabled)
+		killingBlow = false,
+		killingBlowWhere = "pvp", -- arena | pvp (arena + battlegrounds) | always
+		killingBlowText = "KILLING BLOW!",
+		killingBlowShowVictim = true, -- show victim's name when readable
+		killingBlowDuration = 2.0,
+		killingBlowSound = false,
+		killingBlowSoundName = "coins",
+		killingBlowVolume = 100, -- % of game's master volume (10..200)
+		killingBlowTextStyle = { size = 34, outline = "THICKOUTLINE", color = { 0.75, 0.80, 0.16 } },
+		killingBlowPoint = { "CENTER", 0, 175 },
 	},
 	nameplates = {
 		enabled = true,
@@ -673,7 +691,7 @@ ns.defaults = {
 		stacks = true, stackSize = 20, -- flag / orb debuff with its stack count
 		header = true,
 		rightClick = "focus", -- focus | target | none
-		targetHighlight = true, targetThickness = 2, targetColor = { 1, 1, 1 },
+		targetHighlight = true, targetThickness = 2, targetColor = { 1, 1, 1 }, targetAlpha = 1, targetGlow = "none",
 		nameStyle = text(11),
 		healthStyle = text(10),
 		headerStyle = text(13),
@@ -696,10 +714,11 @@ ns.defaults = {
 		buffs = false, buffsMine = false, -- buffs beside each ally; only the ones you cast
 		buffMax = 4, buffSize = 18, buffSide = "RIGHT",
 		dispelColor = false, dispelBorder = false, -- highlight the row in the dispel color when a dispellable debuff is on them
+		dispelAlpha = 0.55, dispelBorderThickness = 2, dispelGlow = "none",
 		atonement = true, atonementSize = 0, -- your Atonement on the row (Priests only); 0 = fits the row
 		atonementAnchor = "CENTER", atonementX = 0, atonementY = 0, -- LEFT | CENTER | RIGHT inside the row
 		header = true,
-		targetHighlight = true, targetThickness = 2, targetColor = { 1, 1, 1 },
+		targetHighlight = true, targetThickness = 2, targetColor = { 1, 1, 1 }, targetAlpha = 1, targetGlow = "none",
 		rightClick = "focus",
 		nameStyle = text(11),
 		healthStyle = text(10),
@@ -833,6 +852,8 @@ ns.defaults = {
 		-- a small nameplate in the world on the quest you're actively tracking
 		questArrow = {
 			enabled = false,
+			trackPins = true, -- also replace Blizzard's diamond for map pins, waypoints and vignettes
+			worldMapCoords = true, -- show player and cursor coordinates on the World Map
 			size = 24, color = { 0.75, 0.80, 0.16 },
 			height = 60, -- raised off the spot, so it clears the target's own nameplate
 			edgeMargin = 60, -- how far the off-screen arrow stays from the edge of the screen
@@ -845,8 +866,17 @@ ns.defaults = {
 			questAccept = false, questTurnIn = false,
 			repair = false, repairGuild = false,
 			sellJunk = false,
+			fastLoot = false, -- grab every loot slot as soon as the loot window is ready
+			autoFillDelete = false, -- pre-fill DELETE on destroy-item popups (never clicks confirm)
+			hideBagSort = false, -- hide and disable the "Clean Up Bags" button on your backpack
+			cameraZoom = 0, -- 0 = game default, 1.0..2.6 = max camera distance factor
+			skipCinematics = false, -- auto-skip cutscenes and movies (hold Shift to watch)
+			blockDuels = false, -- auto-decline duel requests
+			autoAcceptInvites = false, -- auto-accept group invites from friends and guildmates
 			releasePvP = false,
 			blitzAssist = false, -- give everyone raid assist when you're the leader in Battleground Blitz
+			autoKeystone = false, -- slot your Mythic+ keystone automatically at the Font of Power
+			keysResponder = false, -- reply to !keys in party and guild chat with your keystone link
 			hideErrors = false, -- red messages like "Not enough mana"
 			announce = true,
 		},
@@ -858,6 +888,23 @@ ns.defaults = {
 		mplusTeleport = {
 			enabled = false,
 			point = { "CENTER", 0, 140 },
+		},
+		-- Out-of-combat reminders (all off until enabled)
+		reminders = {
+			missingPet = false,
+			missingPetText = "PET MISSING!",
+			missingPetSacText = "SAC A PET!",
+			missingPetSize = 40,
+			missingPetTextStyle = { size = 18, outline = "THICKOUTLINE", color = { 1.00, 0.25, 0.25 } },
+			missingPetPoint = { "CENTER", 0, 120 },
+			missingBuffs = false, -- M+ and Raid only (never arena or PvP)
+			missingBuffsSize = 36,
+			missingBuffsPoint = { "CENTER", 0, 180 },
+			soulstoneRaid = false, -- Raid only, Warlocks only
+			soulstoneText = "SOULSTONE A HEALER!",
+			soulstoneSize = 36,
+			soulstoneTextStyle = { size = 16, outline = "THICKOUTLINE", color = { 0.72, 0.45, 1.00 } },
+			soulstonePoint = { "CENTER", 0, 70 },
 		},
 	},
 	cursor = {
@@ -927,7 +974,7 @@ ns.defaults = {
 		marker = true, markerSize = 14, leaderIcon = false,
 		rangeFade = true, rangeAlpha = 0.45,
 		shields = true, healPrediction = true,
-		aggro = true, targetHighlight = true, targetThickness = 1, -- pixels
+		aggro = true, targetHighlight = true, targetThickness = 1, targetColor = { 1, 1, 1 }, targetAlpha = 1, targetGlow = "none",
 		readyCheck = true, centerIcons = true, statusIconSize = 18, -- summon / resurrect / phased / other group
 		debuffs = "all", debuffSize = 16, debuffMax = 3, -- all | dispellable | none
 		dispelSize = 0, -- the ones you can dispel; 0 = the debuff size
@@ -936,6 +983,7 @@ ns.defaults = {
 		defensiveIcon = true, defensiveSize = 20,
 		dispelHighlight = true,
 		dispelColor = false, -- tint the health bar in the dispel color when a dispellable debuff is on them
+		dispelAlpha = 0.55, dispelBorderThickness = 2, dispelGlow = "none",
 		privateAuras = true, privateSize = 18, privateMax = 2, -- boss debuffs the game draws itself
 		auraTooltips = false, -- on: icons show tooltips but take clicks meant for the player
 		vehicles = true,
@@ -1013,14 +1061,16 @@ ns.defaults = {
 		views = {}, -- map id -> { zoom, u, v }: how you left each map
 		point = { "LEFT", 30, 120 },
 	},
-	-- Match History: every rated and unrated PvP match is saved at the end. The browser and
-	-- stats (/mh) live in the StinkieUI_History addon, which only loads when you open it.
+	-- History (PvP, Mythic+ and Raid): every match, M+ run and raid pull is saved at the end.
+	-- The browser, stats and charts (/mh) live in StinkieUI_History, which only loads when opened.
 	matchHistory = {
 		enabled = true,
 		arena = true, shuffle = true, blitz = true, rbg = true,
-		skirmish = false, battleground = false, brawl = false, unrated = false, -- unrated games aren't saved by default
-		talents = true, -- save your talent loadout string with each match
-		announce = true, -- one chat line after each match ("Saved: 3v3 Nagrand Arena, win, +14")
+		skirmish = false, battleground = false, brawl = false, unrated = false, -- unrated PvP isn't saved by default
+		mplus = true, -- Mythic+ keystone runs
+		raid = true, raidWipes = true, -- Raid boss kills and wipes
+		talents = true, -- save your talent loadout string with each match / run
+		announce = true, -- one chat line after each match / run with clickable [View] link
 		loadMonths = 12, -- the window loads this many months back (0 = everything); "Load all" for more
 	},
 	-- Character Sheet: additions to Blizzard's character and inspect frames
@@ -1049,6 +1099,7 @@ ns.defaults = {
 		flat = true, frameColor = { 0.05, 0.05, 0.06 }, frameAlpha = 1, tabAlpha = 0.9,
 		roomy = true, extraWidth = 90, extraHeight = 70, weaponGap = 40, -- more room around the character
 		scale = 1.2, inspectScale = 1.2, resizer = true,
+		titleStyle = { size = 15, outline = "OUTLINE", color = { 1, 1, 1 }, classColor = false },
 		nameStyle = text(11),
 		infoStyle = text(10),
 	},
@@ -1084,7 +1135,12 @@ ns.defaults = {
 		enabled = true,
 		alpha = 0.9, -- window background opacity (color = the Character Sheet's)
 		friends = true, groupFinder = true, adventure = true, collections = true, achievements = true,
-		guild = true, professions = true, housing = true, gameMenu = true,
+		guild = true, professions = true, craftingOrders = true, housing = true, gameMenu = true,
+		bags = true, bank = true, merchant = true, mail = true, transmog = true,
+		auctionHouse = true, itemUpgrade = true, gossip = true, trade = true,
+		groupLoot = true, calendar = true, macros = true, popups = true,
+		flightMap = true, dressingRoom = true,
+		worldMap = true, talents = true,
 	},
 	-- Tooltip: size, position, combat hiding, health bar, target line, guild ranks
 	tooltip = {
@@ -1099,6 +1155,14 @@ ns.defaults = {
 		target = true, -- "Target: <name>" (class colored), YOU in red
 		rankOwn = true, rankOther = true, -- guild rank after the guild name
 		classNames = true, -- player names in class color
+		mplusScore = true, -- current-season Mythic+ score on player tooltips
+		mplusRuns = true, -- best run for every current-season dungeon on player tooltips
+		mplusShift = false, -- hold Shift to expand dungeon runs
+		mplusLFG = true, -- Mythic+ score & best key in Premade Groups (listings & applicants)
+		pvpRatings = true, -- current-season PvP ratings on player tooltips
+		pvpWLShift = true, -- only show PvP win-loss record while holding Shift
+		pvpLFG = true, -- PvP rating in Premade Groups (listings & applicants)
+		lfgBadges = true, -- inline M+ / PvP rating badge on Premade Group rows
 		ids = false, -- spell and item IDs
 	},
 	-- Buff frame: Blizzard's buff / debuff icons, flat look and auto hide (layout stays in Edit Mode)
@@ -1135,6 +1199,23 @@ ns.defaults = {
 		textStyle = text(14),
 		labelStyle = { size = 14, outline = "OUTLINE", color = { 0.75, 0.80, 0.16 }, classColor = false },
 		point = { "TOP", 0, -200 },
+		-- Current PvP ratings overlay (all specs / selected brackets, great for stream viewers; off until enabled)
+		ratings = {
+			enabled = false,
+			onlyWhileQueued = true, -- only show while queued for PvP (off = always visible)
+			showAllSpecs = true, -- show each spec's rating for Blitz & Solo Shuffle (off = current spec only)
+			showAlts = false,    -- show other characters' best ratings below in matching columns
+			maxAlts = 5,         -- max alts listed when showAlts is on
+			hideUnrated = true,  -- hide specs / alts with 0 rating
+			hideInPvP = false,   -- keep showing during matches by default for stream viewers
+			blitz = true, shuffle = true, arena3v3 = true, arena2v2 = false, rbg = false,
+			specIcon = true, header = true, tierColors = true, rankHighlights = true, showRank = false,
+			width = 240, height = 22, spacing = 2, scale = 1,
+			background = true, bgColor = { 0.04, 0.04, 0.05 }, bgAlpha = 0.75, border = true,
+			labelStyle = { size = 13, outline = "OUTLINE", color = { 0.75, 0.80, 0.16 }, classColor = false },
+			textStyle = text(13),
+			point = { "TOPRIGHT", -20, -260 },
+		},
 	},
 	cooldowns = {
 		centerEssential = true, centerUtility = true, centerBuffs = true,
@@ -1467,6 +1548,71 @@ function ns:ResetProfile()
 	ns.db = t
 end
 
+-- Resets one or more top-level (or nested path like { "units", "player" }) settings sections back
+-- to ns.defaults without touching the rest of the profile.
+function ns.ResetSection(paths)
+	if not (ns.db and paths) then return false end
+	local list = type(paths[1]) == "table" and paths or { paths }
+	for _, path in ipairs(list) do
+		if type(path) == "string" then
+			if ns.defaults[path] ~= nil then
+				ns.db[path] = type(ns.defaults[path]) == "table" and CopyDefaults(ns.defaults[path], {}) or ns.defaults[path]
+			end
+		elseif type(path) == "table" and #path >= 1 then
+			local src, dst = ns.defaults, ns.db
+			for i = 1, #path - 1 do
+				src = src and src[path[i]]
+				dst = dst and dst[path[i]]
+			end
+			local k = path[#path]
+			if src and dst and src[k] ~= nil then
+				dst[k] = type(src[k]) == "table" and CopyDefaults(src[k], {}) or src[k]
+			end
+		end
+	end
+	ns:Refresh()
+	return true
+end
+
+-- One-click healer-friendly setup: enables Raid frames, dispel color/border highlights,
+-- larger dispellable debuffs, healer power bars, incoming heals and ready checks.
+function ns.ApplyHealerStarter()
+	local db = ns.db
+	if not db then return false end
+	db.modules = db.modules or {}
+	local needReload = not (ns.Modules and ns.Modules.Loaded and ns.Modules.Loaded("raid"))
+	db.modules.raid = true
+	db.modules.party = true
+	if db.raid then
+		db.raid.enabled = true
+		db.raid.dispelHighlight = true
+		db.raid.dispelColor = true
+		db.raid.dispelSize = 22
+		db.raid.readyCheck = true
+		db.raid.healPrediction = true
+		db.raid.power = "healer"
+	end
+	if db.party then
+		db.party.enabled = true
+		db.party.power = "all"
+		db.party.dispelHighlight = true
+		db.party.dispelColor = true
+		db.party.dispelBorder = true
+		db.party.dispelSize = 24
+		db.party.readyCheck = true
+	end
+	if db.bgAllies then
+		db.bgAllies.dispelColor = true
+		db.bgAllies.dispelBorder = true
+		db.bgAllies.power = "healers"
+	end
+	if db.units and db.units.player then
+		db.units.player.healPrediction = true
+	end
+	ns:Refresh()
+	return needReload
+end
+
 ---------------------------------------------------------------------------
 -- Profile per specialization (optional, per character).
 -- StinkieUIDB.specProfiles[character] = { enabled = true, [spec index] = profile name }
@@ -1545,6 +1691,17 @@ ns.SOUNDS = {
 	{ "readyCheck", "Ready check", "READY_CHECK", 8960 },
 	{ "alarm", "Alarm clock", "ALARM_CLOCK_WARNING_3", 12889 },
 	{ "raidWarning", "Raid warning", "RAID_WARNING", 8959 },
+	{ "pvpHorn", "PvP war horn", "PVP_THROUGH_QUEUE", 8459 },
+	{ "pvpGong", "PvP gong", "IG_PVP_UPDATE", 4574 },
+	{ "bgHorn", "Battleground horn", "UI_BATTLEGROUND_COUNTDOWN_FINISHED", 25478 },
+	{ "levelUp", "Level up fanfare", "LEVELUP", 888 },
+	{ "coins", "Cash / coins", "LOOT_WINDOW_COIN_SOUND", 120 },
+	{ "bell", "Bell ding", "AUCTION_WINDOW_OPEN", 5274 },
+	{ "epicLoot", "Epic loot fanfare", "UI_EPICLOOT_TOAST", 31578 },
+	{ "legendary", "Legendary fanfare", "UI_LEGENDARY_LOOT_TOAST", 63971 },
+	{ "victoryChime", "Victory chime", "UI_BONUS_LOOT_ROLL_END", 31581 },
+	{ "bossAlert", "Boss alert", "UI_RAID_BOSS_WHISPER_WARNING", 37666 },
+	{ "missionHorn", "Victory horn", "UI_GARRISON_TOAST_MISSION_COMPLETE", 44294 },
 }
 
 -- the number to hand PlaySound for a choice; an unknown choice gets the first sound
@@ -1627,6 +1784,32 @@ ns.Dialogs.SPEC_PROFILE = {
 	text = "You're now %s. Load its Stinkie UI profile \"%s\"? This reloads the UI.",
 	button1 = RELOADUI or "Reload", button2 = "Not now",
 	OnAccept = function() ns.Reload() end,
+}
+
+ns.Dialogs.RESET_PAGE = {
+	text = "Reset %s settings back to their defaults? The rest of your profile stays untouched.",
+	button1 = "Reset to Defaults", button2 = CANCEL or "Cancel",
+	OnAccept = function(data)
+		if data and data.paths then
+			ns.ResetSection(data.paths)
+			if data.sync then data.sync() end
+			ns:Print((data.label or "Page") .. " settings reset to defaults.")
+		end
+	end,
+}
+
+ns.Dialogs.HEALER_STARTER = {
+	text = "Apply Healer Starter? Turns on Raid frames, dispel color/border highlights on Party, Raid and BG Allies, larger dispellable debuffs, ready checks and incoming heals.",
+	button1 = "Apply", button2 = CANCEL or "Cancel",
+	OnAccept = function()
+		local needReload = ns.ApplyHealerStarter()
+		if needReload then
+			ns:Print("Healer Starter applied. Reload the UI to load Raid frames.")
+			ns.Reload()
+		else
+			ns:Print("Healer Starter applied.")
+		end
+	end,
 }
 
 local declined = {}
@@ -1994,6 +2177,264 @@ local function CreateNudgePanel()
 	return p
 end
 
+-- Maps each mover key to its Options leaf page (used when right-clicking an unlocked box).
+ns.MOVER_PAGE = {
+	player = "Unit Frames > Player",
+	target = "Unit Frames > Target",
+	targettarget = "Unit Frames > Target of Target",
+	focus = "Unit Frames > Focus",
+	pet = "Unit Frames > Pet",
+	playerCastbar = "Unit Frames > Castbars",
+	targetCastbar = "Unit Frames > Castbars",
+	focusCastbar = "Unit Frames > Castbars",
+	party = "Unit Frames > Party",
+	partyTargets = "Unit Frames > Party Targets",
+	raid = "Unit Frames > Raid Frames",
+	bossFrames = "Unit Frames > Boss Frames",
+	classPower = "Unit Frames > Class Resource",
+	combatIcon = "Unit Frames > Combat Indicator",
+	combatText = "Unit Frames > Combat Indicator",
+	arena = "PvP > Arena Frames",
+	healerCC = "PvP > PvP Assist",
+	precog = "PvP > PvP Assist",
+	enemyKicks = "PvP > PvP Assist",
+	killingBlow = "PvP > PvP Assist",
+	bgEnemies = "PvP > Battleground Frames",
+	bgAllies = "PvP > Battleground Frames",
+	bgScore = "PvP > BG Score",
+	bgCapture = "PvP > BG Score",
+	bgGhost = "PvP > BG Score",
+	arenaInfo = "PvP > BG Score",
+	flagCap = "PvP > BG Score",
+	bgTimers = "PvP > BG Timers",
+	blitzMap = "PvP > Blitz Map",
+	queueInfo = "PvP > Queue Time & MMR",
+	queueEye = "PvP > Queue Time & MMR",
+	pvpRatings = "PvP > Queue Time & MMR",
+	cdbar1 = "Interface > Cooldowns",
+	cdbar2 = "Interface > Cooldowns",
+	tooltip = "Interface > Tooltip",
+	questText = "Interface > Objectives",
+	gcdHistory = "Quality of Life > GCD History & APM",
+	apm = "Quality of Life > GCD History & APM",
+	mplusTeleport = "Quality of Life > Automation",
+	missingPet = "Quality of Life > Reminders",
+	missingBuffs = "Quality of Life > Reminders",
+	soulstoneRaid = "Quality of Life > Reminders",
+}
+
+local function MoverDefaultPoint(key)
+	local d = ns.defaults
+	local u = d.units
+	if u and u[key] and u[key].point then return u[key].point end
+	local cb = key:match("^(.-)Castbar$")
+	if cb and u and u[cb] and u[cb].castbar and u[cb].castbar.point then return u[cb].castbar.point end
+	local direct = {
+		party = d.party.point, partyTargets = d.partyTargets.point, raid = d.raid.point,
+		bossFrames = d.bossFrames.point, classPower = d.classPower.point,
+		combatIcon = d.combat.point, combatText = d.combat.textPoint,
+		arena = d.arena.point, healerCC = d.arenaAssist.healerPoint,
+		precog = d.arenaAssist.precogPoint, enemyKicks = d.arenaAssist.kickPoint,
+		killingBlow = d.arenaAssist.killingBlowPoint,
+		bgEnemies = d.bgEnemies.point, bgAllies = d.bgAllies.point,
+		bgScore = d.bgWidgets.scorePoint, bgCapture = d.bgWidgets.capturePoint,
+		bgGhost = d.bgWidgets.ghostPoint, arenaInfo = d.bgWidgets.arenaPoint,
+		flagCap = d.flagCap.point, bgTimers = d.bgTimers.point, blitzMap = d.blitzMap.point,
+		queueInfo = d.queueInfo.point, queueEye = d.queueInfo.eyePoint,
+		pvpRatings = d.queueInfo.ratings.point,
+		cdbar1 = d.cooldowns.bars[1].point, cdbar2 = d.cooldowns.bars[2].point,
+		tooltip = d.tooltip.point, questText = d.objectives.questText.point,
+		gcdHistory = d.misc.gcd.point, apm = d.misc.apm.point,
+		mplusTeleport = d.misc.mplusTeleport.point,
+		missingPet = d.misc.reminders.missingPetPoint,
+		missingBuffs = d.misc.reminders.missingBuffsPoint,
+		soulstoneRaid = d.misc.reminders.soulstonePoint,
+	}
+	return direct[key]
+end
+
+-- Centers a mover horizontally ("X") or vertically ("Y") on screen.
+function ns:CenterMover(key, axis)
+	local m = ns.movers[key]
+	if not m then return end
+	local pt = m.getPoint()
+	local cx, cy = m.frame:GetCenter()
+	local ux, uy = UIParent:GetCenter()
+	local curX = (cx and ux) and math.floor(cx - ux + 0.5) or (pt and pt[2] or 0)
+	local curY = (cy and uy) and math.floor(cy - uy + 0.5) or (pt and pt[3] or 0)
+	if axis == "X" then
+		ns:SetMoverPoint(key, { "CENTER", 0, curY })
+	else
+		ns:SetMoverPoint(key, { "CENTER", curX, 0 })
+	end
+end
+
+function ns:ResetMover(key)
+	local def = MoverDefaultPoint(key)
+	if not def then return false end
+	ns:SetMoverPoint(key, { def[1], def[2], def[3] })
+	return true
+end
+
+-- Alignment grid & center crosshair shown on demand while unlocking/previewing frames.
+local function BuildGrid()
+	local g = CreateFrame("Frame", "StinkieUI_Grid", UIParent)
+	g:SetAllPoints()
+	g:SetFrameStrata("BACKGROUND")
+	g:EnableMouse(false)
+	g.lines = {}
+	function g:Draw()
+		for _, l in ipairs(self.lines) do l:Hide() end
+		local w = UIParent:GetWidth() or 1920
+		local h = UIParent:GetHeight() or 1080
+		local step = 64
+		local idx = 0
+		local function line(vertical, pos, center)
+			idx = idx + 1
+			local t = self.lines[idx]
+			if not t then
+				t = self:CreateTexture(nil, "OVERLAY")
+				self.lines[idx] = t
+			end
+			t:ClearAllPoints()
+			if center then
+				t:SetColorTexture(ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3], 0.65)
+			else
+				t:SetColorTexture(1, 1, 1, 0.14)
+			end
+			if vertical then
+				t:SetSize(center and 2 or 1, h)
+				t:SetPoint("CENTER", self, "CENTER", pos, 0)
+			else
+				t:SetSize(w, center and 2 or 1)
+				t:SetPoint("CENTER", self, "CENTER", 0, pos)
+			end
+			t:Show()
+		end
+		line(true, 0, true)
+		line(false, 0, true)
+		for x = step, math.floor(w / 2), step do
+			line(true, x, false)
+			line(true, -x, false)
+		end
+		for y = step, math.floor(h / 2), step do
+			line(false, y, false)
+			line(false, -y, false)
+		end
+	end
+	g:Hide()
+	ns.alignGrid = g
+	return g
+end
+
+function ns.SetAlignmentGrid(on)
+	ns.gridShown = on and true or false
+	local g = ns.alignGrid or BuildGrid()
+	if ns.gridShown then
+		g:Draw()
+		g:Show()
+	else
+		g:Hide()
+	end
+	if ns.moverBar and ns.moverBar.Sync then ns.moverBar:Sync() end
+end
+
+-- Floating top bar shown while frames are unlocked or Preview Mode is active.
+local function CreateMoverBar()
+	local b = CreateFrame("Frame", "StinkieUI_MoverBar", UIParent)
+	b:SetSize(596, 36)
+	b:SetPoint("TOP", UIParent, "TOP", 0, -16)
+	b:SetFrameStrata("FULLSCREEN_DIALOG")
+	b:SetClampedToScreen(true)
+	b:EnableMouse(true)
+	b:SetMovable(true)
+	b:RegisterForDrag("LeftButton")
+	b:SetScript("OnDragStart", b.StartMoving)
+	b:SetScript("OnDragStop", b.StopMovingOrSizing)
+	local bg = b:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints()
+	bg:SetColorTexture(ns.BRAND.plumDark[1], ns.BRAND.plumDark[2], ns.BRAND.plumDark[3], 0.96)
+	if ns.CreateBackdrop then ns.CreateBackdrop(b, 0) end
+
+	local title = b:CreateFontString(nil, "OVERLAY")
+	ns.SetFont(title, 12, "OUTLINE")
+	title:SetPoint("LEFT", 10, 0)
+	title:SetTextColor(ns.BRAND.cream[1], ns.BRAND.cream[2], ns.BRAND.cream[3])
+	b.title = title
+
+	local function BarBtn(label, w, x, onClick, accent)
+		local btn = CreateFrame("Button", nil, b)
+		btn:SetSize(w, 22)
+		btn:SetPoint("LEFT", b, "LEFT", x, 0)
+		btn.bg = btn:CreateTexture(nil, "BACKGROUND")
+		btn.bg:SetAllPoints()
+		btn.accent = accent
+		btn.bg:SetColorTexture(accent and ns.ACCENT[1] * 0.45 or 0.14, accent and ns.ACCENT[2] * 0.45 or 0.12, accent and ns.ACCENT[3] * 0.45 or 0.10, 1)
+		if ns.CreateBackdrop then ns.CreateBackdrop(btn, 0) end
+		btn.text = btn:CreateFontString(nil, "OVERLAY")
+		ns.SetFont(btn.text, 11, "OUTLINE")
+		btn.text:SetPoint("CENTER")
+		btn.text:SetText(label)
+		btn:SetScript("OnEnter", function(self) self.text:SetTextColor(ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3]) end)
+		btn:SetScript("OnLeave", function(self) self.text:SetTextColor(1, 1, 1) end)
+		btn:SetScript("OnClick", onClick)
+		return btn
+	end
+
+	b.doneBtn = BarBtn("Done / Lock", 86, 134, function() ns:SetLocked(true) end, true)
+	b.revertBtn = BarBtn("Revert", 64, 226, function() ns:RevertPreview() end)
+	b.revertBtn.bg:SetColorTexture(0.36, 0.13, 0.12, 1)
+	if ns.SetBorderColor then ns.SetBorderColor(b.revertBtn, 0.85, 0.30, 0.25, 1) end
+	b.revertBtn:HookScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+		GameTooltip:SetText("Revert Preview Changes", ns.BRAND.cream[1], ns.BRAND.cream[2], ns.BRAND.cream[3])
+		GameTooltip:AddLine("Put every moved frame back where it was before Preview Mode and exit Preview.", 0.88, 0.86, 0.80, true)
+		GameTooltip:Show()
+	end)
+	b.revertBtn:HookScript("OnLeave", function() GameTooltip:Hide() end)
+	b.gridBtn = BarBtn("Grid", 54, 226, function() ns.SetAlignmentGrid(not ns.gridShown) end)
+	b.centerXBtn = BarBtn("Center X", 68, 286, function()
+		if ns.selectedMover then ns:CenterMover(ns.selectedMover.key, "X") else ns:Print("Click a box first to center it.") end
+	end)
+	b.centerYBtn = BarBtn("Center Y", 68, 360, function()
+		if ns.selectedMover then ns:CenterMover(ns.selectedMover.key, "Y") else ns:Print("Click a box first to center it.") end
+	end)
+	b.resetBtn = BarBtn("Reset Box", 72, 434, function()
+		if ns.selectedMover then ns:ResetMover(ns.selectedMover.key) else ns:Print("Click a box first to reset its position.") end
+	end)
+	b.optsBtn = BarBtn("Options", 74, 512, function()
+		local page = ns.selectedMover and ns.MOVER_PAGE[ns.selectedMover.key]
+		if page and ns.OpenOptionsPage then ns.OpenOptionsPage(page) else ns:ToggleOptions() end
+	end)
+
+	function b:Sync()
+		local isPrev = ns.previewMode and true or false
+		self.title:SetText(isPrev and "|cffbfcc29PREVIEW|r MODE" or "|cffbfcc29LAYOUT|r MODE")
+		self.revertBtn:SetShown(isPrev)
+		local shift = isPrev and 70 or 0
+		self:SetWidth(596 + shift)
+		self.gridBtn:ClearAllPoints(); self.gridBtn:SetPoint("LEFT", self, "LEFT", 226 + shift, 0)
+		self.centerXBtn:ClearAllPoints(); self.centerXBtn:SetPoint("LEFT", self, "LEFT", 286 + shift, 0)
+		self.centerYBtn:ClearAllPoints(); self.centerYBtn:SetPoint("LEFT", self, "LEFT", 360 + shift, 0)
+		self.resetBtn:ClearAllPoints(); self.resetBtn:SetPoint("LEFT", self, "LEFT", 434 + shift, 0)
+		self.optsBtn:ClearAllPoints(); self.optsBtn:SetPoint("LEFT", self, "LEFT", 512 + shift, 0)
+		if ns.gridShown then
+			self.gridBtn.bg:SetColorTexture(ns.BRAND.plum[1], ns.BRAND.plum[2], ns.BRAND.plum[3], 1)
+		else
+			self.gridBtn.bg:SetColorTexture(0.14, 0.12, 0.10, 1)
+		end
+		local hasSel = ns.selectedMover ~= nil
+		local a = hasSel and 1 or 0.45
+		self.centerXBtn:SetAlpha(a)
+		self.centerYBtn:SetAlpha(a)
+		self.resetBtn:SetAlpha(a)
+	end
+
+	b:Hide()
+	ns.moverBar = b
+	return b
+end
+
 function ns:SelectMover(m)
 	local old = ns.selectedMover
 	ns.selectedMover = m
@@ -2006,6 +2447,7 @@ function ns:SelectMover(m)
 	else
 		ns.nudgePanel:Hide()
 	end
+	if ns.moverBar and ns.moverBar.Sync then ns.moverBar:Sync() end
 end
 
 local function CreateOverlay(m)
@@ -2020,6 +2462,16 @@ local function CreateOverlay(m)
 	ns.SetFont(label, 11, "OUTLINE")
 	label:SetPoint("CENTER")
 	o.label = label
+	o:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:SetText(m.label, ns.BRAND.cream[1], ns.BRAND.cream[2], ns.BRAND.cream[3])
+		GameTooltip:AddLine("Drag: move  ·  Click: select for arrow keys / Center", 0.9, 0.88, 0.82)
+		if ns.MOVER_PAGE[m.key] then
+			GameTooltip:AddLine("Right-click: open " .. ns.MOVER_PAGE[m.key], ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3])
+		end
+		GameTooltip:Show()
+	end)
+	o:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	o:SetScript("OnDragStart", function()
 		if InCombatLockdown() then return end
 		ns:SelectMover(m)
@@ -2035,7 +2487,10 @@ local function CreateOverlay(m)
 		if button == "LeftButton" then ns:SelectMover(m) end
 	end)
 	o:SetScript("OnMouseUp", function(_, button)
-		if button == "RightButton" then ns:ToggleOptions() end
+		if button == "RightButton" then
+			local page = ns.MOVER_PAGE[m.key]
+			if page and ns.OpenOptionsPage then ns.OpenOptionsPage(page) else ns:ToggleOptions() end
+		end
 	end)
 	m.overlay = o
 	return o
@@ -2067,7 +2522,10 @@ function ns:SetLocked(locked, silent)
 	end
 	if locked and ns.previewMode then
 		ns.previewMode = false
+		ns.previewSnapshot = nil
 		ApplyExtraPreviews(false)
+	elseif locked then
+		ns.previewSnapshot = nil
 	end
 	ns.unlocked = not locked
 	for _, key in ipairs(ns.moverOrder) do
@@ -2087,9 +2545,50 @@ function ns:SetLocked(locked, silent)
 			m.overlay:Hide()
 		end
 	end
-	if locked then ns:SelectMover(nil) end
+	if locked then
+		ns:SelectMover(nil)
+		if ns.gridShown then ns.SetAlignmentGrid(false) end
+		if ns.moverBar then ns.moverBar:Hide() end
+	else
+		local bar = ns.moverBar or CreateMoverBar()
+		bar:Sync()
+		bar:Show()
+	end
 	for _, fn in ipairs(ns.lockCallbacks) do fn(not locked) end
 	if not locked and not silent then ns:Print("Unlocked. Drag boxes or click one and use arrow keys. /stinkie lock when done.") end
+end
+
+local function SnapshotMovers()
+	local snap = {}
+	for _, key in ipairs(ns.moverOrder) do
+		local m = ns.movers[key]
+		if m and m.getPoint then
+			local pt = m.getPoint()
+			if type(pt) == "table" then
+				snap[key] = { pt[1], pt[2], pt[3] }
+			end
+		end
+	end
+	return snap
+end
+
+function ns:RevertPreview()
+	local snap = ns.previewSnapshot
+	if type(snap) == "table" then
+		for _, key in ipairs(ns.moverOrder) do
+			local orig = snap[key]
+			local m = ns.movers[key]
+			if orig and m and m.getPoint then
+				local cur = m.getPoint()
+				if not cur or cur[1] ~= orig[1] or cur[2] ~= orig[2] or cur[3] ~= orig[3] then
+					ns:SetMoverPoint(key, { orig[1], orig[2], orig[3] })
+				end
+			end
+		end
+	end
+	ns.previewSnapshot = nil
+	ns:SetLocked(true, true)
+	ns:Print("Preview changes reverted.")
 end
 
 function ns:SetPreviewMode(on)
@@ -2098,11 +2597,16 @@ function ns:SetPreviewMode(on)
 		ns:Print("Can't preview in combat.")
 		return
 	end
+	if on then
+		ns.previewSnapshot = SnapshotMovers()
+	else
+		ns.previewSnapshot = nil
+	end
 	ns.previewMode = on
 	ApplyExtraPreviews(on)
 	ns:SetLocked(not on, true)
 	if on then
-		ns:Print("Preview mode on. Drag any box or click one and use arrow keys. Click Preview again or /st lock when done.")
+		ns:Print("Preview mode on. Drag any box or click one and use arrow keys. Click Done / Lock to keep or Revert to undo.")
 	end
 end
 ns.lockCallbacks = {}
@@ -2351,7 +2855,8 @@ SLASH_STINKIEUI1 = "/stinkie"
 SLASH_STINKIEUI2 = "/sui"
 SLASH_STINKIEUI3 = "/st"
 SlashCmdList.STINKIEUI = function(msg)
-	msg = strlower(strtrim(msg or ""))
+	local raw = strtrim(msg or "")
+	msg = strlower(raw)
 	-- a debug command for a module that's off says so instead of poking at frames it never made
 	local needs = { quest = "questArrow", map = "blitzMap", tooltip = "tooltip", dmg = "damageText", plates = "nameplates",
 		auras = "nameplates", flags = "flagCap", ["flags reset"] = "flagCap", timers = "bgTimers", score = "matchHistory" }
@@ -2359,7 +2864,13 @@ SlashCmdList.STINKIEUI = function(msg)
 		ns:Print(ns.Modules.byId[needs[msg]].name .. " is off. Turn it on in /stinkie modules.")
 		return
 	end
-	if msg == "modules" then
+	if msg == "way" or msg:sub(1, 4) == "way " then
+		if ns.QuestArrow and ns.QuestArrow.SetWaypoint then
+			ns.QuestArrow.SetWaypoint(raw:sub(5))
+		else
+			ns:Print("Quest Marker is off. Turn it on in /stinkie modules.")
+		end
+	elseif msg == "modules" then
 		ns.Modules.Open("list")
 	elseif msg == "report" then
 		if ns.Report then ns.Report.Show() else ns.NeedsRestart() end
@@ -2381,6 +2892,8 @@ SlashCmdList.STINKIEUI = function(msg)
 		ns.BlitzMap.Debug()
 	elseif msg == "tooltip" then
 		ns.Tooltip.Debug()
+	elseif msg == "lfg" then
+		if ns.Tooltip and ns.Tooltip.DebugLFG then ns.Tooltip.DebugLFG() end
 	elseif msg == "taint" then
 		ns.PrintTaint()
 	elseif msg == "dmg" then
@@ -2493,8 +3006,8 @@ function MB.Create()
 		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
 		GameTooltip:SetText("Stinkie UI  |cff888888v" .. tostring(ns.version) .. "|r", ns.BRAND.cream[1], ns.BRAND.cream[2], ns.BRAND.cream[3])
 		GameTooltip:AddLine("Left-click: Open options", 1, 1, 1)
-		GameTooltip:AddLine("Right-click: Match History (/mh)", 1, 1, 1)
-		GameTooltip:AddLine("Middle-click: Match Stats (/mh stats)", 0.85, 0.85, 0.85)
+		GameTooltip:AddLine("Right-click: History — PvP, M+ & Raid (/sh)", 1, 1, 1)
+		GameTooltip:AddLine("Middle-click: History Stats (/sh stats)", 0.85, 0.85, 0.85)
 		GameTooltip:AddLine(c.locked and "Position locked (unlock in Options)" or "Drag: Move around minimap", 0.65, 0.65, 0.65)
 		GameTooltip:Show()
 	end)

@@ -7260,6 +7260,1815 @@ end
 check("default combatLog has enabled=false and advanced=true",
 	ns.defaults.combatLog.enabled == false and ns.defaults.combatLog.advanced == true)
 
+-- Match History deep-dive & Whole-UI ease-of-use (pre-1.0 batch)
+do
+	local H = StinkieUI_History
+	local D = H.Data
+	local R = ns.MatchRecorder
+	local oldArch = D.Archive()
+	D.SetArchive({ v = 1, dict = {}, records = {}, statNames = {} })
+
+	local baseT = 1731000000
+	local function mk3(off, res, r0, r1, map, dmg, heal)
+		return {
+			t = baseT + off, char = "Stinkie-Area52", bracket = "3v3", map = map, season = 1,
+			result = res, dur = 120, queue = 60, me = 1, team = 0, spec = 265, hero = 58,
+			rating = r0, ratingAfter = r1, mmr = r1 + 10, enemyMMR = r1,
+			players = {
+				{ name = "Stinkie-Area52", class = 9, spec = 265, team = 0, dmg = dmg, heal = heal, kb = 2, hk = 9, deaths = res == "L" and 3 or 0, rating = r0, rchg = r1 - r0, mmr = r1 + 10, role = 8, int = 4, disp = 1, dtak = 150000 },
+				{ name = "BestBud-Area52", class = 5, spec = 256, team = 0, dmg = 20000, heal = 400000, kb = 0, deaths = 0, role = 4, int = 0, disp = 7 },
+				{ name = "RivalGuy-Tichondrius", class = 8, spec = 63, team = 1, dmg = 280000, heal = 10000, kb = 1, deaths = res == "W" and 1 or 0, role = 8, int = 2, disp = 0 },
+			},
+		}
+	end
+	D.AddMatch(mk3(100, "W", 1900, 1924, "Nagrand Arena", 420000, 40000))
+	D.AddMatch(mk3(400, "W", 1924, 1952, "Nagrand Arena", 510000, 55000))
+	local mLoss1 = mk3(700, "L", 1952, 1938, "Blade's Edge Arena", 310000, 30000)
+	mLoss1.players[2].name = "OtherHeal-Area52"
+	D.AddMatch(mLoss1)
+	local mLoss2 = mk3(850, "L", 1938, 1920, "Blade's Edge Arena", 290000, 25000)
+	mLoss2.players[2].name = "OtherHeal-Area52"
+	D.AddMatch(mLoss2)
+	D.AddMatch(mk3(1000, "W", 1920, 1966, "Nagrand Arena", 480000, 50000))
+	D.AddMatch(mk3(1300, "W", 1966, 1986, "Nagrand Arena", 490000, 45000))
+	-- Blitz match for Blitz Maps & Blitz Hall of Fame
+	D.AddMatch({
+		t = baseT + 1600, char = "Stinkie-Area52", bracket = "blitz", map = "Eye of the Storm", season = 1,
+		result = "W", dur = 500, queue = 120, me = 1, team = 0, spec = 265, hero = 58,
+		rating = 1800, ratingAfter = 1840, mmr = 1850, enemyMMR = 1830,
+		players = {
+			{ name = "Stinkie-Area52", class = 9, spec = 265, team = 0, dmg = 1200000, heal = 120000, kb = 7, hk = 24, deaths = 5, role = 8, int = 6, disp = 2, dtak = 640000 },
+		},
+	})
+
+	-- Solo Shuffle match with 6 rounds for lobby scores + head-to-head
+	local shufPlayers = {
+		{ name = "Stinkie-Area52", class = 9, spec = 265, team = 0, dmg = 900000, heal = 100000, kb = 4, deaths = 1, rating = 2000, rchg = 25, mmr = 2050, role = 8 },
+		{ name = "MateA-Area52", class = 1, spec = 71, team = 0, dmg = 850000, heal = 50000, kb = 2, deaths = 1, role = 8 },
+		{ name = "HealA-Area52", class = 5, spec = 256, team = 0, dmg = 100000, heal = 1400000, kb = 0, deaths = 0, role = 4 },
+		{ name = "FoeA-Tichondrius", class = 8, spec = 63, team = 1, dmg = 820000, heal = 40000, kb = 1, deaths = 2, role = 8 },
+		{ name = "FoeB-Tichondrius", class = 4, spec = 261, team = 1, dmg = 780000, heal = 30000, kb = 1, deaths = 1, role = 8 },
+		{ name = "HealB-Tichondrius", class = 11, spec = 105, team = 1, dmg = 80000, heal = 1350000, kb = 0, deaths = 1, role = 4 },
+	}
+	D.AddMatch({
+		t = baseT + 2000, char = "Stinkie-Area52", bracket = "shuffle", map = "Ruins of Lordaeron", season = 1,
+		result = "W", rounds = 4, dur = 420, queue = 300, me = 1, team = 0, spec = 265, hero = 58,
+		rating = 2000, ratingAfter = 2025, mmr = 2050, enemyMMR = 2040,
+		players = shufPlayers, srounds = "1.70.2:3.4/1.80.2:6.5/0.65.4:3.1/1.75.4:6.2/0.90.5:3.5/1.85.5:6.2",
+	})
+	D.BuildSummaries()
+
+	-- 1. Player Head-to-Head + Rivals & Duos
+	local h2hBud = D.PlayerHeadToHead(D.summaries, "BestBud-Area52")
+	check("PlayerHeadToHead computes with/against records and shared match count",
+		h2hBud and h2hBud.withW == 4 and h2hBud.withL == 0 and h2hBud.againstG == 0 and h2hBud.matches == 4)
+	local h2hMate = D.PlayerHeadToHead(D.summaries, "MateA-Area52")
+	check("PlayerHeadToHead tracks Solo Shuffle per-round with and against pairings",
+		h2hMate and h2hMate.withW == 2 and h2hMate.withL == 0 and h2hMate.againstW == 2 and h2hMate.againstL == 2)
+	local rd = D.RivalsAndDuos(D.summaries, 3)
+	check("RivalsAndDuos finds Best Duo and Nemesis (min 3 games)",
+		rd.bestDuo and rd.bestDuo.key == "BestBud-Area52" and rd.nemesis ~= nil)
+
+	-- 2. Personal Records / Hall of Fame (Peak Rating, Peak MMR, Top HPS, spec, season, loss streak, assists, deaths, dmg taken; no Biggest Gain)
+	local recs = D.PersonalRecords(D.summaries, function() return "Affliction" end)
+	local recById = {}
+	for _, r in ipairs(recs) do recById[r.id] = r end
+	check("PersonalRecords includes Peak MMR, Top HPS, spec, season, loss streak, assists, deaths, dmg taken and omits Biggest Gain",
+		recById.gain == nil
+		and recById.peak and recById.peak.value == "2025" and recById.peak.tier == "gold" and recById.peak.sub:find("Affliction", 1, true) ~= nil
+		and recById.peakMMR and recById.peakMMR.value == "2050" and recById.peakMMR.tier == "gold" and recById.peakMMR.sub:find("Shuffle", 1, true) ~= nil
+		and recById.hps and recById.hps.summary ~= nil
+		and recById.streak and recById.streak.value == "4W" and recById.streak.sub:find("Affliction", 1, true) ~= nil and recById.streak.sub:find("Season 1", 1, true) ~= nil
+		and recById.lossStreak and recById.lossStreak.value == "2L" and recById.lossStreak.sub:find("Affliction", 1, true) ~= nil
+		and recById.dtak and recById.dtak.value == "640k"
+		and recById.hk and recById.hk.value == "24"
+		and recById.deaths and recById.deaths.value == "5")
+
+	-- 2b. Shuffle-only Hall of Fame labels streaks as Lobbies, Fastest Win sits right next to Longest Match,
+	-- and won Solo Shuffle rounds with secret enemy names still count as Enemy first deaths
+	local shufSecret = {
+		t = baseT + 2500, char = "Stinkie-Area52", bracket = "shuffle", map = "Nagrand Arena", season = 1,
+		result = "W", rounds = 4, dur = 400, me = 1, team = 0, spec = 265,
+		rating = 2025, ratingAfter = 2045, mmr = 2060,
+		players = shufPlayers,
+		-- Wins have fd=0 (enemy name was secret in Midnight), losses have fd=1 (me) and fd=5 (ally)
+		srounds = "1.70.2:3.0/1.80.2:6.0/0.65.4:3.1/1.75.4:6.0/0.90.5:3.5/1.85.5:6.0",
+	}
+	local secSum = D.Summarize(shufSecret, 99)
+	check("Won Solo Shuffle rounds with secret enemy firstDeath still count as Enemy first deaths",
+		secSum.fdEnemy == 4 and secSum.fdMe == 1 and secSum.fdAlly == 1 and secSum.fdTotal == 6)
+	local shufRecs = D.PersonalRecords({ secSum, D.summaries[1] }, function() return "Affliction" end)
+	local shufById, fastIdx, longIdx = {}, nil, nil
+	for idx, r in ipairs(shufRecs) do
+		shufById[r.id] = r
+		if r.id == "fast" then fastIdx = idx end
+		if r.id == "long" then longIdx = idx end
+	end
+	check("Shuffle Hall of Fame labels streaks as Lobbies and places Fastest Win next to Longest Match",
+		shufById.streak and shufById.streak.label:find("Lobbies", 1, true) ~= nil
+		and shufById.streak.value == "2 Lobbies"
+		and fastIdx ~= nil and longIdx == fastIdx + 1)
+
+	-- 3. Solo Shuffle lobby summary scores
+	local shufDecoded = D.Get(D.summaries[1].i)
+	local lobby = D.ShuffleLobby(shufDecoded)
+	check("D.ShuffleLobby computes each player's round W-L and with/against splits",
+		lobby and lobby[1].w == 4 and lobby[1].l == 2
+		and lobby[2].withW == 2 and lobby[2].withL == 0 and lobby[2].vsW == 2 and lobby[2].vsL == 2)
+
+	-- 4. Recap feature removed
+	check("Recap feature is removed from Data and UI", D.RecapText == nil and H.ShowRecapPopup == nil)
+
+	-- 5. UI: Match Detail lobby badges, clickable player card, Charts Records view, and OpenMatch (chat View link)
+	local win = _G.StinkieUI_MatchHistory
+	if not win then H.Toggle(); win = _G.StinkieUI_MatchHistory end
+	R.OpenMatch(baseT + 2000)
+	local det = win.detail
+	check("R.OpenMatch jumps straight to the match scoreboard (used by chat [View] link)",
+		det:IsShown() and det.summary and det.summary.t == baseT + 2000)
+	local foundLobbyBadge = false
+	for i = 1, 6 do
+		local txt = det.rows[i].cells[1]:GetText() or ""
+		if txt:find("(4-2)", 1, true) then foundLobbyBadge = true break end
+	end
+	check("Solo Shuffle Match Detail shows per-player lobby W-L badge", foundLobbyBadge)
+	-- Click a non-me player row to open the Player History card
+	local clickedRow
+	for i = 1, 6 do
+		if det.rows[i].playerName and not det.rows[i].isMe then clickedRow = det.rows[i] break end
+	end
+	clickedRow:GetScript("OnClick")(clickedRow)
+	check("Clicking a player row in Match Detail opens the head-to-head Player History card",
+		det.playerCard and det.playerCard:IsShown() and det.playerCard.playerName == clickedRow.playerName)
+	det.playerCard.viewBtn:GetScript("OnClick")(det.playerCard.viewBtn)
+	check("Clicking 'View shared matches' filters Matches to that player",
+		win.matches:IsShown() and win.activeBar.chips[1]:IsShown())
+	win.clearFilters:GetScript("OnClick")(win.clearFilters)
+
+	-- Charts -> full-width Hall of Fame (quick Blitz/Shuffle/Arena switcher, no Duo/Nemesis banner) + expandable Day & Time + Blitz Maps
+	win.tabCharts:GetScript("OnClick")(win.tabCharts)
+	win.charts.dist.btnRecords:GetScript("OnClick")(win.charts.dist.btnRecords)
+	check("Charts Hall of Fame shows 12-card grid without Duo/Nemesis highlight and quick Blitz/Shuffle/Arena switcher",
+		win.charts.dist.records:IsShown() and win.charts.dist.records.duoBtn == nil
+		and win.charts.dist.btnShuffle.text:GetText() == "Shuffle Stats"
+		and win.charts.dist.records.cards[1]:IsShown() and win.charts.dist.records.bracketBtns.blitzAll ~= nil
+		and win.charts.dist.records.cards[1].sub:GetText():find("Shuffle", 1, true) ~= nil)
+	win.charts.dist.records.bracketBtns.blitzAll:GetScript("OnClick")(win.charts.dist.records.bracketBtns.blitzAll)
+	check("Clicking Blitz pill inside Hall of Fame shows Blitz-only records (Peak 1840, capitalized Blitz)",
+		win.charts.dist.records.cards[1].val:GetText() == "1840"
+		and win.charts.dist.records.cards[1].sub:GetText():find("Blitz", 1, true) ~= nil)
+	win.charts.dist.records.bracketBtns.all:GetScript("OnClick")(win.charts.dist.records.bracketBtns.all)
+	win.charts.dist.records.cards[1]:GetScript("OnClick")(win.charts.dist.records.cards[1])
+	check("Clicking a Hall of Fame record card opens that exact match's scoreboard",
+		det:IsShown() and det.summary == recById.peak.summary)
+	det:Hide()
+	win.charts.dist.btnHeat:GetScript("OnClick")(win.charts.dist.btnHeat)
+	check("Day & Time button expands heatmap as its own full-width view",
+		win.charts.dist.heat:IsShown() and not win.charts.dist.records:IsShown())
+	win.charts.dist.btnMaps:GetScript("OnClick")(win.charts.dist.btnMaps)
+	check("Blitz Maps button shows Blitz Maps view with Eye of the Storm",
+		win.charts.dist.btnMaps.text:GetText() == "Blitz Maps" and win.charts.dist.maps:IsShown()
+		and win.charts.dist.maps.rows[1]:IsShown() and win.charts.dist.maps.rows[1].mapName == "Eye of the Storm")
+
+	-- Post-match chat announcement includes clickable [View] addon hyperlink
+	local beforePrints = #MOCK.prints
+	local oldAnn = ns.db.matchHistory.announce
+	ns.db.matchHistory.announce = true
+	R.Save(mk3(3000, "W", 2025, 2040, "Nagrand Arena", 400000, 30000))
+	ns.db.matchHistory.announce = oldAnn
+	local lastPrint = MOCK.prints[#MOCK.prints] or ""
+	check("Post-match chat announcement includes clickable [View] hyperlink",
+		#MOCK.prints > beforePrints and lastPrint:find("|Haddon:StinkieUIMH:" .. (baseT + 3000) .. "|h", 1, true) ~= nil)
+
+	D.SetArchive(oldArch)
+	flushErrors("Match History pre-1.0 features")
+end
+
+-- Whole-UI ease-of-use: Preview bar, alignment grid, Center/Reset mover, right-click jump,
+-- Reset page, Edit Mode button, and Healer Starter
+do
+	-- 1. Preview floating bar + Revert button + alignment grid + CenterMover + ResetMover + right-click options jump
+	local pMover = ns.movers.player
+	local origPt = { pMover.getPoint()[1], pMover.getPoint()[2], pMover.getPoint()[3] }
+	ns:SetPreviewMode(true)
+	check("Preview mode shows floating control bar with Revert button",
+		ns.moverBar and ns.moverBar:IsShown() and ns.moverBar.revertBtn and ns.moverBar.revertBtn:IsShown())
+	ns:SetMoverPoint("player", { "CENTER", 123, -77 })
+	ns.moverBar.revertBtn:GetScript("OnClick")(ns.moverBar.revertBtn)
+	check("Clicking Revert restores every moved frame and exits Preview mode",
+		not ns.previewMode and not ns.unlocked and not ns.moverBar:IsShown()
+		and pMover.getPoint()[1] == origPt[1] and pMover.getPoint()[2] == origPt[2] and pMover.getPoint()[3] == origPt[3])
+
+	ns:SetPreviewMode(true)
+	ns.moverBar.gridBtn:GetScript("OnClick")(ns.moverBar.gridBtn)
+	check("Grid button toggles fullscreen alignment grid and crosshair", ns.alignGrid and ns.alignGrid:IsShown())
+	ns:SelectMover(pMover)
+	ns:CenterMover("player", "X")
+	check("CenterMover centers selected mover horizontally at X=0", pMover.getPoint()[2] == 0)
+	ns:ResetMover("player")
+	check("ResetMover restores mover to default coordinates",
+		pMover.getPoint()[1] == ns.defaults.units.player.point[1] and pMover.getPoint()[2] == ns.defaults.units.player.point[2])
+	ns:SetMoverPoint("player", origPt)
+	-- Right-clicking an unlocked mover jumps straight to its Options page
+	pMover.overlay:GetScript("OnMouseUp")(pMover.overlay, "RightButton")
+	check("Right-clicking unlocked player box opens Options directly on Unit Frames > Player",
+		ns.Options.window and ns.Options.window:IsShown() and ns.Options.resetPageButton and ns.Options.resetPageButton:IsShown())
+	ns:SetLocked(true)
+	check("Locking frames hides floating control bar and alignment grid",
+		not ns.moverBar:IsShown() and not ns.alignGrid:IsShown())
+
+	-- 2. Reset page (ns.ResetSection) resets only the targeted section
+	local oldW, oldArenaW = ns.db.party.width, ns.db.arena.width
+	ns.db.party.width = 299
+	ns.db.arena.width = 277
+	ns.ResetSection({ "party" })
+	check("ns.ResetSection resets only the target section back to defaults",
+		ns.db.party.width == ns.defaults.party.width and ns.db.arena.width == 277)
+	ns.db.party.width, ns.db.arena.width = oldW, oldArenaW
+
+	-- 3. Open Edit Mode button on Action Bars page is a taint-free secure macro button
+	ns.OpenOptionsPage("Interface > Action Bars")
+	local foundEditBtn = false
+	for _, f in ipairs(MOCK.frames) do
+		if f.GetAttribute and f:GetAttribute("type") == "macro" and f:GetAttribute("macrotext") == "/editmode" then
+			foundEditBtn = true break
+		end
+	end
+	check("Open Edit Mode button uses secure /editmode macro (zero taint)", foundEditBtn)
+
+	-- 4. Healer Starter setup applies healer-friendly settings cleanly
+	local oldRaidOn, oldPartyDC, oldBGDC = ns.db.raid.enabled, ns.db.party.dispelColor, ns.db.bgAllies.dispelColor
+	ns.db.raid.enabled, ns.db.party.dispelColor, ns.db.bgAllies.dispelColor = false, false, false
+	ns.ApplyHealerStarter()
+	check("Healer Starter enables Raid frames, dispel colors/borders and larger dispellable debuffs",
+		ns.db.raid.enabled == true and ns.db.party.dispelColor == true and ns.db.party.dispelBorder == true
+		and ns.db.raid.dispelColor == true and ns.db.bgAllies.dispelColor == true and ns.db.party.dispelSize == 24)
+	ns.db.raid.enabled, ns.db.party.dispelColor, ns.db.bgAllies.dispelColor = oldRaidOn, oldPartyDC, oldBGDC
+	ns:Refresh()
+	flushErrors("Whole-UI ease-of-use features")
+end
+
+-- Mythic+ & Raid History: codec, recorders, analytics, Hall of Fame, and UI mode switching
+do
+	local H = StinkieUI_History
+	local D = H.Data
+	local R = ns.MatchRecorder
+	local C = R.Codec
+	local oldArch = D.Archive()
+	D.SetArchive({ v = 1, dict = {}, records = {}, statNames = {} })
+
+	-- 1. Codec round-trip preserves new trailing M+ & Raid fields without breaking PvP
+	local mpRec = {
+		t = 1790000100, char = "Stinkie-Area52", bracket = "mplus", map = "Ara-Kara, City of Echoes", mapID = 503,
+		dur = 1480, result = "W", rating = 2780, ratingAfter = 2825, me = 1, spec = 265, hero = 58, season = 15,
+		keyLevel = 12, upgrade = 2, par = 1800, pveDeaths = 3, affixes = "10+152+147",
+		players = {
+			{ name = "Stinkie-Area52", team = 0, class = 9, spec = 265, dmg = 9200000, heal = 420000, deaths = 0, int = 14, disp = 3, dtak = 1100000 },
+			{ name = "Tankpal-Area52", team = 0, class = 2, spec = 66, dmg = 4100000, heal = 2600000, deaths = 1, int = 22, disp = 5, dtak = 4800000 },
+			{ name = "Healpriest-Area52", team = 0, class = 5, spec = 256, dmg = 1400000, heal = 8800000, deaths = 1, int = 0, disp = 19, dtak = 900000 },
+			{ name = "Firemage-Area52", team = 0, class = 8, spec = 63, dmg = 8900000, heal = 180000, deaths = 1, int = 11, disp = 2, dtak = 950000 },
+			{ name = "Subrogue-Area52", team = 0, class = 4, spec = 261, dmg = 8600000, heal = 210000, deaths = 0, int = 16, disp = 0, dtak = 850000 },
+		},
+	}
+	local mpLine = C.Encode(mpRec)
+	local mpDec = C.Decode(mpLine)
+	check("M+ codec round-trips keyLevel, upgrade, par, pveDeaths, affixes and players",
+		mpDec and mpDec.bracket == "mplus" and mpDec.keyLevel == 12 and mpDec.upgrade == 2
+		and mpDec.par == 1800 and mpDec.pveDeaths == 3 and mpDec.affixes == "10+152+147"
+		and #mpDec.players == 5 and mpDec.players[1].int == 14 and mpDec.players[3].disp == 19)
+
+	local raidRec = {
+		t = 1790005000, char = "Stinkie-Area52", bracket = "raid-heroic", map = "Liberation of Undermine", mapID = 2769,
+		dur = 342, result = "W", me = 1, spec = 265, hero = 58, season = 15, boss = "Chrome King Gallywix", pveDeaths = 2,
+		players = {
+			{ name = "Stinkie-Area52", team = 0, class = 9, spec = 265, dmg = 6400000, heal = 210000, deaths = 0, int = 4, disp = 1, dtak = 680000 },
+			{ name = "Tankpal-Area52", team = 0, class = 2, spec = 66, dmg = 2800000, heal = 1700000, deaths = 0, int = 9, disp = 2, dtak = 3200000 },
+			{ name = "Healpriest-Area52", team = 0, class = 5, spec = 256, dmg = 950000, heal = 7200000, deaths = 1, int = 0, disp = 12, dtak = 540000 },
+			{ name = "Firemage-Area52", team = 0, class = 8, spec = 63, dmg = 6100000, heal = 110000, deaths = 1, int = 3, disp = 0, dtak = 610000 },
+		},
+	}
+	local raidDec = C.Decode(C.Encode(raidRec))
+	check("Raid codec round-trips difficulty bracket, boss name, pveDeaths and roster",
+		raidDec and raidDec.bracket == "raid-heroic" and raidDec.boss == "Chrome King Gallywix"
+		and raidDec.pveDeaths == 2 and #raidDec.players == 4)
+
+	-- 2. RememberMMR ignores PvE records so QueueInfo MMR is never polluted
+	local mmrStore = ns.db.queueInfo.mmrByKey or {}
+	local beforeMPlus = mmrStore["Stinkie-Area52:mplus:265"]
+	R.RememberMMR(mpRec)
+	check("RememberMMR skips Mythic+ and Raid brackets",
+		(ns.db.queueInfo.mmrByKey or {})["Stinkie-Area52:mplus:265"] == beforeMPlus)
+
+	-- 3. Populate archive with PvP, M+ and Raid entries and verify analytics + mode isolation
+	D.AddMatch({
+		t = 1790000000, char = "Stinkie-Area52", bracket = "2v2", map = "Nagrand Arena",
+		dur = 180, result = "W", rating = 1900, ratingAfter = 1915, mmr = 1920, me = 1, spec = 265, hero = 58, season = 15,
+		players = {
+			{ name = "Stinkie-Area52", team = 0, class = 9, spec = 265, dmg = 500000, heal = 40000, kb = 1, deaths = 0 },
+			{ name = "Enemy-Area52", team = 1, class = 1, spec = 71, dmg = 420000, heal = 20000, kb = 0, deaths = 1 },
+		},
+	})
+	D.AddMatch(mpRec)
+	D.AddMatch({
+		t = 1790002200, char = "Stinkie-Area52", bracket = "mplus", map = "The Stonevault", mapID = 501,
+		dur = 2110, result = "L", rating = 2825, ratingAfter = 2825, me = 1, spec = 265, hero = 58, season = 15,
+		keyLevel = 13, upgrade = 0, par = 1980, pveDeaths = 11,
+		players = mpRec.players,
+	})
+	D.AddMatch({
+		t = 1790003800, char = "Stinkie-Area52", bracket = "mplus", map = "Ara-Kara, City of Echoes", mapID = 503,
+		dur = 1410, result = "W", rating = 2825, ratingAfter = 2870, me = 1, spec = 265, hero = 58, season = 15,
+		keyLevel = 13, upgrade = 1, par = 1800, pveDeaths = 0,
+		players = mpRec.players,
+	})
+	D.AddMatch({
+		t = 1790004200, char = "Stinkie-Area52", bracket = "raid-heroic", map = "Liberation of Undermine", mapID = 2769,
+		dur = 220, result = "L", me = 1, spec = 265, hero = 58, season = 15, boss = "Chrome King Gallywix", pveDeaths = 14,
+		players = raidRec.players,
+	})
+	D.AddMatch(raidRec)
+	D.AddMatch({
+		t = 1790006000, char = "Stinkie-Area52", bracket = "raid-mythic", map = "Liberation of Undermine", mapID = 2769,
+		dur = 415, result = "W", me = 1, spec = 265, hero = 58, season = 15, boss = "Vexie and the Geargrinders", pveDeaths = 3,
+		players = raidRec.players,
+	})
+	D.BuildSummaries()
+
+	local pvpOnly = D.Filter(D.summaries, { mode = "pvp" })
+	local mpOnly = D.Filter(D.summaries, { mode = "mplus" })
+	local raidOnly = D.Filter(D.summaries, { mode = "raid" })
+	check("Mode filtering cleanly isolates PvP (1), Mythic+ (3) and Raid (3)",
+		#pvpOnly == 1 and #mpOnly == 3 and #raidOnly == 3)
+	check("M+ keyMin filter filters +13 and up", #D.Filter(D.summaries, { mode = "mplus", keyMin = 13 }) == 2)
+	check("Raid boss filter isolates pulls on one boss",
+		#D.Filter(D.summaries, { mode = "raid", boss = "Chrome King Gallywix" }) == 2)
+
+	local kd = D.KeyLevelDist(mpOnly)
+	check("KeyLevelDist computes timed rate, best key, deathless count and levels",
+		kd.total == 3 and kd.timed == 2 and kd.depleted == 1 and kd.bestKey == 13 and kd.zeroDeath == 1 and #kd.levels == 2)
+
+	local bp = D.BossProgress(raidOnly)
+	check("BossProgress computes kills, wipes, fastest kill and best DPS per boss",
+		#bp == 2 and bp[1].boss == "Chrome King Gallywix" and bp[1].pulls == 2 and bp[1].kills == 1
+		and bp[1].wipes == 1 and bp[1].fastestKill == 342 and bp[1].bestDPS > 0)
+
+	local mpRecs = D.PersonalRecords(mpOnly, nil, "mplus")
+	local mpIds = {}
+	for _, r in ipairs(mpRecs) do mpIds[r.id] = r end
+	check("Mythic+ Hall of Fame includes Peak M+ Score, Highest Key Timed (+13), Deathless Key and Bloodiest Key",
+		mpIds.peak and mpIds.peak.value == "2870"
+		and mpIds.highKey and mpIds.highKey.value == "+13 (+1)"
+		and mpIds.cleanKey and mpIds.cleanKey.label == "Deathless Key"
+		and mpIds.bloodyKey and mpIds.bloodyKey.value == "11 Deaths")
+
+	local raidRecs = D.PersonalRecords(raidOnly, nil, "raid")
+	local raidIds = {}
+	for _, r in ipairs(raidRecs) do raidIds[r.id] = r end
+	check("Raid Hall of Fame includes Highest Kill (Mythic), Top Boss DPS and Fastest Boss Kill",
+		raidIds.highDiff and raidIds.highDiff.value == "Mythic"
+		and raidIds.dps and raidIds.fast and raidIds.fast.value == "5:42")
+
+	check("MatchSummaryText formats M+ and Raid summaries cleanly",
+		D.MatchSummaryText(mpRec):find("Mythic+ +12", 1, true) ~= nil
+		and D.MatchSummaryText(raidRec):find("Heroic Chrome King Gallywix", 1, true) ~= nil)
+
+	-- 4. UI mode switching across Runs/Bosses, Stats, Charts, Detail and OpenMatch
+	H.Toggle("matches", "mplus")
+	local win = _G.StinkieUI_MatchHistory
+	check("Opening History in Mythic+ mode shows Runs tab, M+ Stats label, and +13 row",
+		win and win:IsShown() and win.tabMatches.text:GetText() == "Runs"
+		and win.tabStats.text:GetText() == "M+ Stats"
+		and win.matches.rows[1]:IsShown() and win.matches.rows[1].cells[2]:GetText():find("+13", 1, true) ~= nil)
+	win.matches.rows[1]:GetScript("OnClick")(win.matches.rows[1])
+	check("M+ detail scoreboard shows Party Total and hides PvP talents",
+		win.detail:IsShown() and win.detail.teamTotals[1]:IsShown()
+		and win.detail.line2:GetText():find("PvP talents", 1, true) == nil)
+	win.tabStats:GetScript("OnClick")(win.tabStats)
+	check("M+ Stats tab renders Timed % header and dungeon rows",
+		win.stats:IsShown() and win.stats.headers[3].label == "Timed %" and win.stats.rows[1]:IsShown())
+	win.tabCharts:GetScript("OnClick")(win.tabCharts)
+	check("M+ Charts tab renders Hall of Fame, Key Levels and Dungeons views cleanly",
+		win.charts:IsShown() and win.charts.dist.records:IsShown() and win.charts.dist.records.cards[1]:IsShown())
+	win.charts.dist.btnShuffle:GetScript("OnClick")(win.charts.dist.btnShuffle)
+	check("M+ Key Levels button shows stacked key-level histogram and 6 summary boxes",
+		win.charts.dist.keys:IsShown() and win.charts.dist.keys.statBoxes[2].val:GetText() == "+13")
+	win.charts.dist.btnMaps:GetScript("OnClick")(win.charts.dist.btnMaps)
+	check("M+ Dungeons button shows dungeon timed-% bars",
+		win.charts.dist.maps:IsShown() and win.charts.dist.maps.rows[1]:IsShown())
+
+	H.SetMode("raid")
+	check("Switching to Raid mode updates tabs to Bosses / Raid Stats and Boss Progress chart",
+		win.tabMatches.text:GetText() == "Bosses" and win.tabStats.text:GetText() == "Raid Stats"
+		and win.charts.dist.btnMaps.text:GetText() == "Boss Progress" and not win.charts.dist.btnShuffle:IsShown())
+	win.charts.dist.btnMaps:GetScript("OnClick")(win.charts.dist.btnMaps)
+	check("Raid Boss Progress shows boss rows with kill/wipe breakdown",
+		win.charts.dist.maps:IsShown() and win.charts.dist.maps.rows[1]:IsShown()
+		and win.charts.dist.maps.rows[1].drillKey == "Chrome King Gallywix")
+	win.tabStats:GetScript("OnClick")(win.tabStats)
+	check("Raid Stats tab renders Kill % header and boss rows",
+		win.stats:IsShown() and win.stats.headers[3].label == "Kill %" and win.stats.rows[1]:IsShown())
+
+	-- OpenMatch auto-switches mode when clicking a [View] link for a Raid or M+ timestamp
+	H.SetMode("pvp")
+	H.OpenMatch(1790005000)
+	check("OpenMatch auto-switches to Raid mode and opens the boss pull scoreboard",
+		win.detail:IsShown() and win.tabMatches.text:GetText() == "Bosses"
+		and win.detail.title:GetText():find("Chrome King Gallywix", 1, true) ~= nil)
+	win.detail:Hide()
+	H.SetMode("pvp")
+
+	-- 5. Live recorder helpers (RecordMPlus / RecordRaid) save properly with mocked Blizzard APIs
+	local oldSaved = #D.Archive().records
+	local oldAnn = ns.db.matchHistory.announce
+	local oldInst = _G.GetInstanceInfo
+	ns.db.matchHistory.announce = true
+	_G.GetInstanceInfo = function() return "Liberation of Undermine", "raid", 15, "Heroic", 20, 0, false, 2769 end
+	R.RecordRaid(2920, "One-Armed Bandit", 15, 20, 1)
+	check("RecordRaid saves a Heroic kill and prints clickable [View] line",
+		#D.Archive().records == oldSaved + 1
+		and (MOCK.prints[#MOCK.prints] or ""):find("Raid saved: Heroic One-Armed Bandit", 1, true) ~= nil
+		and (MOCK.prints[#MOCK.prints] or ""):find("|Haddon:StinkieUIMH:", 1, true) ~= nil)
+	ns.db.matchHistory.raidWipes = false
+	R.RecordRaid(2920, "One-Armed Bandit", 15, 20, 0)
+	check("RecordRaid skips wipes when raidWipes option is off", #D.Archive().records == oldSaved + 1)
+	ns.db.matchHistory.raidWipes = true
+
+	_G.GetInstanceInfo = function() return "The Stonevault", "party", 8, "Mythic Keystone", 5, 0, false, 2652 end
+	R.RecordMPlus({ mapChallengeModeID = 501, level = 11, time = 1520000, onTime = true, keystoneUpgradeLevels = 2, newOverallDungeonScore = 2910 })
+	check("RecordMPlus saves a timed keystone and prints clickable [View] line",
+		#D.Archive().records == oldSaved + 2
+		and (MOCK.prints[#MOCK.prints] or ""):find("M+ saved: +11", 1, true) ~= nil
+		and (MOCK.prints[#MOCK.prints] or ""):find("|Haddon:StinkieUIMH:", 1, true) ~= nil)
+	_G.GetInstanceInfo = oldInst
+	ns.db.matchHistory.announce = oldAnn
+
+	-- 6. History polish: /sh command, boxed mode selector, lastMode persistence, compact count, Reset button in page panel, M+ combat log on dungeon entry
+	check("/sh and /mh both open History", _G.SLASH_STINKIEMH1 == "/sh" and _G.SLASH_STINKIEMH2 == "/mh")
+	H.SetMode("mplus")
+	check("History persists lastMode in archive window state and boxes mode buttons",
+		D.Archive().window and D.Archive().window.lastMode == "mplus"
+		and win.modeBox ~= nil and win.count:GetText() == "4 runs")
+	H.SetMode("pvp")
+
+	-- Reset this Page to Defaults lives at the bottom of the page panel (not nav) with confirm dialog
+	ns.OpenOptionsPage("Unit Frames > Player")
+	local rb = ns.Options.resetPageButton
+	check("Reset this Page to Defaults button is inside the page panel with updated text",
+		rb ~= nil and rb.text:GetText() == "Reset this Page to Defaults" and rb:GetParent() ~= ns.Options.window)
+	ns.OpenOptionsPage("General")
+	check("General page has no Reset this Page button", ns.Options.resetPageButton == nil)
+
+	-- CombatLog starts logging for Mythic+ as soon as you enter a Mythic dungeon (difficulty 23)
+	local oldInInst, oldInstInfo = _G.IsInInstance, _G.GetInstanceInfo
+	_G.IsInInstance = function() return true, "party" end
+	_G.GetInstanceInfo = function() return "The Stonevault", "party", 23, "Mythic", 5, 0, false, 2652 end
+	check("CombatLog MatchType treats entering a Mythic dungeon (diff 23) as mplus",
+		ns.CombatLog.MatchType() == "mplus")
+	_G.IsInInstance, _G.GetInstanceInfo = oldInInst, oldInstInfo
+
+	D.SetArchive(oldArch)
+	flushErrors("Mythic+ & Raid History")
+end
+
+-- Tooltip Mythic+ score & season best dungeon runs (player units + Premade Groups)
+do
+	local T = ns.Tooltip
+	local c = ns.db.tooltip
+	local oldPI, oldCM, oldLFG = _G.C_PlayerInfo, _G.C_ChallengeMode, _G.C_LFGList
+	local oldShift = _G.IsShiftKeyDown
+	local mapNames = { [503] = "Ara-Kara, City of Echoes", [501] = "The Stonevault", [505] = "The Dawnbreaker" }
+	_G.C_ChallengeMode = {
+		GetMapTable = function() return { 503, 501, 505 } end,
+		GetMapUIInfo = function(id) return mapNames[id], id, 1800 end,
+		GetDungeonScoreRarityColor = function() return { r = 0.64, g = 0.21, b = 0.93 } end,
+		GetKeystoneLevelRarityColor = function() return { r = 1, g = 0.5, b = 0 } end,
+	}
+	_G.C_PlayerInfo = {
+		GetPlayerMythicPlusRatingSummary = function(unit)
+			if unit == "target" then
+				return {
+					currentSeasonScore = 2845,
+					runs = {
+						{ challengeModeID = 501, bestRunLevel = 12, finishedSuccess = false, mapScore = 315 },
+						{ challengeModeID = 503, bestRunLevel = 13, finishedSuccess = true, mapScore = 365 },
+					},
+				}
+			end
+			return { currentSeasonScore = 0, runs = {} }
+		end,
+	}
+	local data = T.BuildPlayerMPlus("target")
+	check("BuildPlayerMPlus returns score and all season dungeons sorted highest key first with unrun at bottom",
+		data and data.score == 2845 and #data.runs == 3
+		and data.runs[1].name == "Ara-Kara, City of Echoes" and data.runs[1].level == 13 and data.runs[1].timed == true
+		and data.runs[2].name == "The Stonevault" and data.runs[2].level == 12 and data.runs[2].timed == false
+		and data.runs[3].name == "The Dawnbreaker" and data.runs[3].level == 0)
+	check("BuildPlayerMPlus skips players with 0 score and no runs", T.BuildPlayerMPlus("focus") == nil)
+
+	local lines = {}
+	local fakeTT = {
+		AddLine = function(_, l) lines[#lines + 1] = { l } end,
+		AddDoubleLine = function(_, l, r) lines[#lines + 1] = { l, r } end,
+		Show = function() end,
+	}
+	T.AddPlayerMPlusLines(fakeTT, "target")
+	check("AddPlayerMPlusLines outputs M+ Score plus all 3 current-season dungeon lines without per-run points",
+		#lines == 4 and lines[1][1] == "Mythic+ Score" and lines[1][2] == "2845"
+		and lines[2][1]:find("Ara-Kara", 1, true) ~= nil and lines[2][2]:find("+13", 1, true) ~= nil
+		and lines[2][2]:find("365", 1, true) == nil
+		and lines[3][2]:find("(dep)", 1, true) ~= nil and lines[4][2]:find("-", 1, true) ~= nil)
+
+	-- Hold Shift option hides dungeon runs silently until Shift is held (no "Hold Shift..." hint line)
+	c.mplusShift = true
+	_G.IsShiftKeyDown = function() return false end
+	lines = {}
+	T.AddPlayerMPlusLines(fakeTT, "target")
+	check("mplusShift hides dungeon list without adding a hint line until Shift is held",
+		#lines == 1 and lines[1][1] == "Mythic+ Score")
+	c.mplusShift = false
+
+	-- Premade Groups: M+ listing tooltips skip duplicate bottom score; applicant tooltips show Best & Highest Key
+	_G.C_LFGList = {
+		GetActivityInfoTable = function(id)
+			if id == 1284 then return { categoryID = 2 } end -- Dungeons
+			if id == 6 then return { categoryID = 4 } end -- Arenas
+			if id == 900 then return { categoryID = 3 } end -- Raids
+			return { categoryID = 6 } -- Custom
+		end,
+		GetSearchResultInfo = function()
+			return {
+				activityIDs = { 1284 },
+				leaderOverallDungeonScore = 2910,
+				leaderDungeonScoreInfo = { mapName = "Ara-Kara, City of Echoes", bestRunLevel = 13, finishedSuccess = true, mapScore = 368 },
+			}
+		end,
+		GetActiveEntryInfo = function() return { activityIDs = { 1284 } } end,
+		GetApplicantDungeonScoreForListing = function()
+			return { mapName = "The Stonevault", bestRunLevel = 12, finishedSuccess = true, mapScore = 345 }
+		end,
+		GetApplicantBestDungeonScore = function()
+			return { mapName = "Ara-Kara, City of Echoes", bestRunLevel = 14, finishedSuccess = true, mapScore = 382 }
+		end,
+	}
+	lines = {}
+	T.AddLFGSearchLines(fakeTT, 42)
+	check("AddLFGSearchLines does not duplicate Blizzard's M+ rating at the bottom of Dungeon listing tooltips",
+		#lines == 0)
+
+	lines = {}
+	T.AddLFGApplicantLines(fakeTT, 7, 1)
+	check("AddLFGApplicantLines appends Best (this dungeon) and Highest Key (season)",
+		#lines == 4 and lines[3][1]:find("The Stonevault", 1, true) ~= nil and lines[3][2]:find("+12", 1, true) ~= nil
+		and lines[4][1]:find("Highest Key", 1, true) ~= nil and lines[4][2]:find("+14", 1, true) ~= nil)
+
+	c.mplusLFG = false
+	lines = {}
+	T.AddLFGSearchLines(fakeTT, 42)
+	T.AddLFGApplicantLines(fakeTT, 7, 1)
+	check("mplusLFG=false suppresses Premade Groups M+ lines", #lines == 0)
+	c.mplusLFG = true
+
+	-- PvP ratings on player tooltips (self + inspected other players) and Premade Groups
+	local oldPR, oldIA, oldPD, oldCanI, oldNotI, oldUIU, oldUG = _G.GetPersonalRatedInfo, _G.GetInspectArenaData, _G.C_PaperDollInfo, _G.CanInspect, _G.NotifyInspect, _G.UnitIsUnit, _G.UnitGUID
+	_G.GetPersonalRatedInfo = function(idx)
+		if idx == 9 then return 2180, 2210, 2180, 30, 21 end -- BG Blitz
+		if idx == 7 then return 2415, 2415, 2415, 96, 58 end -- Solo Shuffle
+		if idx == 2 then return 1920, 1950, 1920, 40, 24 end -- 3v3
+		return 0, 0, 0, 0, 0
+	end
+	_G.UnitIsUnit = function(u, b) return u == "player" and b == "player" end
+	_G.IsShiftKeyDown = function() return false end
+	lines = {}
+	T.AddPlayerPvPLines(fakeTT, "player")
+	check("AddPlayerPvPLines shows own rated brackets sorted highest first and hides W-L until Shift by default",
+		#lines == 4 and lines[1][1] == "PvP Ratings"
+		and lines[2][1]:find("Solo Shuffle", 1, true) ~= nil and lines[2][2]:find("2415", 1, true) ~= nil
+		and lines[3][1]:find("BG Blitz", 1, true) ~= nil and lines[3][2]:find("21-9", 1, true) == nil
+		and lines[4][1]:find("3v3", 1, true) ~= nil)
+	_G.IsShiftKeyDown = function() return true end
+	lines = {}
+	T.AddPlayerPvPLines(fakeTT, "player")
+	check("Holding Shift reveals PvP win-loss record on player tooltip",
+		#lines == 4 and lines[3][2]:find("21-9", 1, true) ~= nil)
+	_G.IsShiftKeyDown = function() return false end
+
+	-- Other player inspect + cache (never interferes while InspectFrame is open)
+	T.ClearPvPCache()
+	local inspectedUnit
+	local oldInspectShown = _G.InspectFrame and _G.InspectFrame:IsShown()
+	_G.UnitGUID = function(u) return u == "target" and "Player-1234-ABCD" or "Player-0000-SELF" end
+	_G.CanInspect = function() return true end
+	_G.NotifyInspect = function(u) inspectedUnit = u end
+	_G.C_PaperDollInfo = {
+		GetInspectRatedSoloShuffleData = function() return { rating = 2310, roundsWon = 44, roundsPlayed = 72 } end,
+		GetInspectRatedBGBlitzData = function() return { rating = 2140, gamesWon = 18, gamesPlayed = 26 } end,
+		GetInspectRatedBGData = function() return { rating = 0, won = 0, played = 0 } end,
+	}
+	_G.GetInspectArenaData = function(idx) if idx == 2 then return 2010, 50, 31 end return 0, 0, 0 end
+	if _G.InspectFrame then _G.InspectFrame:Show() end
+	T.AddPlayerPvPLines(fakeTT, "target")
+	check("Skips NotifyInspect while InspectFrame is open", inspectedUnit == nil)
+	if _G.InspectFrame then _G.InspectFrame:Hide() end
+	lines = {}
+	T.AddPlayerPvPLines(fakeTT, "target")
+	check("Hovering uncached other player triggers NotifyInspect once", inspectedUnit == "target")
+	T.OnInspectPvP(nil, true)
+	lines = {}
+	T.AddPlayerPvPLines(fakeTT, "target")
+	check("Cached inspect PvP ratings render immediately on next hover sorted highest first",
+		#lines == 4 and lines[2][1]:find("Solo Shuffle", 1, true) ~= nil and lines[2][2]:find("2310", 1, true) ~= nil
+		and lines[3][1]:find("BG Blitz", 1, true) ~= nil and lines[4][1]:find("3v3", 1, true) ~= nil)
+	if _G.InspectFrame and oldInspectShown then _G.InspectFrame:Show() end
+
+	-- Premade Groups PvP listings & applicants
+	_G.C_LFGList.GetSearchResultInfo = function()
+		return { activityIDs = { 6 }, leaderPvpRatingInfo = { rating = 2420, activityName = "3v3 Arena" } }
+	end
+	_G.C_LFGList.GetApplicantPvpRatingInfoForListing = function()
+		return { rating = 2150, activityName = "3v3 Arena" }
+	end
+	c.mplusLFG = false
+	lines = {}
+	T.AddLFGSearchLines(fakeTT, 99)
+	check("AddLFGSearchLines appends Leader PvP Rating and rank title in Premade Groups",
+		#lines == 3 and lines[2][1] == "PvP (Current Season)"
+		and lines[3][1]:find("3v3 Arena", 1, true) ~= nil and lines[3][2]:find("2420 (Elite)", 1, true) ~= nil)
+	lines = {}
+	T.AddLFGApplicantLines(fakeTT, 7, 1)
+	check("AddLFGApplicantLines appends Applicant PvP Rating and rank title in Premade Groups",
+		#lines == 3 and lines[3][2]:find("2150 (Duelist)", 1, true) ~= nil)
+	c.pvpLFG = false
+	lines = {}
+	T.AddLFGSearchLines(fakeTT, 99)
+	T.AddLFGApplicantLines(fakeTT, 7, 1)
+	check("pvpLFG=false suppresses Premade Groups PvP lines", #lines == 0)
+	c.mplusLFG, c.pvpLFG = true, true
+	T.ClearPvPCache()
+
+	_G.GetPersonalRatedInfo, _G.GetInspectArenaData, _G.C_PaperDollInfo, _G.CanInspect, _G.NotifyInspect, _G.UnitIsUnit, _G.UnitGUID = oldPR, oldIA, oldPD, oldCanI, oldNotI, oldUIU, oldUG
+	_G.C_PlayerInfo, _G.C_ChallengeMode, _G.C_LFGList, _G.IsShiftKeyDown = oldPI, oldCM, oldLFG, oldShift
+	flushErrors("Tooltip Mythic+ & PvP score & Premade Groups")
+end
+
+-- Premade Groups inline badge, Auto-insert keystone, !keys responder, Dispel preview, History role filter
+do
+	-- 1. Premade Groups inline rating badge: Dungeons = M+ score, Arenas = listed bracket rating (via leaderPvpRatingInfo or GetSearchResultLeaderInfo), Raids/Custom = hidden
+	local T = ns.Tooltip
+	local oldLFG = _G.C_LFGList
+	_G.C_LFGList = {
+		GetActivityInfoTable = function(id)
+			if id == 101 then return { categoryID = 2 } end -- Dungeons
+			if id == 201 then return { categoryID = 4, isArenaActivity = true } end -- Arenas
+			if id == 202 then return { categoryID = 4, isArenaActivity = true } end -- Arenas (via LeaderInfo)
+			if id == 301 then return { categoryID = 3 } end -- Raids
+			return { categoryID = 6 } -- Custom
+		end,
+		GetSearchResultInfo = function(id)
+			if id == 1 then return { activityIDs = { 101 }, leaderOverallDungeonScore = 3050, leaderPvpRatingInfo = { rating = 2100 } } end
+			if id == 2 then return { activityIDs = { 201 }, leaderOverallDungeonScore = 2500, leaderPvpRatingInfo = { rating = 2425 } } end
+			if id == 5 then return { activityIDs = { 202 } } end
+			if id == 3 then return { activityIDs = { 301 }, leaderOverallDungeonScore = 3100 } end
+			if id == 4 then return { activityIDs = { 401 }, leaderOverallDungeonScore = 2900 } end
+			return {}
+		end,
+		GetSearchResultLeaderInfo = function(id)
+			if id == 5 then return { pvpRating = 2280 } end
+			if id == 3 then return { specName = "Affliction", className = "Warlock", classFilename = "WARLOCK" } end
+			return nil
+		end,
+		GetSearchResultEncounterInfo = function(id)
+			if id == 3 then return { "Vexie", "Cauldron of Carnage" } end
+			return nil
+		end,
+	}
+	local entry = CreateFrame("Button", nil, UIParent)
+	entry.resultID = 1
+	T.UpdateLFGSearchEntry(entry)
+	local b = T.lfgBadges[entry]
+	check("Premade Group inline badge renders M+ score on Dungeons tab in weak-keyed table",
+		b ~= nil and b:IsShown() and b:GetText() == "3050" and entry.SUIBadge == nil)
+	entry.resultID = 2
+	T.UpdateLFGSearchEntry(entry)
+	check("Premade Group inline badge shows Arena bracket rating (not M+ score) on Arenas tab",
+		b:IsShown() and b:GetText() == "2425")
+	entry.resultID = 5
+	T.UpdateLFGSearchEntry(entry)
+	check("Premade Group inline badge falls back to GetSearchResultLeaderInfo PvP rating on Arenas tab",
+		b:IsShown() and b:GetText() == "2280")
+	entry.resultID = 3
+	T.UpdateLFGSearchEntry(entry)
+	check("Premade Group inline badge stays hidden on Raids tab", not b:IsShown())
+	entry.resultID = 4
+	T.UpdateLFGSearchEntry(entry)
+	check("Premade Group inline badge stays hidden on Custom/Questing tabs", not b:IsShown())
+
+	-- Premade Groups > Raids tooltip stays untouched (no redundant leader info)
+	local rlines = {}
+	local fakeRaidTT = {
+		AddLine = function(_, l) rlines[#rlines + 1] = { l } end,
+		AddDoubleLine = function(_, l, r) rlines[#rlines + 1] = { l, r } end,
+		Show = function() end,
+	}
+	T.AddLFGSearchLines(fakeRaidTT, 3)
+	check("Premade Groups Raids tooltip adds no extra lines", #rlines == 0)
+
+	entry.resultID = 1
+	ns.db.tooltip.lfgBadges = false
+	T.UpdateLFGSearchEntry(entry)
+	check("lfgBadges=false hides Premade Group inline badge", not b:IsShown())
+	ns.db.tooltip.lfgBadges = true
+	_G.C_LFGList = oldLFG
+
+	-- 1b. Seasonal PvP Title Progress on ConquestFrame (compact x/100, x/25, x/50 without title text)
+	local AA = ns.ArenaAssist
+	AA.ClearConquestCache()
+	local oldCatList, oldCatInfo, oldCatNum, oldAchInfo, oldNumCrit, oldCritInfo =
+		_G.GetCategoryList, _G.GetCategoryInfo, _G.GetCategoryNumAchievements, _G.GetAchievementInfo, _G.GetAchievementNumCriteria, _G.GetAchievementCriteriaInfo
+	local oldCF, oldTitle, oldPvP = _G.ConquestFrame, _G.PVEFrameTitleText, _G.C_PvP
+	_G.PVEFrameTitleText = { GetText = function() return "Player vs. Player (Midnight Season 2)" end }
+	local fakeAchs = {
+		[40100] = { name = "Legend: Midnight Season 1", completed = true, cur = 100, req = 100 },
+		[41100] = { name = "Legend: Midnight Season 2", completed = true, cur = 100, req = 100 },
+		[41101] = { name = "Strategist: Midnight Season 2", completed = false, cur = 19, req = 25 },
+		[41102] = { name = "Gladiator: Midnight Season 2", completed = false, cur = 0, req = 50 },
+	}
+	local catListIds = { 40100, 41100, 41101, 41102 }
+	_G.GetCategoryList = function() return { 15270 } end
+	_G.GetCategoryInfo = function() return "Player vs. Player", 81 end
+	_G.GetCategoryNumAchievements = function() return #catListIds end
+	_G.GetAchievementInfo = function(a, bIdx)
+		local id = bIdx and catListIds[bIdx] or a
+		local rec = fakeAchs[id]
+		if not rec then return nil end
+		return id, rec.name, 0, rec.completed
+	end
+	_G.GetAchievementNumCriteria = function() return 1 end
+	_G.GetAchievementCriteriaInfo = function(id)
+		local rec = fakeAchs[id]
+		return "Wins above 2400", 0, rec.completed, rec.cur, rec.req
+	end
+	local cf = CreateFrame("Frame", nil, UIParent)
+	local function makeRatedBtn(br)
+		local fb = CreateFrame("Button", nil, cf)
+		fb.bracketIndex = br
+		fb.CurrentRating = fb:CreateFontString(nil, "OVERLAY")
+		return fb
+	end
+	cf.RatedSoloShuffle = makeRatedBtn(7)
+	cf.RatedBGBlitz = makeRatedBtn(9)
+	cf.Arena3v3 = makeRatedBtn(2)
+	_G.ConquestFrame = cf
+	AA.UpdateConquestProgress()
+	local lShuf = AA.conquestLabels[cf.RatedSoloShuffle]
+	local lBlitz = AA.conquestLabels[cf.RatedBGBlitz]
+	local l3v3 = AA.conquestLabels[cf.Arena3v3]
+	check("ConquestFrame shows compact small numbers only (100/100, 19/25, 0/50) without title words",
+		lShuf and lShuf:IsShown() and lShuf:GetText():find("100/100", 1, true) ~= nil and lShuf:GetText():find("Legend", 1, true) == nil
+		and lBlitz and lBlitz:IsShown() and lBlitz:GetText():find("19/25", 1, true) ~= nil and lBlitz:GetText():find("Strategist", 1, true) == nil
+		and l3v3 and l3v3:IsShown() and l3v3:GetText():find("0/50", 1, true) ~= nil and l3v3:GetText():find("Gladiator", 1, true) == nil)
+	ns.db.arenaAssist.conquestProgress = false
+	AA.UpdateConquestProgress()
+	check("conquestProgress=false hides seasonal PvP title progress labels",
+		not lShuf:IsShown() and not lBlitz:IsShown() and not l3v3:IsShown())
+	ns.db.arenaAssist.conquestProgress = true
+	AA.ClearConquestCache()
+	_G.GetCategoryList, _G.GetCategoryInfo, _G.GetCategoryNumAchievements, _G.GetAchievementInfo, _G.GetAchievementNumCriteria, _G.GetAchievementCriteriaInfo =
+		oldCatList, oldCatInfo, oldCatNum, oldAchInfo, oldNumCrit, oldCritInfo
+	_G.ConquestFrame, _G.PVEFrameTitleText, _G.C_PvP = oldCF, oldTitle, oldPvP
+
+	-- 1c. Dispel border/tint options (opacity, thickness, glow) + Target border options (color, size, opacity, glow)
+	local oldPD = { ns.db.party.dispelColor, ns.db.party.dispelBorder, ns.db.party.dispelAlpha, ns.db.party.dispelBorderThickness, ns.db.party.dispelGlow,
+		ns.db.party.targetThickness, ns.db.party.targetColor, ns.db.party.targetAlpha, ns.db.party.targetGlow }
+	ns.db.party.dispelColor, ns.db.party.dispelBorder = true, true
+	ns.db.party.dispelAlpha, ns.db.party.dispelBorderThickness, ns.db.party.dispelGlow = 0.75, 4, "pulse"
+	ns.db.party.targetThickness, ns.db.party.targetColor, ns.db.party.targetAlpha, ns.db.party.targetGlow = 3, { 0.2, 0.9, 0.4 }, 0.85, "pulse"
+	ns.Party:SetTestMode(true)
+	ns.Party:Refresh()
+	local pf = ns.Party.frames[1]
+	check("Party dispel and target border style options apply cleanly in test mode",
+		pf and pf.SUIDispelPreview and pf.SUIDispelPreview.border.SUIBorderPulse ~= nil
+		and pf.Highlight and pf.Highlight.SUIBorderPulse ~= nil)
+	ns.Party:SetTestMode(false)
+	ns.db.party.dispelColor, ns.db.party.dispelBorder, ns.db.party.dispelAlpha, ns.db.party.dispelBorderThickness, ns.db.party.dispelGlow,
+		ns.db.party.targetThickness, ns.db.party.targetColor, ns.db.party.targetAlpha, ns.db.party.targetGlow = unpack(oldPD)
+	ns.Party:Refresh()
+
+	-- 2. Auto-insert keystone & !keys responder (both off by default)
+	local M = ns.Misc
+	check("autoKeystone and keysResponder default to off for new players",
+		ns.defaults.misc.auto.autoKeystone == false and ns.defaults.misc.auto.keysResponder == false)
+	local oldCont, oldItem, oldCM, oldChat = _G.C_Container, _G.C_Item, _G.C_ChallengeMode, _G.C_ChatInfo
+	local pickedBag, pickedSlot, slotted, sentMsg, sentChan
+	_G.C_Container = {
+		GetContainerNumSlots = function(b) return b == 0 and 4 or 0 end,
+		GetContainerItemID = function(b, s) return (b == 0 and s == 2) and 180653 or nil end,
+		GetContainerItemLink = function(b, s) return (b == 0 and s == 2) and "|Hkeystone:180653:503:12|h[Keystone: Ara-Kara (12)]|h" or nil end,
+		PickupContainerItem = function(b, s) pickedBag, pickedSlot = b, s end,
+	}
+	_G.C_Item = { IsItemKeystoneByID = function(id) return id == 180653 end }
+	_G.C_ChallengeMode = { HasSlottedKeystone = function() return false end, SlotKeystone = function() slotted = true end }
+	_G.C_ChatInfo = { SendChatMessage = function(m, ch) sentMsg, sentChan = m, ch end }
+
+	check("TrySlotKeystone does nothing while disabled", M.TrySlotKeystone() == false and not slotted)
+	ns.db.misc.auto.autoKeystone = true
+	check("TrySlotKeystone picks up and slots owned keystone when enabled",
+		M.TrySlotKeystone() == true and pickedBag == 0 and pickedSlot == 2 and slotted == true)
+	ns.db.misc.auto.autoKeystone = false
+
+	M.ResetKeysCooldown()
+	check("OnKeysChat ignores !keys while disabled", M.OnKeysChat("CHAT_MSG_PARTY", "!keys") == false)
+	ns.db.misc.auto.keysResponder = true
+	check("OnKeysChat replies with keystone link on !keys in party chat",
+		M.OnKeysChat("CHAT_MSG_PARTY", " !KEYS ") == true and sentChan == "PARTY" and sentMsg:find("Ara-Kara", 1, true) ~= nil)
+	check("OnKeysChat throttles repeated !keys within 5s",
+		M.OnKeysChat("CHAT_MSG_PARTY", "!keys") == false)
+	check("OnKeysChat replies in guild chat independently of party cooldown",
+		M.OnKeysChat("CHAT_MSG_GUILD", "!keys") == true and sentChan == "GUILD")
+	ns.db.misc.auto.keysResponder = false
+	M.ResetKeysCooldown()
+	_G.C_Container, _G.C_Item, _G.C_ChallengeMode, _G.C_ChatInfo = oldCont, oldItem, oldCM, oldChat
+
+	-- 3. Dispel highlight preview in Test Mode (Party + UnitFrames)
+	local oldDC, oldDB = ns.db.party.dispelColor, ns.db.party.dispelBorder
+	ns.db.party.dispelColor, ns.db.party.dispelBorder = true, true
+	ns.Party:SetTestMode(true)
+	local pf1 = ns.Party.frames[1]
+	check("Party test mode shows sample dispel tint and border preview when enabled",
+		pf1 and pf1.SUIDispelPreview and pf1.SUIDispelPreview.tint:IsShown() and pf1.SUIDispelPreview.border:IsShown())
+	ns.Party:SetTestMode(false)
+	check("Leaving Party test mode hides dispel preview overlays",
+		not pf1.SUIDispelPreview.tint:IsShown() and not pf1.SUIDispelPreview.border:IsShown())
+	ns.db.party.dispelColor, ns.db.party.dispelBorder = oldDC, oldDB
+
+	-- 4. History Role filter (TANK / HEALER / DAMAGER)
+	local H = StinkieUI_History
+	local D = H.Data
+	local oldArch = D.Archive()
+	D.SetArchive({ v = 1, dict = {}, records = {}, statNames = {} })
+	D.AddMatch({ t = 1791000100, char = "A-R", bracket = "mplus", map = "Ara-Kara", dur = 1400, result = "W", me = 1, spec = 66, keyLevel = 12,
+		players = { { name = "A-R", team = 0, class = 2, spec = 66, role = 1, dmg = 100, heal = 50 } } })
+	D.AddMatch({ t = 1791000200, char = "A-R", bracket = "mplus", map = "Ara-Kara", dur = 1400, result = "W", me = 1, spec = 65, keyLevel = 12,
+		players = { { name = "A-R", team = 0, class = 2, spec = 65, role = 4, dmg = 50, heal = 200 } } })
+	D.AddMatch({ t = 1791000300, char = "A-R", bracket = "mplus", map = "Ara-Kara", dur = 1400, result = "W", me = 1, spec = 70, keyLevel = 12,
+		players = { { name = "A-R", team = 0, class = 2, spec = 70, role = 2, dmg = 300, heal = 20 } } })
+	D.BuildSummaries()
+	check("History Role filter isolates Tank, Healer and DPS runs cleanly",
+		#D.Filter(D.summaries, { mode = "mplus", role = "TANK" }) == 1
+		and #D.Filter(D.summaries, { mode = "mplus", role = "HEALER" }) == 1
+		and #D.Filter(D.summaries, { mode = "mplus", role = "DAMAGER" }) == 1)
+	D.SetArchive(oldArch)
+	flushErrors("Premade badge, keystone QoL, dispel preview & role filter")
+end
+
+-- Waypoints (/way), map pin tracking, World Map coordinates, QoL automation,
+-- bag/bank/vault item level badges, and minimap button collector
+do
+	-- 1. Quest Marker: map pins, /way waypoints & World Map coordinates
+	local QA = ns.QuestArrow
+	local oldST, oldNav, oldMap, oldUiPt, oldEnum = _G.C_SuperTrack, _G.C_Navigation, _G.C_Map, _G.UiMapPoint, _G.Enum
+	local navFrame = MOCK.NewObj("Frame", nil, UIParent)
+	local trackedKind, trackedPinName, userPt, superTrackedUser = 4, "Rare Boss", nil, false
+	local fakeEnum = setmetatable({
+		SuperTrackingType = { None = 0, Quest = 1, UserWaypoint = 2, Corpse = 3, MapPin = 4, Content = 5, Vignette = 6 },
+	}, { __index = oldEnum })
+	_G.Enum = fakeEnum
+	_G.C_Navigation = {
+		GetFrame = function() return navFrame end,
+		GetDistance = function() return 120 end,
+		HasValidScreenPosition = function() return true end,
+		GetTargetState = function() return 1 end,
+		WasClampedToScreen = function() return false end,
+	}
+	_G.C_SuperTrack = {
+		GetHighestPrioritySuperTrackingType = function() return trackedKind end,
+		GetSuperTrackedQuestID = function() return 0 end,
+		GetSuperTrackedItemName = function() return trackedPinName end,
+		SetSuperTrackedUserWaypoint = function(v) superTrackedUser = v end,
+	}
+	_G.C_Map = {
+		GetBestMapForUnit = function() return 2339 end,
+		SetUserWaypoint = function(pt) userPt = pt end,
+		ClearUserWaypoint = function() userPt = nil end,
+		HasUserWaypoint = function() return userPt ~= nil end,
+	}
+	_G.UiMapPoint = {
+		CreateFromCoordinates = function(m, x, y) return { uiMapID = m, x = x, y = y } end,
+	}
+
+	ns.db.misc.questArrow.trackPins = true
+	check("TrackedTarget handles Blizzard map pins when trackPins is on", QA.TrackedTarget() == "pin")
+	check("TargetLabel reads super-tracked map pin name", QA.TargetLabel("pin") == "Rare Boss")
+	check("InQuestArea returns false for map pins", QA.InQuestArea("pin") == false)
+	ns.db.misc.questArrow.trackPins = false
+	check("TrackedTarget skips map pins when trackPins is off", QA.TrackedTarget() == nil)
+	ns.db.misc.questArrow.trackPins = true
+
+	local act, mid, x, y, lbl = QA.ParseWaypoint("45.2, 61.8 Hidden Chest")
+	check("ParseWaypoint parses x, y and label", act == "set" and mid == nil and x == 45.2 and y == 61.8 and lbl == "Hidden Chest")
+	local act2, mid2, x2, y2, lbl2 = QA.ParseWaypoint("#2339 12.5 88 Bank")
+	check("ParseWaypoint parses explicit #mapID", act2 == "set" and mid2 == 2339 and x2 == 12.5 and y2 == 88 and lbl2 == "Bank")
+	check("ParseWaypoint handles clear", QA.ParseWaypoint("clear") == "clear")
+	check("SetWaypoint places native waypoint and super-tracks it",
+		QA.SetWaypoint("45.2 61.8 Rare Spawn") == true and userPt and userPt.uiMapID == 2339
+		and math.abs(userPt.x - 0.452) < 0.001 and superTrackedUser == true)
+	trackedKind = 2 -- UserWaypoint
+	check("TrackedTarget handles user waypoints with custom label", QA.TrackedTarget() == "waypoint" and QA.TargetLabel("waypoint") == "Rare Spawn")
+	check("SetWaypoint clear removes user waypoint and label", QA.SetWaypoint("clear") == true and userPt == nil and QA.waypointLabel == nil)
+	check("FormatCoords formats player and cursor coordinates cleanly",
+		QA.FormatCoords(0.452, 0.618, 0.5, 0.25) == "Player: 45.2, 61.8    Cursor: 50.0, 25.0"
+		and QA.FormatCoords(nil, nil, 0.5, 0.25) == "Player: --    Cursor: 50.0, 25.0")
+
+	-- Duplicate Blizzard WorldMap coords overlay hidden via alpha while ours is shown
+	local oldWM = _G.WorldMapFrame
+	local fakeWM = MOCK.NewObj("Frame", "WorldMapFrame", UIParent)
+	local blizzCoords = MOCK.NewObj("Frame", nil, fakeWM)
+	blizzCoords.SetShowPlayerCoords = function() end
+	fakeWM.GetChildren = function() return blizzCoords end
+	_G.WorldMapFrame = fakeWM
+	QA.SetDuplicateCoordsHidden(true)
+	check("Duplicate World Map coords panel hidden via alpha", blizzCoords._alpha == 0)
+	QA.SetDuplicateCoordsHidden(false)
+	check("Duplicate World Map coords panel restored when toggled off", blizzCoords._alpha == 1)
+	_G.WorldMapFrame = oldWM
+
+	_G.C_SuperTrack, _G.C_Navigation, _G.C_Map, _G.UiMapPoint, _G.Enum = oldST, oldNav, oldMap, oldUiPt, oldEnum
+	flushErrors("Waypoints, map pin tracking & World Map coordinates")
+end
+
+-- 2. QoL Automation & Camera in Misc.lua
+do
+	local M = ns.Misc
+	local auto = ns.db.misc.auto
+	check("All new QoL automation options default off / 0",
+		ns.defaults.misc.auto.fastLoot == false
+		and ns.defaults.misc.auto.autoFillDelete == false
+		and ns.defaults.misc.auto.cameraZoom == 0
+		and ns.defaults.misc.auto.skipCinematics == false
+		and ns.defaults.misc.auto.blockDuels == false
+		and ns.defaults.misc.auto.autoAcceptInvites == false)
+
+	-- Fast auto-loot
+	local oldLootItems, oldLootSlot, oldCVarBool, oldModClick = _G.GetNumLootItems, _G.LootSlot, _G.GetCVarBool, _G.IsModifiedClick
+	local looted = {}
+	_G.GetNumLootItems = function() return 3 end
+	_G.LootSlot = function(i) looted[#looted + 1] = i end
+	_G.GetCVarBool = function(k) return k == "autoLootDefault" end
+	_G.IsModifiedClick = function() return false end
+	M.ResetLootTimer()
+	check("OnLootReady does nothing while fastLoot is off", M.OnLootReady() == false and #looted == 0)
+	auto.fastLoot = true
+	MOCK.Advance(1)
+	check("OnLootReady loots every slot in reverse order when enabled",
+		M.OnLootReady() == true and #looted == 3 and looted[1] == 3 and looted[3] == 1)
+	auto.fastLoot = false
+	_G.GetNumLootItems, _G.LootSlot, _G.GetCVarBool, _G.IsModifiedClick = oldLootItems, oldLootSlot, oldCVarBool, oldModClick
+
+	-- Auto-fill DELETE (never clicks confirm)
+	local oldSP1 = _G.StaticPopup1
+	local fakeSP = MOCK.NewObj("Frame", "StaticPopup1", UIParent)
+	local fakeEB = MOCK.NewObj("EditBox", nil, fakeSP)
+	local clickedConfirm = false
+	fakeSP.which = "DELETE_GOOD_ITEM"
+	fakeSP.editBox = fakeEB
+	fakeSP.button1 = { Click = function() clickedConfirm = true end }
+	fakeSP:Show()
+	_G.StaticPopup1 = fakeSP
+	check("OnDeletePopup does nothing while autoFillDelete is off", M.OnDeletePopup("DELETE_GOOD_ITEM") == false and (fakeEB:GetText() or "") == "")
+	auto.autoFillDelete = true
+	check("OnDeletePopup fills DELETE without clicking confirm",
+		M.OnDeletePopup("DELETE_GOOD_ITEM") == true and fakeEB:GetText() ~= "" and clickedConfirm == false)
+	auto.autoFillDelete = false
+	_G.StaticPopup1 = oldSP1
+
+	-- Hide & disable "Clean Up Bags" button
+	local oldSortBtn = _G.BagItemAutoSortButton
+	local sortBtn = MOCK.NewObj("Button", "BagItemAutoSortButton", UIParent)
+	local sortMouse = true
+	sortBtn.EnableMouse = function(_, v) sortMouse = v end
+	_G.BagItemAutoSortButton = sortBtn
+	check("hideBagSort defaults off", ns.defaults.misc.auto.hideBagSort == false)
+	auto.hideBagSort = true
+	M.ApplyHideBagSort()
+	check("ApplyHideBagSort hides and disables Clean Up Bags button", sortBtn._alpha == 0 and sortMouse == false)
+	auto.hideBagSort = false
+	M.ApplyHideBagSort()
+	check("Disabling hideBagSort restores Clean Up Bags button", sortBtn._alpha == 1 and sortMouse == true)
+	_G.BagItemAutoSortButton = oldSortBtn
+
+	-- Max camera distance zoom
+	local oldCCVar = _G.C_CVar
+	local cvarVals = { cameraDistanceMaxZoomFactor = "1.9" }
+	_G.C_CVar = setmetatable({
+		GetCVar = function(k) return cvarVals[k] end,
+		SetCVar = function(k, v) cvarVals[k] = tostring(v) end,
+	}, { __index = oldCCVar })
+	auto.cameraZoom = 2.6
+	M.ApplyCameraZoom()
+	check("ApplyCameraZoom sets cameraDistanceMaxZoomFactor", cvarVals.cameraDistanceMaxZoomFactor == "2.60")
+	auto.cameraZoom = 0
+	M.ApplyCameraZoom()
+	check("ApplyCameraZoom restores original value when set back to 0", cvarVals.cameraDistanceMaxZoomFactor == "1.9")
+	_G.C_CVar = oldCCVar
+
+	-- Skip cinematics & movies
+	local oldStopCin, oldMovie, oldShift = _G.StopCinematic, _G.MovieFrame, _G.IsShiftKeyDown
+	local cinStopped, movStopped, shiftHeld = false, false, false
+	_G.StopCinematic = function() cinStopped = true end
+	_G.MovieFrame = { StopMovie = function() movStopped = true end }
+	_G.IsShiftKeyDown = function() return shiftHeld end
+	auto.skipCinematics = true
+	check("OnCinematic stops cinematic when enabled", M.OnCinematic() == true and cinStopped == true)
+	check("OnMovie stops movie when enabled", M.OnMovie() == true and movStopped == true)
+	cinStopped, movStopped, shiftHeld = false, false, true
+	check("Shift bypasses skipping cinematics and movies", M.OnCinematic() == false and M.OnMovie() == false and not cinStopped and not movStopped)
+	auto.skipCinematics = false
+	_G.StopCinematic, _G.MovieFrame, _G.IsShiftKeyDown = oldStopCin, oldMovie, oldShift
+
+	-- Block duels
+	local oldCancelDuel, oldHidePopup = _G.CancelDuel, _G.StaticPopup_Hide
+	local duelCanceled, hiddenPopup = false, nil
+	_G.CancelDuel = function() duelCanceled = true end
+	_G.StaticPopup_Hide = function(w) hiddenPopup = w end
+	auto.blockDuels = true
+	check("OnDuel cancels duel and hides popup", M.OnDuel("DUEL_REQUESTED", "Tester") == true and duelCanceled and hiddenPopup == "DUEL_REQUESTED")
+	auto.blockDuels = false
+	_G.CancelDuel, _G.StaticPopup_Hide = oldCancelDuel, oldHidePopup
+
+	-- Auto-accept invites from friends & guildmates only
+	local oldAcceptGroup, oldInGroup, oldInRaid, oldBNet, oldFL, oldGuild, oldHide2 =
+		_G.AcceptGroup, _G.IsInGroup, _G.IsInRaid, _G.C_BattleNet, _G.C_FriendList, _G.IsGuildMember, _G.StaticPopup_Hide
+	local accepted = false
+	_G.AcceptGroup = function() accepted = true end
+	_G.IsInGroup = function() return false end
+	_G.IsInRaid = function() return false end
+	_G.C_BattleNet = { GetAccountInfoByGUID = function(g) return g == "Player-BNet" and { bnetAccountID = 1 } or nil end }
+	_G.C_FriendList = { IsFriend = function(g) return g == "Player-Friend" end, GetFriendInfo = function() return nil end }
+	_G.IsGuildMember = function(g) return g == "Player-Guild" end
+	_G.StaticPopup_Hide = function() end
+	auto.autoAcceptInvites = true
+	check("OnPartyInvite ignores strangers", M.OnPartyInvite("PARTY_INVITE_REQUEST", "Stranger", nil, nil, nil, nil, nil, "Player-Stranger") == false and not accepted)
+	check("OnPartyInvite accepts Battle.net friends", M.OnPartyInvite("PARTY_INVITE_REQUEST", "Pal", nil, nil, nil, nil, nil, "Player-BNet") == true and accepted)
+	accepted = false
+	check("OnPartyInvite accepts guildmates", M.OnPartyInvite("PARTY_INVITE_REQUEST", "Guildie", nil, nil, nil, nil, nil, "Player-Guild") == true and accepted)
+	auto.autoAcceptInvites = false
+	_G.AcceptGroup, _G.IsInGroup, _G.IsInRaid, _G.C_BattleNet, _G.C_FriendList, _G.IsGuildMember, _G.StaticPopup_Hide =
+		oldAcceptGroup, oldInGroup, oldInRaid, oldBNet, oldFL, oldGuild, oldHide2
+	flushErrors("QoL automation & camera zoom")
+end
+
+-- 3. Character Sheet slot icon zoom lock & character name title style
+do
+	local CS = ns.CharacterSheet
+	check("titleStyle defaults bigger (15pt)", ns.defaults.character.titleStyle and ns.defaults.character.titleStyle.size == 15)
+
+	local slotBtn = MOCK.NewObj("Button", "TestCharSlot", UIParent)
+	local icon = slotBtn:CreateTexture(nil, "ARTWORK")
+	local lastTC = {}
+	icon.SetTexCoord = function(_, l, r, t, b) lastTC = { l, r, t, b } end
+	slotBtn.icon = icon
+	ns.db.character.enabled = true
+	ns.db.character.flat = true
+	CS.SkinSlot(slotBtn)
+	check("SkinSlot zooms icon texcoords immediately", lastTC[1] == 0.08 and lastTC[2] == 0.92)
+	-- simulate Blizzard resetting texcoords to (0, 1, 0, 1) during PaperDollItemSlotButton_Update
+	icon:SetTexCoord(0, 1, 0, 1)
+	check("SetTexCoord hook snaps icon right back to zoomed coordinates (no blip)", lastTC[1] == 0.08 and lastTC[2] == 0.92)
+
+	local fakeCF = MOCK.NewObj("Frame", nil, UIParent)
+	fakeCF.TitleContainer = MOCK.NewObj("Frame", nil, fakeCF)
+	fakeCF.TitleContainer.TitleText = fakeCF.TitleContainer:CreateFontString(nil, "OVERLAY")
+	ns.db.character.titleStyle.size = 24
+	CS.ApplyTitleStyle(fakeCF, "player")
+	local _, fontSize = fakeCF.TitleContainer.TitleText:GetFont()
+	check("ApplyTitleStyle sets character name font size", fontSize == 24)
+	ns.db.character.titleStyle.size = 15
+	flushErrors("Character Sheet icon zoom lock & title style")
+end
+
+-- 3b. Window Skins: Bags, Map & Quest Log, Professions Book, and Talents & Spellbook
+do
+	local SK = ns.Skins
+	local function FindDef(key)
+		for _, d in ipairs(SK.WINDOWS) do if d.key == key then return d end end
+	end
+
+	-- Bags (Combined + individual, zero fields written on Blizzard frame)
+	local oldBag, oldBag1 = _G.ContainerFrameCombinedBags, _G.ContainerFrame1
+	local bag = MOCK.NewObj("Frame", "ContainerFrameCombinedBags", UIParent)
+	bag.NineSlice = MOCK.NewObj("Frame", nil, bag)
+	bag.Bg = MOCK.NewObj("Frame", nil, bag)
+	bag.Bg.TopSection = bag.Bg:CreateTexture(nil, "BACKGROUND")
+	bag.TitleContainer = MOCK.NewObj("Frame", nil, bag)
+	bag.TitleContainer.TitleText = bag.TitleContainer:CreateFontString(nil, "OVERLAY")
+	local bag1 = MOCK.NewObj("Frame", "ContainerFrame1", UIParent)
+	bag1.NineSlice = MOCK.NewObj("Frame", nil, bag1)
+	_G.ContainerFrameCombinedBags, _G.ContainerFrame1 = bag, bag1
+	check("Bags skin styles combined and individual bags without writing fields to Blizzard frames",
+		SK.SkinWindow(FindDef("bags")) == true
+		and bag.NineSlice._alpha == 0 and bag.Bg.TopSection._alpha == 0
+		and SK.GetBackdrop(bag) ~= nil and SK.GetBackdrop(bag1) ~= nil
+		and rawget(bag, "SUISkin") == nil and rawget(bag, "SUISkinned") == nil)
+	_G.ContainerFrameCombinedBags, _G.ContainerFrame1 = oldBag, oldBag1
+
+	-- Map & Quest Log
+	local oldMap = _G.WorldMapFrame
+	local wm = MOCK.NewObj("Frame", "WorldMapFrame", UIParent)
+	wm.BorderFrame = MOCK.NewObj("Frame", nil, wm)
+	wm.BorderFrame.NineSlice = MOCK.NewObj("Frame", nil, wm.BorderFrame)
+	wm.BorderFrame.Bg = MOCK.NewObj("Frame", nil, wm.BorderFrame)
+	wm.BorderFrame.TitleContainer = MOCK.NewObj("Frame", nil, wm.BorderFrame)
+	wm.BorderFrame.TitleContainer.TitleText = wm.BorderFrame.TitleContainer:CreateFontString(nil, "OVERLAY")
+	_G.WorldMapFrame = wm
+	check("Map & Quest Log skin hides BorderFrame art and adds level-0 backdrop on WorldMapFrame without writing fields",
+		SK.SkinWindow(FindDef("worldMap")) == true
+		and wm.BorderFrame.NineSlice._alpha == 0 and SK.GetBackdrop(wm) ~= nil
+		and SK.GetBackdrop(wm):GetParent() == wm and SK.GetBackdrop(wm):GetFrameLevel() == 0
+		and rawget(wm, "SUISkin") == nil and rawget(wm, "SUISkinned") == nil)
+	_G.WorldMapFrame = oldMap
+
+	-- Talents & Spellbook (tabs skinned without writing fields to tabs)
+	local oldPS = _G.PlayerSpellsFrame
+	local ps = MOCK.NewObj("Frame", "PlayerSpellsFrame", UIParent)
+	ps.NineSlice = MOCK.NewObj("Frame", nil, ps)
+	local t1 = MOCK.NewObj("Button", nil, ps)
+	t1.Left = t1:CreateTexture(nil, "BACKGROUND")
+	ps.TabSystem = { tabs = { t1 } }
+	_G.PlayerSpellsFrame = ps
+	check("Talents & Spellbook skin styles frame and tabs without writing fields to Blizzard frames",
+		SK.SkinWindow(FindDef("talents")) == true
+		and ps.NineSlice._alpha == 0 and t1.Left._alpha == 0
+		and SK.GetBackdrop(ps) ~= nil
+		and rawget(ps, "SUISkin") == nil and rawget(t1, "SUIFlat") == nil)
+	_G.PlayerSpellsFrame = oldPS
+
+	-- Professions Book (K window) covered alongside ProfessionsFrame, with cards + custom primary icons & empty placeholder
+	local oldPB, oldP1, oldP2, oldS1 = _G.ProfessionsBookFrame, _G.PrimaryProfession1, _G.PrimaryProfession2, _G.SecondaryProfession1
+	local oldGetProfs, oldGetProfInfo = _G.GetProfessions, _G.GetProfessionInfo
+	_G.GetProfessions = function() return 1, 2 end
+	_G.GetProfessionInfo = function(idx)
+		if idx == 1 then return "Tailoring", 136249 end
+		if idx == 2 then return "Engineering", 136243 end
+	end
+	local pb = MOCK.NewObj("Frame", "ProfessionsBookFrame", UIParent)
+	pb.NineSlice = MOCK.NewObj("Frame", nil, pb)
+	local p1 = MOCK.NewObj("Frame", "PrimaryProfession1", pb)
+	p1.icon = p1:CreateTexture(nil, "ARTWORK")
+	local p2 = MOCK.NewObj("Frame", "PrimaryProfession2", pb)
+	p2.icon = p2:CreateTexture(nil, "ARTWORK")
+	local s1 = MOCK.NewObj("Frame", "SecondaryProfession1", pb)
+	s1.missingHeader = s1:CreateFontString(nil, "OVERLAY")
+	_G.ProfessionsBookFrame, _G.PrimaryProfession1, _G.PrimaryProfession2, _G.SecondaryProfession1 = pb, p1, p2, s1
+	check("Professions skin loads BOTH primary profession icons and keeps secondary rows clean",
+		SK.SkinWindow(FindDef("professions")) == true and pb.NineSlice._alpha == 0 and pb.SUISkin ~= nil
+		and p1.SUICard ~= nil and p2.SUICard ~= nil and s1.SUICard ~= nil and pb.SUIProfCards.profSep ~= nil
+		and p1.icon._alpha == 0 and p1.SUIIconBox and p1.SUIIconBox.tex:IsShown() and not p1.SUIIconBox.empty:IsShown()
+		and p2.SUIIconBox and p2.SUIIconBox.tex:IsShown() and not p2.SUIIconBox.empty:IsShown()
+		and s1.SUIIconBox == nil)
+	-- Verify empty primary slot placeholder when second profession is unlearned
+	_G.GetProfessions = function() return 1, nil end
+	SK.UpdatePrimaryProfessionIcon(pb, p2, 2, p2.SUICard)
+	check("Unlearned primary slot shows + placeholder",
+		not p2.SUIIconBox.tex:IsShown() and p2.SUIIconBox.empty:IsShown())
+	_G.GetProfessions, _G.GetProfessionInfo = oldGetProfs, oldGetProfInfo
+	_G.ProfessionsBookFrame, _G.PrimaryProfession1, _G.PrimaryProfession2, _G.SecondaryProfession1 = oldPB, oldP1, oldP2, oldS1
+
+	-- Bank & Warband Bank (zero fields written on Blizzard frames)
+	local oldBank, oldBP = _G.BankFrame, _G.BankPanel
+	local bf = MOCK.NewObj("Frame", "BankFrame", UIParent)
+	bf.NineSlice = MOCK.NewObj("Frame", nil, bf)
+	local bp = MOCK.NewObj("Frame", "BankPanel", bf)
+	bp.NineSlice = MOCK.NewObj("Frame", nil, bp)
+	bp.EdgeShadows = MOCK.NewObj("Frame", nil, bp)
+	local bt1 = MOCK.NewObj("Button", nil, bf)
+	bt1.Left = bt1:CreateTexture(nil, "BACKGROUND")
+	bf.TabSystem = { tabs = { bt1 } }
+	_G.BankFrame, _G.BankPanel = bf, bp
+	check("Bank & Warband skin styles BankFrame, BankPanel and tabs without writing fields to Blizzard frames",
+		SK.SkinWindow(FindDef("bank")) == true
+		and bf.NineSlice._alpha == 0 and bp.NineSlice._alpha == 0 and bp.EdgeShadows._alpha == 0
+		and bt1.Left._alpha == 0 and SK.GetBackdrop(bf) ~= nil
+		and rawget(bf, "SUISkin") == nil and rawget(bt1, "SUIFlat") == nil)
+	_G.BankFrame, _G.BankPanel = oldBank, oldBP
+
+	-- Transmogrify (zero fields written on Blizzard frames)
+	local oldTM = _G.TransmogFrame
+	local tm = MOCK.NewObj("Frame", "TransmogFrame", UIParent)
+	tm.NineSlice = MOCK.NewObj("Frame", nil, tm)
+	tm.Inset = MOCK.NewObj("Frame", nil, tm)
+	tm.Inset.NineSlice = MOCK.NewObj("Frame", nil, tm.Inset)
+	_G.TransmogFrame = tm
+	check("Transmogrify skin styles TransmogFrame without writing fields to Blizzard frames",
+		SK.SkinWindow(FindDef("transmog")) == true
+		and tm.NineSlice._alpha == 0 and tm.Inset.NineSlice._alpha == 0
+		and SK.GetBackdrop(tm) ~= nil and rawget(tm, "SUISkin") == nil)
+	_G.TransmogFrame = oldTM
+
+	-- Vendors (MerchantFrame) & Mail (MailFrame + OpenMailFrame)
+	local oldMerch, oldMT1, oldMail, oldOpenMail = _G.MerchantFrame, _G.MerchantFrameTab1, _G.MailFrame, _G.OpenMailFrame
+	local mf = MOCK.NewObj("Frame", "MerchantFrame", UIParent)
+	mf.NineSlice = MOCK.NewObj("Frame", nil, mf)
+	local mt1 = MOCK.NewObj("Button", "MerchantFrameTab1", mf)
+	local mail = MOCK.NewObj("Frame", "MailFrame", UIParent)
+	mail.NineSlice = MOCK.NewObj("Frame", nil, mail)
+	local om = MOCK.NewObj("Frame", "OpenMailFrame", UIParent)
+	om.NineSlice = MOCK.NewObj("Frame", nil, om)
+	_G.MerchantFrame, _G.MerchantFrameTab1, _G.MailFrame, _G.OpenMailFrame = mf, mt1, mail, om
+	check("Vendors skin styles MerchantFrame and tabs",
+		SK.SkinWindow(FindDef("merchant")) == true and mf.NineSlice._alpha == 0 and mf.SUISkin ~= nil and mt1.SUIFlat ~= nil)
+	check("Mail skin styles MailFrame and OpenMailFrame",
+		SK.SkinWindow(FindDef("mail")) == true and mail.NineSlice._alpha == 0 and mail.SUISkin ~= nil
+		and om.NineSlice._alpha == 0 and om.SUISkin ~= nil)
+	_G.MerchantFrame, _G.MerchantFrameTab1, _G.MailFrame, _G.OpenMailFrame = oldMerch, oldMT1, oldMail, oldOpenMail
+
+	-- Auction House (zero fields written) + Great Vault intentionally excluded
+	local oldAH = _G.AuctionHouseFrame
+	local ah = MOCK.NewObj("Frame", "AuctionHouseFrame", UIParent)
+	ah.NineSlice = MOCK.NewObj("Frame", nil, ah)
+	local aht = MOCK.NewObj("Button", nil, ah)
+	aht.Left = aht:CreateTexture(nil, "BACKGROUND")
+	ah.Tabs = { aht }
+	_G.AuctionHouseFrame = ah
+	check("Auction House skin styles AuctionHouseFrame and tabs without writing fields",
+		SK.SkinWindow(FindDef("auctionHouse")) == true
+		and ah.NineSlice._alpha == 0 and aht.Left._alpha == 0
+		and SK.GetBackdrop(ah) ~= nil and rawget(ah, "SUISkin") == nil and rawget(aht, "SUIFlat") == nil)
+	check("Great Vault is not in Window Skins", FindDef("greatVault") == nil)
+	_G.AuctionHouseFrame = oldAH
+
+	-- Additional taint-safe skins: Crafting Orders, Item Upgrade/Catalyst, Gossip, Trade, Group Loot, Flight Map, Calendar, Macros, Popups, Dressing Room
+	local function TestSafeWindow(defKey, globalName)
+		local oldF = _G[globalName]
+		local f = MOCK.NewObj("Frame", globalName, UIParent)
+		f.NineSlice = MOCK.NewObj("Frame", nil, f)
+		f.Border = MOCK.NewObj("Frame", nil, f)
+		_G[globalName] = f
+		local ok = SK.SkinWindow(FindDef(defKey)) == true
+			and SK.GetBackdrop(f) ~= nil and rawget(f, "SUISkin") == nil
+		_G[globalName] = oldF
+		return ok
+	end
+	check("Crafting Orders, Item Upgrade, Catalyst, Gossip, Trade, Group Loot, Flight Map, Calendar, Macros, Popups and Dressing Room skin cleanly without writing fields",
+		TestSafeWindow("craftingOrders", "ProfessionsCustomerOrdersFrame")
+		and TestSafeWindow("itemUpgrade", "ItemUpgradeFrame")
+		and TestSafeWindow("itemUpgrade", "ItemInteractionFrame")
+		and TestSafeWindow("gossip", "GossipFrame")
+		and TestSafeWindow("trade", "TradeFrame")
+		and TestSafeWindow("groupLoot", "GroupLootFrame1")
+		and TestSafeWindow("flightMap", "FlightMapFrame")
+		and TestSafeWindow("flightMap", "TaxiFrame")
+		and TestSafeWindow("calendar", "CalendarFrame")
+		and TestSafeWindow("macros", "MacroFrame")
+		and TestSafeWindow("popups", "StaticPopup1")
+		and TestSafeWindow("popups", "ReadyCheckFrame")
+		and TestSafeWindow("dressingRoom", "DressUpFrame"))
+
+	-- World floating name minimum size (WorldTextMinSize CVar)
+	local oldCCVar2 = _G.C_CVar
+	local wtVals = { WorldTextMinSize = "10" }
+	_G.C_CVar = setmetatable({
+		GetCVar = function(k) return wtVals[k] end,
+		SetCVar = function(k, v) wtVals[k] = tostring(v) end,
+	}, { __index = oldCCVar2 })
+	check("worldNameMinSize defaults to 0 (game default)", ns.defaults.worldNameMinSize == 0)
+	ns.db.worldNameMinSize = 18
+	ns.GlobalFont.ApplyWorldNameSize()
+	check("ApplyWorldNameSize sets WorldTextMinSize CVar", wtVals.WorldTextMinSize == "18")
+	ns.db.worldNameMinSize = 0
+	ns.GlobalFont.ApplyWorldNameSize()
+	check("ApplyWorldNameSize restores original WorldTextMinSize when set back to 0", wtVals.WorldTextMinSize == "10")
+	_G.C_CVar = oldCCVar2
+
+	-- Macro tab selection updates weak-keyed safe tab fill color
+	local oldMF, oldMT1, oldMT2 = _G.MacroFrame, _G.MacroFrameTab1, _G.MacroFrameTab2
+	local mfr = MOCK.NewObj("Frame", "MacroFrame", UIParent)
+	local tab1 = MOCK.NewObj("Button", "MacroFrameTab1", mfr)
+	local tab2 = MOCK.NewObj("Button", "MacroFrameTab2", mfr)
+	_G.MacroFrame, _G.MacroFrameTab1, _G.MacroFrameTab2 = mfr, tab1, tab2
+	SK.SkinWindow(FindDef("macros"))
+	local tab2Alpha = 0
+	-- PaintTab switches safeTabFlats fill to plum (alpha 1) when selected
+	SK.PaintTab(tab2, true)
+	check("PaintTab updates safe-skinned MacroFrameTab2 cleanly", rawget(tab2, "SUIFlat") == nil)
+	_G.MacroFrame, _G.MacroFrameTab1, _G.MacroFrameTab2 = oldMF, oldMT1, oldMT2
+	flushErrors("Window Skins, world names & Macro tabs")
+end
+
+-- History SeasonName, Enemy Spec & Enemy Class grouping, TodaySummary & dropdown cache
+do
+	local D = StinkieUI_History.Data
+	check("SeasonName maps PvP seasons to expansion names",
+		D.SeasonName(42, "pvp") == "Midnight S2"
+		and D.SeasonName(41, "pvp") == "Midnight S1"
+		and D.SeasonName(40, "pvp") == "War Within S3"
+		and D.SeasonName(38, "pvp") == "War Within S1"
+		and D.SeasonName(17, "mplus") == "Midnight S2"
+		and D.SeasonName(99, "pvp") == "Season 99")
+
+	-- History: Group by Enemy Spec & Enemy Class + TodaySummary + summarySeq cache bump
+	local oldArch2 = D.Archive()
+	D.SetArchive({ v = 1, dict = {}, records = {}, statNames = {} })
+	local nowT = time()
+	D.AddMatch({ t = nowT - 300, char = "A-R", bracket = "2v2", map = "Nagrand Arena", dur = 120, result = "W",
+		rating = 2000, ratingAfter = 2018, me = 1, spec = 265,
+		players = {
+			{ name = "A-R", team = 0, class = 9, spec = 265 },
+			{ name = "Foe1-R", team = 1, class = 5, spec = 256 }, -- Disc Priest
+			{ name = "Foe2-R", team = 1, class = 4, spec = 261 }, -- Sub Rogue
+		} })
+	D.AddMatch({ t = nowT - 90000, char = "A-R", bracket = "2v2", map = "Nagrand Arena", dur = 120, result = "L",
+		rating = 2015, ratingAfter = 2000, me = 1, spec = 265,
+		players = {
+			{ name = "A-R", team = 0, class = 9, spec = 265 },
+			{ name = "Foe3-R", team = 1, class = 5, spec = 257 }, -- Holy Priest
+		} })
+	local seqBefore = D.summarySeq or 0
+	D.BuildSummaries()
+	check("BuildSummaries bumps summarySeq for dropdown caching", (D.summarySeq or 0) > seqBefore)
+	local byClass = D.Group(D.summaries, "enemyClass")
+	local priestRow
+	for _, r in ipairs(byClass) do if r.key == 5 then priestRow = r end end
+	check("Group by enemyClass aggregates all enemy Priest matches (1W-1L)",
+		priestRow ~= nil and priestRow.games == 2 and priestRow.w == 1 and priestRow.l == 1)
+	local bySpec = D.Group(D.summaries, "enemySpec")
+	local discRow
+	for _, r in ipairs(bySpec) do if r.key == 256 then discRow = r end end
+	check("Group by enemySpec isolates Discipline Priest matches",
+		discRow ~= nil and discRow.games == 1 and discRow.w == 1)
+	local todaySum = D.TodaySummary(D.summaries, nowT)
+	check("TodaySummary counts matches from the last 24 hours and excludes older ones",
+		todaySum.games == 1 and todaySum.w == 1 and todaySum.l == 0 and todaySum.net == 18)
+	local twentyThreeHoursAgo = D.TodaySummary({ { t = nowT - 82800, result = "W", rating = 2000, ratingAfter = 2012 } }, nowT)
+	check("TodaySummary includes matches from 23 hours ago (rolling 24h window)",
+		twentyThreeHoursAgo.games == 1 and twentyThreeHoursAgo.net == 12)
+	-- Last 24h pill updates when filtering to a single bracket (e.g. Blitz)
+	D.AddMatch({ t = nowT - 120, char = "A-R", bracket = "blitz", map = "Arathi Basin", dur = 400, result = "L",
+		rating = 2100, ratingAfter = 2088, me = 1, spec = 265,
+		players = { { name = "A-R", team = 0, class = 9, spec = 265 } } })
+	D.BuildSummaries()
+	if not _G.StinkieUI_MatchHistory then H.Toggle() end
+	local hwin = _G.StinkieUI_MatchHistory
+	H.Refresh()
+	local allPill = hwin.todayPill.text:GetText()
+	hwin.dropdowns[1].set("blitz")
+	local blitzPill = hwin.todayPill.text:GetText()
+	hwin.dropdowns[1].set(nil)
+	check("Last 24h pill updates to reflect selected bracket filter (all 1W-1L vs Blitz 0W-1L)",
+		allPill:find("1W", 1, true) ~= nil and allPill:find("1L", 1, true) ~= nil
+		and blitzPill:find("0W", 1, true) ~= nil and blitzPill:find("1L", 1, true) ~= nil)
+	D.SetArchive(oldArch2)
+
+	flushErrors("Window Skins, world names, Macro tabs & History enemy class/today")
+end
+
+-- Killing Blow alert & Out-of-combat Reminders (Missing Pet, M+/Raid Buffs, Raid Soulstone)
+do
+	-- 1. Killing Blow alert
+	local AA = ns.ArenaAssist
+	local c = ns.db.arenaAssist
+	check("Killing Blow alert defaults off", ns.defaults.arenaAssist.killingBlow == false)
+	local oldGUID, oldInst, oldCPvP = _G.UnitGUID, MOCK.instanceType, _G.C_PvP
+	_G.UnitGUID = function() return "Player-1234" end
+	MOCK.instanceType = "pvp"
+	AA.ResetKBState()
+	check("OnPartyKill does nothing while killingBlow is off", AA.OnPartyKill("PARTY_KILL", "Player-1234", "Player-9999") == false)
+	c.killingBlow = true
+	MOCK.Advance(2)
+	check("OnPartyKill triggers alert on player kill in PvP",
+		AA.OnPartyKill("PARTY_KILL", "Player-1234", "Player-9999") == true and AA.kbHolder:IsShown())
+	check("OnPartyKill deduplicates rapid double-fires within 0.8s",
+		AA.OnPartyKill("PARTY_KILL", "Player-1234", "Player-9999") == false)
+	MOCK.Advance(1.5)
+	check("OnPartyKill ignores another player's kill",
+		AA.OnPartyKill("PARTY_KILL", "Player-OTHER", "Player-9999") == false)
+	-- Scoreboard KB increment detection
+	local kbVal = 1
+	_G.C_PvP = setmetatable({
+		GetScoreInfoByPlayerGuid = function() return { killingBlows = kbVal } end,
+	}, { __index = oldCPvP })
+	AA.ResetKBState()
+	MOCK.Advance(2)
+	check("OnBattlefieldScoreKB records baseline without firing", AA.OnBattlefieldScoreKB() == false)
+	kbVal = 2
+	check("OnBattlefieldScoreKB fires when killingBlows increments", AA.OnBattlefieldScoreKB() == true)
+	c.killingBlow = false
+	AA.ResetKBState()
+	AA.kbHolder:Hide()
+	_G.UnitGUID, MOCK.instanceType, _G.C_PvP = oldGUID, oldInst, oldCPvP
+	flushErrors("Killing Blow alert")
+end
+
+-- Out-of-combat Reminders (Missing Pet, M+/Raid Buffs, Raid Soulstone)
+do
+	local oldInst = MOCK.instanceType
+	local REM = ns.Reminders
+	local r = ns.db.misc.reminders
+	check("All reminders default off",
+		ns.defaults.misc.reminders.missingPet == false
+		and ns.defaults.misc.reminders.missingBuffs == false
+		and ns.defaults.misc.reminders.soulstoneRaid == false)
+
+	local oldCombat, oldDead, oldMount, oldVeh, oldTaxi, oldExists, oldPetDead, oldClass, oldAuras, oldInstInfo, oldInRaid, oldInGroup, oldNumGrp, oldNumSub, oldConn =
+		_G.UnitAffectingCombat, _G.UnitIsDeadOrGhost, _G.IsMounted, _G.UnitInVehicle, _G.UnitOnTaxi,
+		_G.UnitExists, _G.UnitIsDead, _G.UnitClass, _G.C_UnitAuras, _G.GetInstanceInfo,
+		_G.IsInRaid, _G.IsInGroup, _G.GetNumGroupMembers, _G.GetNumSubgroupMembers, _G.UnitIsConnected
+
+	local inCombat, petUp, curInst, curDiff, curClass = false, false, "party", 23, "WARLOCK"
+	local activeAuras = {}
+	_G.UnitAffectingCombat = function() return inCombat end
+	_G.UnitIsDeadOrGhost = function() return false end
+	_G.IsMounted = function() return false end
+	_G.UnitInVehicle = function() return false end
+	_G.UnitOnTaxi = function() return false end
+	_G.UnitExists = function(u) if u == "pet" then return petUp end return u == "player" or u == "party1" or u == "raid1" end
+	_G.UnitIsDead = function() return false end
+	_G.UnitIsConnected = function() return true end
+	_G.UnitClass = function(u)
+		if u == "party1" or u == "raid1" then return "Priest", "PRIEST", 5 end
+		return curClass, curClass, 9
+	end
+	_G.C_UnitAuras = {
+		GetUnitAuraBySpellID = function(u, id) return activeAuras[u .. ":" .. id] end,
+	}
+	_G.GetInstanceInfo = function() return "Test", curInst, curDiff end
+	MOCK.instanceType = "party"
+	_G.IsInRaid = function() return curInst == "raid" end
+	_G.IsInGroup = function() return curInst == "party" or curInst == "raid" end
+	_G.GetNumGroupMembers = function() return 2 end
+	_G.GetNumSubgroupMembers = function() return 1 end
+
+	r.missingPet = true
+	check("Missing Pet shows for Warlock without pet in dungeon", REM.ShouldShowMissingPet() == true)
+	petUp = true
+	check("Missing Pet hides when pet is alive", REM.ShouldShowMissingPet() == false)
+	petUp = false
+	activeAuras["player:196099"] = { name = "Grimoire of Sacrifice" }
+	check("Missing Pet hides with Grimoire of Sacrifice", REM.ShouldShowMissingPet() == false)
+	activeAuras["player:196099"] = nil
+	MOCK.instanceType = "none"; curInst = "none"
+	check("Missing Pet hides in open world", REM.ShouldShowMissingPet() == false)
+	MOCK.instanceType = "arena"; curInst = "arena"
+	activeAuras["player:32727"] = { name = "Arena Preparation" }
+	check("Missing Pet shows before Arena gates open", REM.ShouldShowMissingPet() == true)
+	activeAuras["player:32727"] = nil
+	check("Missing Pet hides once Arena gates open", REM.ShouldShowMissingPet() == false)
+
+	-- Missing Group Buffs: M+ & Raid ONLY (never Arena or PvP)
+	r.missingBuffs = true
+	MOCK.instanceType = "arena"; curInst = "arena"; curDiff = 0
+	check("Missing Group Buffs never shows in Arena", #REM.MissingGroupBuffs() == 0)
+	MOCK.instanceType = "pvp"; curInst = "pvp"
+	check("Missing Group Buffs never shows in Battlegrounds", #REM.MissingGroupBuffs() == 0)
+	MOCK.instanceType = "party"; curInst = "party"; curDiff = 23 -- Mythic dungeon
+	local mb = REM.MissingGroupBuffs()
+	check("Missing Group Buffs detects missing Fortitude when Priest is in M+ group",
+		#mb == 1 and mb[1].name == "Power Word: Fortitude")
+	activeAuras["player:21562"] = { name = "Fortitude" }
+	activeAuras["party1:21562"] = { name = "Fortitude" }
+	check("Missing Group Buffs clears once everyone has Fortitude", #REM.MissingGroupBuffs() == 0)
+
+	-- Soulstone reminder: Raid ONLY, Warlocks ONLY
+	r.soulstoneRaid = true
+	MOCK.instanceType = "party"; curInst = "party"; curDiff = 23
+	check("Soulstone reminder never shows in Mythic+", REM.ShouldShowSoulstone() == false)
+	MOCK.instanceType = "raid"; curInst = "raid"; curDiff = 16
+	check("Soulstone reminder shows for Warlock in Raid when nobody has Soulstone", REM.ShouldShowSoulstone() == true)
+	activeAuras["raid1:20707"] = { name = "Soulstone" }
+	check("Soulstone reminder hides once a raid member has Soulstone", REM.ShouldShowSoulstone() == false)
+	activeAuras["raid1:20707"] = nil
+	curClass = "MAGE"
+	check("Soulstone reminder never shows for non-Warlocks", REM.ShouldShowSoulstone() == false)
+
+	r.missingPet, r.missingBuffs, r.soulstoneRaid = false, false, false
+	REM.Update()
+	_G.UnitAffectingCombat, _G.UnitIsDeadOrGhost, _G.IsMounted, _G.UnitInVehicle, _G.UnitOnTaxi,
+		_G.UnitExists, _G.UnitIsDead, _G.UnitClass, _G.C_UnitAuras, _G.GetInstanceInfo,
+		_G.IsInRaid, _G.IsInGroup, _G.GetNumGroupMembers, _G.GetNumSubgroupMembers, _G.UnitIsConnected =
+		oldCombat, oldDead, oldMount, oldVeh, oldTaxi, oldExists, oldPetDead, oldClass, oldAuras, oldInstInfo,
+		oldInRaid, oldInGroup, oldNumGrp, oldNumSub, oldConn
+	MOCK.instanceType = oldInst
+	flushErrors("Killing Blow alert & Out-of-combat Reminders")
+end
+
+-- 4. Minimap Button Collector
+do
+	local MM = ns.MinimapSkin
+	check("buttonCollector defaults off", ns.defaults.minimap.buttonCollector == false)
+	local oldAddOns = _G.C_AddOns
+	_G.C_AddOns = setmetatable({ IsAddOnLoaded = function() return false end }, { __index = oldAddOns })
+	local fakeAddonBtn = MOCK.NewObj("Button", "LibDBIcon10_FakeAddon", Minimap)
+	fakeAddonBtn:SetSize(31, 31)
+	fakeAddonBtn:SetPoint("TOPLEFT", Minimap, "TOPLEFT", -5, 5)
+	fakeAddonBtn:Show()
+	local fakeStinkieBtn = MOCK.NewObj("Button", "StinkieUI_MinimapButton", Minimap)
+	fakeStinkieBtn:SetSize(30, 30)
+	local oldGetChildren = rawget(Minimap, "GetChildren")
+	Minimap.GetChildren = function() return fakeAddonBtn, fakeStinkieBtn end
+	check("IsCollectable accepts LibDBIcon buttons and skips StinkieUI_MinimapButton",
+		MM.IsCollectable(fakeAddonBtn) == true and MM.IsCollectable(fakeStinkieBtn) == false)
+	local oldColl = ns.db.minimap.buttonCollector
+	ns.db.minimap.buttonCollector = true
+	local nCollected = MM.CollectButtons()
+	check("CollectButtons gathers addon minimap buttons into tray",
+		nCollected >= 1 and fakeAddonBtn:GetParent() == MM.tray and MM.trayToggle:IsShown())
+	ns.db.minimap.buttonCollector = false
+	MM.CollectButtons()
+	check("Turning off buttonCollector restores buttons back to Minimap",
+		fakeAddonBtn:GetParent() == Minimap and not MM.trayToggle:IsShown() and #MM.trayButtons == 0)
+	Minimap.GetChildren = oldGetChildren
+	ns.db.minimap.buttonCollector = oldColl
+	_G.C_AddOns = oldAddOns
+
+	flushErrors("Waypoints, map coords, QoL automation, item level badges & minimap collector")
+end
+
+-- Catalyst title centering, Killing Blow sound/volume/size-100, and Reminders page & centering
+do
+	-- 1. Catalyst (ItemInteractionFrame) title centering
+	local oldCat = rawget(_G, "ItemInteractionFrame")
+	local cat = MOCK.NewObj("Frame", "ItemInteractionFrame", UIParent)
+	cat.TitleContainer = MOCK.NewObj("Frame", nil, cat)
+	cat.TitleContainer.TitleText = cat.TitleContainer:CreateFontString(nil, "OVERLAY")
+	local catPts = {}
+	cat.TitleContainer.ClearAllPoints = function() catPts = {} end
+	cat.TitleContainer.SetPoint = function(_, ...) catPts[#catPts + 1] = { ... } end
+	rawset(_G, "ItemInteractionFrame", cat)
+	local catDef
+	for _, d in ipairs(ns.Skins.WINDOWS) do
+		if d.key == "itemUpgrade" then catDef = d; break end
+	end
+	ns.Skins.SkinWindow(catDef)
+	check("Catalyst title container is re-anchored symmetrically so title is centered",
+		#catPts == 2 and catPts[1][1] == "TOPLEFT" and catPts[1][4] == 28
+		and catPts[2][1] == "TOPRIGHT" and catPts[2][4] == -28)
+	rawset(_G, "ItemInteractionFrame", oldCat)
+
+	-- 2. Expanded sounds list + Killing Blow defaults (Cash/coins, sound off), test sound & volume restore + size 100
+	check("Killing Blow sound defaults to coins and starts disabled",
+		ns.defaults.arenaAssist.killingBlow == false
+		and ns.defaults.arenaAssist.killingBlowSound == false
+		and ns.defaults.arenaAssist.killingBlowSoundName == "coins")
+	check("ns.SOUNDS includes fun sounds while keeping Whisper first",
+		#ns.SOUNDS >= 15 and ns.SOUNDS[1][1] == "whisper" and ns.SoundKit("levelUp") == 888 and ns.SoundKit("epicLoot") == 31578)
+	local AA = ns.ArenaAssist
+	local c = ns.db.arenaAssist
+	local oldPlay = _G.PlaySound
+	local oldGetCVar, oldSetCVar = C_CVar.GetCVar, C_CVar.SetCVar
+	local played, cvarLog = {}, {}
+	local curVol = "0.5"
+	_G.PlaySound = function(kit, ch) played[#played + 1] = { kit, ch } end
+	C_CVar.GetCVar = function(k) if k == "Sound_MasterVolume" then return curVol end return oldGetCVar(k) end
+	C_CVar.SetCVar = function(k, v) if k == "Sound_MasterVolume" then curVol = tostring(v); cvarLog[#cvarLog + 1] = curVol end return oldSetCVar(k, v) end
+	local oldSound, oldName, oldVol, oldSz = c.killingBlowSound, c.killingBlowSoundName, c.killingBlowVolume, c.killingBlowTextStyle.size
+	c.killingBlowSound = true
+	c.killingBlowSoundName = "epicLoot"
+	c.killingBlowVolume = 50
+	c.killingBlowTextStyle.size = 100
+	AA.ShowKillingBlow("Targetdummy", true, true)
+	check("Killing Blow test with playSound plays selected sound and scales volume",
+		#played == 1 and played[1][1] == 31578 and tonumber(curVol) == 0.25 and AA.kbHolder:GetHeight() >= 100)
+	AA.RestoreKBVolume()
+	check("RestoreKBVolume restores original Sound_MasterVolume", tonumber(curVol) == 0.5 and StinkieUIDB.popVolumeWas == nil)
+	c.killingBlowSound, c.killingBlowSoundName, c.killingBlowVolume, c.killingBlowTextStyle.size = oldSound, oldName, oldVol, oldSz
+	AA.kbHolder:Hide()
+	_G.PlaySound, C_CVar.GetCVar, C_CVar.SetCVar = oldPlay, oldGetCVar, oldSetCVar
+
+	-- 3. Reminders centering & sizing up to 100 + dedicated Quality of Life > Reminders page
+	local REM = ns.Reminders
+	local r = ns.db.misc.reminders
+	local oldPetSz, oldPetTxtSz, oldSSSz, oldBuffSz = r.missingPetSize, r.missingPetTextStyle.size, r.soulstoneSize, r.missingBuffsSize
+	r.missingPetSize = 100
+	r.missingPetTextStyle.size = 100
+	r.soulstoneSize = 100
+	r.missingBuffsSize = 100
+	r.missingPet, r.missingBuffs, r.soulstoneRaid = true, true, true
+	REM.SetTestMode(true)
+	check("Reminders resize cleanly to 100 with matching bounds for CENTER anchoring",
+		REM.petFrame:GetHeight() >= 100 and REM.petFrame:GetWidth() > 100
+		and REM.ssFrame:GetHeight() >= 100
+		and REM.buffFrame:GetHeight() == 100 and REM.buffFrame:GetWidth() == 308)
+	REM.SetTestMode(false)
+	r.missingPet, r.missingBuffs, r.soulstoneRaid = false, false, false
+	r.missingPetSize, r.missingPetTextStyle.size, r.soulstoneSize, r.missingBuffsSize = oldPetSz, oldPetTxtSz, oldSSSz, oldBuffSz
+	REM.Update()
+
+	ns.OpenOptionsPage("Quality of Life > Reminders")
+	check("Reminders page is registered on misc module, MOVER_PAGE and Options navigation",
+		ns.Modules.byPage["Reminders"] == ns.Modules.byId["misc"]
+		and ns.MOVER_PAGE.missingPet == "Quality of Life > Reminders"
+		and ns.MOVER_PAGE.missingBuffs == "Quality of Life > Reminders"
+		and ns.MOVER_PAGE.soulstoneRaid == "Quality of Life > Reminders"
+		and ns.Options.SelectPageByName("Quality of Life > Reminders") == true)
+	-- 4. Grimoire of Sacrifice talented: never shows Missing Pet; shows "SAC A PET!" until buff 196099 is active
+	local oldInst, oldCombat, oldDead, oldMount, oldVeh, oldTaxi, oldExists, oldPetDead, oldClass, oldAuras, oldSB =
+		MOCK.instanceType, _G.UnitAffectingCombat, _G.UnitIsDeadOrGhost, _G.IsMounted, _G.UnitInVehicle, _G.UnitOnTaxi,
+		_G.UnitExists, _G.UnitIsDead, _G.UnitClass, _G.C_UnitAuras, rawget(_G, "C_SpellBook")
+	local sacBuff = nil
+	MOCK.instanceType = "party"
+	_G.UnitAffectingCombat = function() return false end
+	_G.UnitIsDeadOrGhost = function() return false end
+	_G.IsMounted = function() return false end
+	_G.UnitInVehicle = function() return false end
+	_G.UnitOnTaxi = function() return false end
+	_G.UnitExists = function() return true end
+	_G.UnitIsDead = function() return false end
+	_G.UnitClass = function() return "Warlock", "WARLOCK", 9 end
+	_G.C_UnitAuras = { GetUnitAuraBySpellID = function(_, id) return (id == 196099) and sacBuff or nil end }
+	rawset(_G, "C_SpellBook", { IsSpellKnown = function(id) return id == 108503 end })
+	r.missingPet = true
+	REM.Update()
+	check("Grimoire of Sacrifice talented without buff shows 'SAC A PET!' instead of Missing Pet (even with pet out)",
+		REM.NeedsPet() == false and REM.MissingPetMode() == "sac"
+		and REM.petFrame:IsShown() and REM.petFrame.text:GetText() == "SAC A PET!")
+	sacBuff = { name = "Grimoire of Sacrifice" }
+	REM.Update()
+	check("Grimoire of Sacrifice talented hides reminder once Sacrifice buff is active",
+		REM.MissingPetMode() == nil and not REM.petFrame:IsShown())
+	r.missingPet = false
+	REM.Update()
+	MOCK.instanceType, _G.UnitAffectingCombat, _G.UnitIsDeadOrGhost, _G.IsMounted, _G.UnitInVehicle, _G.UnitOnTaxi,
+		_G.UnitExists, _G.UnitIsDead, _G.UnitClass, _G.C_UnitAuras =
+		oldInst, oldCombat, oldDead, oldMount, oldVeh, oldTaxi, oldExists, oldPetDead, oldClass, oldAuras
+	rawset(_G, "C_SpellBook", oldSB)
+
+	flushErrors("Catalyst title, Killing Blow polish & Reminders page")
+end
+
+-- Queue Time & MMR: Current PvP Ratings overlay (all specs & selectable brackets for stream)
+do
+	local Q = ns.QueueInfo
+	local rc = ns.db.queueInfo.ratings
+	check("Current ratings overlay defaults off, onlyWhileQueued defaults on, and pvpRatings mover mapped",
+		ns.defaults.queueInfo.ratings.enabled == false
+		and ns.defaults.queueInfo.ratings.onlyWhileQueued == true
+		and ns.MOVER_PAGE.pvpRatings == "PvP > Queue Time & MMR"
+		and Q.ratingsHolder ~= nil)
+
+	local oldGetNumSpec, oldCSpec, oldGetPR, oldSpecByID, oldInst, oldSpecRatings, oldLastMMR =
+		_G.GetNumSpecializations, _G.C_SpecializationInfo, _G.GetPersonalRatedInfo, _G.GetSpecializationInfoByID, MOCK.instanceType,
+		StinkieUIDB.specRatings, StinkieUIDB.lastMMR
+	StinkieUIDB.specRatings = {}
+	StinkieUIDB.lastMMR = {}
+	local curSpecIdx = 1
+	local liveRated = { [1] = 2150, [2] = 2480, [4] = 0, [7] = 2390, [9] = 2989 }
+	local specDefs = {
+		{ 265, "Affliction", 136145 },
+		{ 266, "Demonology", 136172 },
+		{ 267, "Destruction", 136186 },
+	}
+	_G.GetNumSpecializations = function() return #specDefs end
+	_G.C_SpecializationInfo = {
+		GetSpecialization = function() return curSpecIdx end,
+		GetSpecializationInfo = function(i)
+			local s = specDefs[i]
+			if s then return s[1], s[2], "", s[3] end
+		end,
+	}
+	_G.GetSpecializationInfoByID = function(id)
+		for _, s in ipairs(specDefs) do if s[1] == id then return s[1], s[2], "", s[3] end end
+	end
+	_G.GetPersonalRatedInfo = function(idx) return liveRated[idx] or 0 end
+	MOCK.instanceType = "none"
+
+	-- Snapshot Affliction, then switch to Demonology with its own ratings
+	Q.SnapshotRatings()
+	curSpecIdx = 2
+	liveRated[7] = 2210
+	liveRated[9] = 2640
+	Q.SnapshotRatings()
+
+	rc.enabled = true
+	rc.showAllSpecs = true
+	rc.hideUnrated = true
+	rc.blitz, rc.shuffle, rc.arena3v3, rc.arena2v2, rc.rbg = true, true, true, false, false
+	local data = Q.ReadRatings(false)
+	check("ReadRatings shows both cached Affliction and live Demonology specs plus selected 3v3 bracket (hiding unrated Destruction)",
+		#data.specCols == 2 and #data.specRows == 2
+		and data.specRows[1].name == "Affliction" and data.specRows[1].vals.blitz == 2989 and data.specRows[1].vals.shuffle == 2390
+		and data.specRows[2].name == "Demonology" and data.specRows[2].vals.blitz == 2640 and data.specRows[2].vals.shuffle == 2210
+		and #data.charRows == 1 and data.charRows[1].label == "3v3" and data.charRows[1].rating == 2480)
+
+	-- Toggle showAllSpecs off: shows current spec Blitz/Shuffle + 3v3 in single compact list
+	rc.showAllSpecs = false
+	local curOnly = Q.ReadRatings(false)
+	check("With showAllSpecs off, shows only current spec ratings + selected character brackets",
+		#curOnly.specRows == 0 and #curOnly.charRows == 3
+		and curOnly.charRows[1].rating == 2640 and curOnly.charRows[2].rating == 2210 and curOnly.charRows[3].rating == 2480)
+
+	-- Unchecking Blitz removes Blitz column; checking 2v2 and unplayed RBG shows 2v2 + RBG (0 -> "--")
+	rc.onlyWhileQueued = false
+	rc.showAllSpecs = true
+	rc.blitz = false
+	rc.arena2v2 = true
+	rc.rbg = true
+	Q:UpdateRatings()
+	local filtered = Q.ReadRatings(false)
+	check("Bracket checkboxes control which columns appear and always show checked unplayed brackets like RBG as 0",
+		#filtered.specCols == 1 and filtered.specCols[1].key == "shuffle"
+		and #filtered.charRows == 3 and filtered.charRows[3].label == "Rated BG" and filtered.charRows[3].rating == 0
+		and Q.ratingsHolder:IsShown())
+
+	-- onlyWhileQueued hides overlay when not queued and shows it once in queue
+	local oldMaxBF, oldBFStatus = _G.GetMaxBattlefieldID, _G.GetBattlefieldStatus
+	local qState = "none"
+	_G.GetMaxBattlefieldID = function() return 1 end
+	_G.GetBattlefieldStatus = function() return qState end
+	rc.onlyWhileQueued = true
+	Q:UpdateRatings()
+	check("Ratings overlay hides when onlyWhileQueued is on and not in queue", not Q.ratingsHolder:IsShown())
+	qState = "queued"
+	Q:UpdateRatings()
+	check("Ratings overlay shows when onlyWhileQueued is on and player is queued", Q.ratingsHolder:IsShown())
+	rc.onlyWhileQueued = false
+	_G.GetMaxBattlefieldID, _G.GetBattlefieldStatus = oldMaxBF, oldBFStatus
+
+	-- Test mode still shows real live ratings (not fake preview numbers) when character has ratings
+	Q.testMode = true
+	Q:UpdateRatings()
+	local foundLive = false
+	for _, ch in ipairs(Q.ratingRows) do
+		if ch:IsShown() and ch.cells then
+			for _, cell in ipairs(ch.cells) do
+				if (cell:GetText() or ""):find("2210", 1, true) then foundLive = true end
+			end
+		end
+	end
+	check("Ratings overlay keeps showing real live ratings during Test mode instead of fake numbers", foundLive)
+	Q.testMode = nil
+
+	-- Show alts' best ratings (Layout 2: unified matching columns, per-rating spec icons)
+	local oldSpecFn = _G.GetSpecializationInfoByID
+	_G.GetSpecializationInfoByID = function(id)
+		if id == 256 then return 256, "Discipline", "", 135940 end
+		if id == 257 then return 257, "Holy", "", 135920 end
+		return oldSpecFn and oldSpecFn(id)
+	end
+	StinkieUIDB.specRatings["Altpriest-Area52"] = {
+		_name = "Altpriest", _class = "PRIEST",
+		_char = { arena3v3 = 2200, arena2v2 = 2100, rbg = 0 },
+		[256] = { blitz = 2810, shuffle = 2490 },
+		[257] = { blitz = 2500, shuffle = 2550 },
+	}
+	StinkieUIDB.specRatings["Bankalt-Area52"] = {
+		_name = "Bankalt", _class = "WARRIOR",
+		_char = { arena3v3 = 0, arena2v2 = 0, rbg = 0 },
+	}
+	rc.showAlts = true
+	rc.blitz, rc.shuffle, rc.arena3v3, rc.arena2v2, rc.rbg = true, true, true, false, false
+	rc.hideUnrated = true
+	local altView = Q.ReadRatings(false)
+	Q:UpdateRatings()
+	local altRow
+	for _, r in ipairs(Q.ratingRows) do
+		if r:IsShown() and (r.label:GetText() or ""):find("Altpriest", 1, true) then altRow = r; break end
+	end
+	check("showAlts renders unified matching columns with per-rating spec icons (Disc for Blitz, Holy for Shuffle, no icon next to alt name)",
+		altView.unified == true and #altView.cols == 3
+		and #altView.altRows == 1 and altView.altRows[1].name == "Altpriest"
+		and altView.altRows[1].vals.blitz == 2810 and altView.altRows[1].icons.blitz == 135940
+		and altView.altRows[1].vals.shuffle == 2550 and altView.altRows[1].icons.shuffle == 135920
+		and altView.altRows[1].vals.arena3v3 == 2200
+		and altRow ~= nil and not altRow.icon:IsShown()
+		and (altRow.cells[1]:GetText() or ""):find("|T135940:", 1, true) ~= nil
+		and (altRow.cells[2]:GetText() or ""):find("|T135920:", 1, true) ~= nil)
+	_G.GetSpecializationInfoByID = oldSpecFn
+	rc.showAlts = false
+
+	-- Top 3 (diamond), #4-12 (gold) and #13-50 (pink) ladder rank colors
+	check("TierColorHex uses diamond for Top 3, gold for #4-12, pink for #13-50, and orange for Elite outside Top 50",
+		Q.TierColorHex(3100, 1, true) == "a8f4ff"
+		and Q.TierColorHex(3020, 3, true) == "a8f4ff"
+		and Q.TierColorHex(2948, 4, true) == "ffd700"
+		and Q.TierColorHex(2700, 12, true) == "ffd700"
+		and Q.TierColorHex(2650, 13, true) == "ff66cc"
+		and Q.TierColorHex(2500, 50, true) == "ff66cc"
+		and Q.TierColorHex(2450, 51, true) == "ff8822"
+		and Q.TierColorHex(2948, 4, false) == "ff8822")
+
+	-- BGTimers: predicted winner never shows on Capture the Flag maps (Warsong Gulch / Twin Peaks)
+	check("BGTimers identifies Warsong Gulch and Twin Peaks as Capture the Flag maps",
+		ns.BGTimers.Logic.IsCaptureTheFlagMap("Warsong Gulch") == true
+		and ns.BGTimers.Logic.IsCaptureTheFlagMap("Twin Peaks") == true
+		and ns.BGTimers.Logic.IsCaptureTheFlagMap("Arathi Basin") == false)
+
+	-- Hide in PvP option hides overlay inside arena/BG when enabled
+	rc.hideInPvP = true
+	MOCK.instanceType = "pvp"
+	Q:UpdateRatings()
+	check("Ratings overlay hides in PvP when hideInPvP is enabled", not Q.ratingsHolder:IsShown())
+	rc.hideInPvP = false
+	Q:UpdateRatings()
+	check("Ratings overlay stays visible in PvP for stream viewers when hideInPvP is off", Q.ratingsHolder:IsShown())
+
+	rc.enabled = false
+	rc.onlyWhileQueued = true
+	rc.blitz, rc.shuffle, rc.arena3v3, rc.arena2v2, rc.rbg = true, true, true, false, false
+	Q:UpdateRatings()
+	StinkieUIDB.specRatings, StinkieUIDB.lastMMR = oldSpecRatings, oldLastMMR
+	_G.GetNumSpecializations, _G.C_SpecializationInfo, _G.GetPersonalRatedInfo, _G.GetSpecializationInfoByID, MOCK.instanceType =
+		oldGetNumSpec, oldCSpec, oldGetPR, oldSpecByID, oldInst
+	flushErrors("Queue Time & MMR current ratings stream overlay")
+end
+
 -- calls to names the mock doesn't know: any that match one of our own local functions means a
 -- function used before (or outside) its definition, which is a real error in the game
 local locals = {}

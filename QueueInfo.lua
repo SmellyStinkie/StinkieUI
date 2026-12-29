@@ -493,6 +493,748 @@ end
 function Q:SetTestMode(on)
 	Q.testMode = on or nil
 	Q:Update()
+	Q:UpdateRatings()
+end
+
+---------------------------------------------------------------------------
+-- Current PvP Ratings Overlay (all specs & selected brackets; stream-friendly)
+-- Live ratings for your active spec come from GetPersonalRatedInfo and are
+-- cached per spec in StinkieUIDB.specRatings (with fallback to Match History's
+-- StinkieUIDB.lastMMR for specs not yet visited this session).
+---------------------------------------------------------------------------
+local function rcfg() return cfg().ratings end
+
+local function CurrentDisplaySeason()
+	if C_PvP and C_PvP.GetUIDisplaySeason then
+		local ok, s = pcall(C_PvP.GetUIDisplaySeason)
+		if ok and readable(s) and type(s) == "number" and s > 0 then return s end
+	end
+	return nil
+end
+
+local function PersonalRating(bracketIdx)
+	if not GetPersonalRatedInfo then return nil, nil end
+	local ok, rating, _, _, _, _, _, _, _, _, _, ranking = pcall(GetPersonalRatedInfo, bracketIdx)
+	if not ok then return nil, nil end
+	local r = (readable(rating) and tonumber(rating)) and math.floor(tonumber(rating) + 0.5) or nil
+	local rk = (readable(ranking) and tonumber(ranking) and tonumber(ranking) > 0) and math.floor(tonumber(ranking) + 0.5) or nil
+	return r, rk
+end
+
+function Q.TierColorHex(rating, rank, useRankHighlights)
+	if not rating or rating <= 0 then return "888888" end
+	if useRankHighlights ~= false and type(rank) == "number" and rank > 0 then
+		if rank <= 3 then return "a8f4ff" end  -- Top 3: Diamond
+		if rank <= 12 then return "ffd700" end -- #4-12: Gold
+		if rank <= 50 then return "ff66cc" end -- #13-50: Pink
+	end
+	if rating >= 2400 then return "ff8822" end -- Elite
+	if rating >= 2100 then return "c87dff" end -- Duelist
+	if rating >= 1800 then return "55aaff" end -- Rival
+	if rating >= 1400 then return "55ee66" end -- Challenger
+	if rating >= 1000 then return "f0e6cc" end -- Combatant
+	return "bbbbbb"
+end
+
+function Q.PlayerSpecs()
+	local list = {}
+	local active = CurrentSpec()
+	local getNum = GetNumSpecializations
+	local getInfo = (C_SpecializationInfo and C_SpecializationInfo.GetSpecializationInfo) or GetSpecializationInfo
+	if getNum and getInfo then
+		local okN, n = pcall(getNum)
+		if okN and type(n) == "number" and n > 0 then
+			for i = 1, n do
+				local okI, id, name, _, icon = pcall(getInfo, i)
+				if okI and readable(id) and type(id) == "number" and id > 0 then
+					list[#list + 1] = {
+						id = id,
+						name = readable(name) and name or ("Spec " .. i),
+						icon = readable(icon) and icon or nil,
+						active = (id == active),
+					}
+				end
+			end
+		end
+	end
+	if #list == 0 and active then
+		local name, icon = Q.SpecInfo(active)
+		list[1] = { id = active, name = name or "Current", icon = icon, active = true }
+	end
+	return list
+end
+
+function Q.SnapshotRatings()
+	if not StinkieUIDB then return end
+	local spec = CurrentSpec()
+	local r2, rk2 = PersonalRating(1)
+	local r3, rk3 = PersonalRating(2)
+	local rRBG, rkRBG = PersonalRating(4)
+	local rShuffle, rkShuffle = PersonalRating(7)
+	local rBlitz, rkBlitz = PersonalRating(9)
+	if r2 == nil and r3 == nil and rRBG == nil and rShuffle == nil and rBlitz == nil then return end
+	local charKey = ns.MatchRecorder and ns.MatchRecorder.MyChar and ns.MatchRecorder.MyChar()
+	if not charKey then return end
+	StinkieUIDB.specRatings = StinkieUIDB.specRatings or {}
+	local byChar = StinkieUIDB.specRatings[charKey]
+	local season = CurrentDisplaySeason()
+	if not byChar or (season and byChar._season and byChar._season ~= season) then
+		byChar = { _season = season }
+		StinkieUIDB.specRatings[charKey] = byChar
+	elseif season then
+		byChar._season = season
+	end
+	local shortName = UnitName and UnitName("player")
+	if readable(shortName) and type(shortName) == "string" and shortName ~= "" then byChar._name = shortName end
+	local _, cls = UnitClass and UnitClass("player")
+	if readable(cls) and type(cls) == "string" and cls ~= "" then byChar._class = cls end
+	byChar._char = byChar._char or {}
+	if r2 ~= nil then byChar._char.arena2v2 = r2; byChar._char.arena2v2Rank = rk2 end
+	if r3 ~= nil then byChar._char.arena3v3 = r3; byChar._char.arena3v3Rank = rk3 end
+	if rRBG ~= nil then byChar._char.rbg = rRBG; byChar._char.rbgRank = rkRBG end
+	if spec then
+		local entry = byChar[spec] or {}
+		if rShuffle ~= nil then entry.shuffle = rShuffle; entry.shuffleRank = rkShuffle end
+		if rBlitz ~= nil then entry.blitz = rBlitz; entry.blitzRank = rkBlitz end
+		entry.t = time()
+		byChar[spec] = entry
+	end
+end
+
+local function StoredSpecRating(specID, key)
+	local charKey = ns.MatchRecorder and ns.MatchRecorder.MyChar and ns.MatchRecorder.MyChar()
+	if not (StinkieUIDB and charKey and specID) then return nil, nil end
+	local byChar = StinkieUIDB.specRatings and StinkieUIDB.specRatings[charKey]
+	local season = CurrentDisplaySeason()
+	if byChar and (not season or not byChar._season or byChar._season == season) then
+		local e = byChar[specID]
+		if e and type(e[key]) == "number" then return e[key], e[key .. "Rank"] end
+	end
+	-- Only fall back to Match History lastMMR if its season matches the current season
+	local mmrChar = StinkieUIDB.lastMMR and StinkieUIDB.lastMMR[charKey]
+	local last = mmrChar and mmrChar[key .. ":" .. specID]
+	if last and type(last.rating) == "number" and season and last.season == season then
+		return last.rating, nil
+	end
+	return nil, nil
+end
+
+local PREVIEW_RATINGS = {
+	specs = {
+		{ id = 265, name = "Affliction", icon = 136145, active = true, blitz = 2989, blitzRank = 4, shuffle = 2415, shuffleRank = 180 },
+		{ id = 266, name = "Demonology", icon = 136172, active = false, blitz = 2650, blitzRank = 28, shuffle = 2210 },
+		{ id = 267, name = "Destruction", icon = 136186, active = false, blitz = 2510, shuffle = 0 },
+	},
+	char = { arena3v3 = 2450, arena2v2 = 2120, rbg = 0 },
+	charRanks = { arena3v3 = 42, arena2v2 = 266 },
+	alts = {
+		{ name = "Altpriest", class = "PRIEST", icons = { blitz = 135940, shuffle = 136207 },
+			vals = { blitz = 2810, shuffle = 2520, arena3v3 = 2200, arena2v2 = 2100, rbg = 0 },
+			ranks = { blitz = 7, shuffle = 39 }, best = 2810 },
+		{ name = "Altdruid", class = "DRUID", icons = { blitz = 136041, shuffle = 136096 },
+			vals = { blitz = 2590, shuffle = 2310, arena3v3 = 0, arena2v2 = 1950, rbg = 0 },
+			ranks = { blitz = 45 }, best = 2590 },
+	},
+}
+
+local function ClassHex(cls)
+	local col = cls and RAID_CLASS_COLORS and RAID_CLASS_COLORS[cls]
+	if col and col.r and col.g and col.b then
+		return string.format("%02x%02x%02x", math.floor(col.r * 255 + 0.5), math.floor(col.g * 255 + 0.5), math.floor(col.b * 255 + 0.5))
+	end
+	return "f0e6cc"
+end
+
+function Q.ReadAltRatings(cols)
+	if not (StinkieUIDB and StinkieUIDB.specRatings and #cols > 0) then return {} end
+	local myKey = ns.MatchRecorder and ns.MatchRecorder.MyChar and ns.MatchRecorder.MyChar()
+	local season = CurrentDisplaySeason()
+	local maxAlts = math.max(1, tonumber(rcfg().maxAlts) or 5)
+	local out = {}
+	for charKey, byChar in pairs(StinkieUIDB.specRatings) do
+		if charKey ~= myKey and type(byChar) == "table"
+			and (not season or not byChar._season or byChar._season == season) then
+			local bestBlitz, bestShuffle = 0, 0
+			local bestBlitzSpec, bestShuffleSpec = nil, nil
+			local bestBlitzRank, bestShuffleRank = nil, nil
+			for k, e in pairs(byChar) do
+				if type(k) == "number" and type(e) == "table" then
+					local b = tonumber(e.blitz) or 0
+					local s = tonumber(e.shuffle) or 0
+					if b > bestBlitz then bestBlitz = b; bestBlitzSpec = k; bestBlitzRank = e.blitzRank end
+					if s > bestShuffle then bestShuffle = s; bestShuffleSpec = k; bestShuffleRank = e.shuffleRank end
+				end
+			end
+			local ch = byChar._char or {}
+			local vals = {
+				blitz = bestBlitz,
+				shuffle = bestShuffle,
+				arena3v3 = tonumber(ch.arena3v3) or 0,
+				arena2v2 = tonumber(ch.arena2v2) or 0,
+				rbg = tonumber(ch.rbg) or 0,
+			}
+			local ranks = {
+				blitz = bestBlitzRank,
+				shuffle = bestShuffleRank,
+				arena3v3 = ch.arena3v3Rank,
+				arena2v2 = ch.arena2v2Rank,
+				rbg = ch.rbgRank,
+			}
+			local best = 0
+			for _, col in ipairs(cols) do
+				local v = vals[col.key] or 0
+				if v > best then best = v end
+			end
+			if best > 0 or not rcfg().hideUnrated then
+				local blitzIcon, shuffleIcon
+				if bestBlitz > 0 and bestBlitzSpec then _, blitzIcon = Q.SpecInfo(bestBlitzSpec) end
+				if bestShuffle > 0 and bestShuffleSpec then _, shuffleIcon = Q.SpecInfo(bestShuffleSpec) end
+				local shortName = byChar._name or tostring(charKey):match("^([^%-]+)") or tostring(charKey)
+				out[#out + 1] = {
+					charKey = charKey,
+					name = shortName,
+					class = byChar._class,
+					icons = { blitz = blitzIcon, shuffle = shuffleIcon },
+					vals = vals,
+					ranks = ranks,
+					best = best,
+				}
+			end
+		end
+	end
+	table.sort(out, function(a, b)
+		if a.best ~= b.best then return a.best > b.best end
+		return a.name < b.name
+	end)
+	while #out > maxAlts do table.remove(out) end
+	return out
+end
+
+function Q.ReadRatings(isTest)
+	local c = rcfg()
+	local specCols = {}
+	if c.blitz then specCols[#specCols + 1] = { key = "blitz", label = "Blitz" } end
+	if c.shuffle then specCols[#specCols + 1] = { key = "shuffle", label = "Shuffle" } end
+	local charDefs = {
+		{ key = "arena3v3", idx = 2, label = "3v3" },
+		{ key = "arena2v2", idx = 1, label = "2v2" },
+		{ key = "rbg", idx = 4, label = "RBG" },
+	}
+	local allCols = {}
+	for _, col in ipairs(specCols) do allCols[#allCols + 1] = col end
+	for _, def in ipairs(charDefs) do
+		if c[def.key] then allCols[#allCols + 1] = { key = def.key, label = def.label } end
+	end
+
+	-- Unified column-aligned layout when showAlts is on so every alt aligns directly under each selected bracket
+	if c.showAlts and #allCols > 0 then
+		local mainRows = {}
+		local activeSpec = CurrentSpec()
+		if isTest then
+			local specs = c.showAllSpecs and PREVIEW_RATINGS.specs or { PREVIEW_RATINGS.specs[1] }
+			for idx, sp in ipairs(specs) do
+				local vals = { blitz = sp.blitz, shuffle = sp.shuffle }
+				local ranks = { blitz = sp.blitzRank, shuffle = sp.shuffleRank }
+				if idx == 1 then
+					vals.arena3v3 = PREVIEW_RATINGS.char.arena3v3
+					vals.arena2v2 = PREVIEW_RATINGS.char.arena2v2
+					vals.rbg = PREVIEW_RATINGS.char.rbg
+					ranks.arena3v3 = PREVIEW_RATINGS.charRanks.arena3v3
+					ranks.arena2v2 = PREVIEW_RATINGS.charRanks.arena2v2
+				end
+				mainRows[#mainRows + 1] = {
+					id = sp.id, name = sp.name, icon = sp.icon, active = sp.active, vals = vals, ranks = ranks, hasChar = (idx == 1),
+				}
+			end
+			local alts = {}
+			local maxAlts = math.max(1, tonumber(c.maxAlts) or 5)
+			for i = 1, math.min(maxAlts, #PREVIEW_RATINGS.alts) do alts[i] = PREVIEW_RATINGS.alts[i] end
+			return { unified = true, cols = allCols, mainRows = mainRows, altRows = alts, specCols = specCols, specRows = {}, charRows = {} }
+		end
+
+		local liveShuffle, liveShuffleRank
+		if c.shuffle then liveShuffle, liveShuffleRank = PersonalRating(7) end
+		local liveBlitz, liveBlitzRank
+		if c.blitz then liveBlitz, liveBlitzRank = PersonalRating(9) end
+		local liveChar, liveCharRank = {}, {}
+		for _, def in ipairs(charDefs) do
+			if c[def.key] then
+				local r, rk = PersonalRating(def.idx)
+				liveChar[def.key] = r or 0
+				liveCharRank[def.key] = rk
+			end
+		end
+		local specs = Q.PlayerSpecs()
+		if c.showAllSpecs and #specCols > 0 and #specs > 0 then
+			-- Place active spec first so character-wide brackets (3v3, 2v2, RBG) always sit cleanly on row 1
+			local ordered = {}
+			for _, sp in ipairs(specs) do if sp.active then ordered[#ordered + 1] = sp end end
+			for _, sp in ipairs(specs) do if not sp.active then ordered[#ordered + 1] = sp end end
+			for _, sp in ipairs(ordered) do
+				local vals, ranks = {}, {}
+				local maxR = 0
+				for _, col in ipairs(specCols) do
+					local r, rk
+					if sp.id == activeSpec then
+						if col.key == "blitz" then r, rk = liveBlitz, liveBlitzRank else r, rk = liveShuffle, liveShuffleRank end
+						if r == nil then r, rk = StoredSpecRating(sp.id, col.key) end
+					else
+						r, rk = StoredSpecRating(sp.id, col.key)
+					end
+					r = tonumber(r) or 0
+					vals[col.key] = r
+					ranks[col.key] = rk
+					if r > maxR then maxR = r end
+				end
+				local isFirst = (#mainRows == 0)
+				if isFirst then
+					for k, v in pairs(liveChar) do vals[k] = v; ranks[k] = liveCharRank[k] end
+				end
+				if isFirst or not c.hideUnrated or maxR > 0 then
+					mainRows[#mainRows + 1] = { id = sp.id, name = sp.name, icon = sp.icon, active = sp.active, vals = vals, ranks = ranks, hasChar = isFirst }
+				end
+			end
+		else
+			local shortName = UnitName and UnitName("player")
+			local _, cls = UnitClass and UnitClass("player")
+			local _, curIcon = Q.SpecInfo(activeSpec)
+			local vals, ranks = {}, {}
+			if c.blitz then
+				local r, rk = liveBlitz, liveBlitzRank
+				if r == nil then r, rk = StoredSpecRating(activeSpec, "blitz") end
+				vals.blitz, ranks.blitz = r or 0, rk
+			end
+			if c.shuffle then
+				local r, rk = liveShuffle, liveShuffleRank
+				if r == nil then r, rk = StoredSpecRating(activeSpec, "shuffle") end
+				vals.shuffle, ranks.shuffle = r or 0, rk
+			end
+			for k, v in pairs(liveChar) do vals[k] = v; ranks[k] = liveCharRank[k] end
+			mainRows[1] = {
+				name = (readable(shortName) and shortName) or "Current",
+				class = readable(cls) and cls or nil,
+				icon = curIcon,
+				active = true,
+				vals = vals,
+				ranks = ranks,
+				hasChar = true,
+			}
+		end
+		local alts = Q.ReadAltRatings(allCols)
+		return { unified = true, cols = allCols, mainRows = mainRows, altRows = alts, specCols = specCols, specRows = {}, charRows = {} }
+	end
+
+	local specRows, charRows = {}, {}
+	local activeSpec = CurrentSpec()
+
+	if isTest then
+		if c.showAllSpecs and #specCols > 0 then
+			for _, sp in ipairs(PREVIEW_RATINGS.specs) do
+				specRows[#specRows + 1] = {
+					id = sp.id, name = sp.name, icon = sp.icon, active = sp.active,
+					vals = { blitz = sp.blitz, shuffle = sp.shuffle },
+					ranks = { blitz = sp.blitzRank, shuffle = sp.shuffleRank },
+				}
+			end
+		elseif #specCols > 0 then
+			local sp = PREVIEW_RATINGS.specs[1]
+			for _, col in ipairs(specCols) do
+				charRows[#charRows + 1] = { key = col.key, label = col.label, icon = sp.icon, rating = sp[col.key] or 0, rank = sp[col.key .. "Rank"] }
+			end
+		end
+		for _, def in ipairs(charDefs) do
+			if c[def.key] then
+				charRows[#charRows + 1] = { key = def.key, label = def.label == "RBG" and "Rated BG" or def.label, rating = PREVIEW_RATINGS.char[def.key] or 0, rank = PREVIEW_RATINGS.charRanks[def.key] }
+			end
+		end
+		return { specCols = (c.showAllSpecs and #specCols > 0) and specCols or {}, specRows = specRows, charRows = charRows }
+	end
+
+	local liveShuffle, liveShuffleRank
+	if c.shuffle then liveShuffle, liveShuffleRank = PersonalRating(7) end
+	local liveBlitz, liveBlitzRank
+	if c.blitz then liveBlitz, liveBlitzRank = PersonalRating(9) end
+	local specs = Q.PlayerSpecs()
+
+	if c.showAllSpecs and #specCols > 0 then
+		for _, sp in ipairs(specs) do
+			local vals, ranks = {}, {}
+			local maxR = 0
+			for _, col in ipairs(specCols) do
+				local r, rk
+				if sp.id == activeSpec then
+					if col.key == "blitz" then r, rk = liveBlitz, liveBlitzRank else r, rk = liveShuffle, liveShuffleRank end
+					if r == nil then r, rk = StoredSpecRating(sp.id, col.key) end
+				else
+					r, rk = StoredSpecRating(sp.id, col.key)
+				end
+				r = tonumber(r) or 0
+				vals[col.key] = r
+				ranks[col.key] = rk
+				if r > maxR then maxR = r end
+			end
+			if not c.hideUnrated or maxR > 0 then
+				specRows[#specRows + 1] = { id = sp.id, name = sp.name, icon = sp.icon, active = sp.active, vals = vals, ranks = ranks }
+			end
+		end
+	elseif #specCols > 0 then
+		local curName, curIcon = Q.SpecInfo(activeSpec)
+		for _, col in ipairs(specCols) do
+			local r, rk
+			if col.key == "blitz" then r, rk = liveBlitz, liveBlitzRank else r, rk = liveShuffle, liveShuffleRank end
+			if r == nil then r, rk = StoredSpecRating(activeSpec, col.key) end
+			r = tonumber(r) or 0
+			if not c.hideUnrated or r > 0 then
+				charRows[#charRows + 1] = { key = col.key, label = col.label, icon = curIcon, rating = r, rank = rk }
+			end
+		end
+	end
+
+	for _, def in ipairs(charDefs) do
+		if c[def.key] then
+			local r, rk = PersonalRating(def.idx)
+			charRows[#charRows + 1] = { key = def.key, label = def.label == "RBG" and "Rated BG" or def.label, rating = r or 0, rank = rk }
+		end
+	end
+
+	return { specCols = (c.showAllSpecs and #specCols > 0) and specCols or {}, specRows = specRows, charRows = charRows }
+end
+
+local ratingRows = {}
+Q.ratingRows = ratingRows
+
+local function CreateRatingRow(i)
+	local r = CreateFrame("Frame", nil, Q.ratingsHolder)
+	r.icon = r:CreateTexture(nil, "ARTWORK")
+	r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+	r.label = ns.CreateText(r, 13, "LEFT")
+	r.cells = {}
+	for k = 1, 5 do r.cells[k] = ns.CreateText(r, 13, "RIGHT") end
+	ratingRows[i] = r
+	return r
+end
+
+local function RatingsHeaderRow()
+	if Q.ratingsHeader then return Q.ratingsHeader end
+	local r = CreateFrame("Frame", nil, Q.ratingsHolder)
+	r.label = ns.CreateText(r, 13, "LEFT")
+	r.cells = {}
+	for k = 1, 5 do r.cells[k] = ns.CreateText(r, 13, "RIGHT") end
+	Q.ratingsHeader = r
+	return r
+end
+
+local function FormatRatingValue(r, c, rank, icon, iconSz)
+	if not r or r <= 0 then return "|cff777777--|r" end
+	local useRankHi = c.rankHighlights ~= false
+	local num = c.tierColors and ("|cff" .. Q.TierColorHex(r, rank, useRankHi) .. tostring(r) .. "|r")
+		or (useRankHi and type(rank) == "number" and rank > 0 and rank <= 50 and ("|cff" .. (rank <= 3 and "a8f4ff" or rank <= 12 and "ffd700" or "ff66cc") .. tostring(r) .. "|r"))
+		or tostring(r)
+	if c.showRank and type(rank) == "number" and rank > 0 then
+		num = num .. " |cff9e9a8e#" .. tostring(rank) .. "|r"
+	end
+	if icon then
+		local sz = math.max(10, math.floor((iconSz or 14) + 0.5))
+		return string.format("|T%s:%d:%d:0:0:64:64:5:59:5:59|t %s", tostring(icon), sz, sz, num)
+	end
+	return num
+end
+
+function Q:LayoutRatings()
+	local h = Q.ratingsHolder
+	if not h then return end
+	local c = rcfg()
+	h:SetScale((c.scale or 1) * ns.db.scale)
+	ns:ApplyPoint(h, c.point)
+	h.bg:SetColorTexture(c.bgColor[1], c.bgColor[2], c.bgColor[3], c.bgAlpha)
+	h.bg:SetShown(c.background and true or false)
+	if h.SUIBorder then
+		for _, e in ipairs(h.SUIBorder.edges) do e:SetShown(c.background and c.border and true or false) end
+	end
+	if h.sep then
+		h.sep:SetColorTexture(ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3], 0.45)
+	end
+end
+
+function Q.IsQueued()
+	local max = GetMaxBattlefieldID and GetMaxBattlefieldID() or 0
+	for i = 1, max do
+		local status = GetBattlefieldStatus(i)
+		if status == "queued" or status == "confirm" then return true end
+	end
+	return false
+end
+
+function Q:UpdateRatings()
+	local h = Q.ratingsHolder
+	if not h then return end
+	local c = rcfg()
+	local isTest = Q.testMode or ns.unlocked
+	h.SUIActive = (cfg().enabled and c.enabled) and true or false
+	if not (cfg().enabled and c.enabled) then h:Hide(); return end
+	if not isTest and c.hideInPvP and Q.InPvP() then h:Hide(); return end
+	if not isTest and c.onlyWhileQueued and not Q.IsQueued() then h:Hide(); return end
+
+	pcall(Q.SnapshotRatings)
+	-- Always prefer real live ratings; only fall back to sample preview ratings when
+	-- testing/unlocked and the character has zero visible rows yet.
+	local data = Q.ReadRatings(false)
+	local w = c.width or 240
+	local rowH = c.height or 22
+	local sp = c.spacing or 2
+	local iconSz = c.specIcon and math.max(10, rowH - 4) or 0
+
+	if data.unified then
+		local mainRows, altRows = data.mainRows or {}, data.altRows or {}
+		if #mainRows == 0 and isTest then
+			data = Q.ReadRatings(true)
+			mainRows, altRows = data.mainRows or {}, data.altRows or {}
+		elseif #altRows == 0 and isTest then
+			local sample = Q.ReadRatings(true)
+			altRows = sample.altRows or {}
+		end
+		local cols = data.cols or {}
+		if #cols == 0 or (#mainRows == 0 and #altRows == 0) then h:Hide(); return end
+
+		local numCols = #cols
+		local maxShare = (numCols == 1 and 0.34) or (numCols == 2 and 0.48) or (numCols == 3 and 0.58) or (numCols == 4 and 0.65) or 0.70
+		local colW = math.max(38, math.floor((w - 14) * maxShare / numCols))
+
+		local function StyleRow(r, isHeader, showIcon)
+			r:SetSize(w, rowH)
+			local lLeft = (showIcon and iconSz > 0) and (6 + iconSz + 5) or 6
+			r.label:ClearAllPoints()
+			r.label:SetPoint("LEFT", r, "LEFT", lLeft, 0)
+			ns.ApplyText(r.label, c.labelStyle)
+			r.label:SetWidth(math.max(30, w - lLeft - colW * numCols - 8))
+			r.label:SetWordWrap(false)
+			for k = 1, 5 do
+				local fs = r.cells[k]
+				ns.ApplyText(fs, isHeader and c.labelStyle or c.textStyle)
+				fs:ClearAllPoints()
+				local rightOff = -6 - (numCols - k) * colW
+				fs:SetPoint("RIGHT", r, "RIGHT", rightOff, 0)
+				fs:SetWidth(colW - 4)
+				fs:SetWordWrap(false)
+				fs:SetShown(k <= numCols)
+			end
+		end
+
+		local y = 4
+		local hr = RatingsHeaderRow()
+		if c.header then
+			hr:ClearAllPoints()
+			hr:SetPoint("TOPLEFT", h, "TOPLEFT", 0, -y)
+			StyleRow(hr, true, true)
+			hr.label:SetText(c.showAllSpecs and "Spec" or "Character")
+			for k = 1, numCols do hr.cells[k]:SetText(cols[k].label) end
+			hr:Show()
+			y = y + rowH + sp
+		else
+			hr:Hide()
+		end
+
+		local idx = 0
+		for _, mr in ipairs(mainRows) do
+			idx = idx + 1
+			local r = ratingRows[idx] or CreateRatingRow(idx)
+			r:ClearAllPoints()
+			r:SetPoint("TOPLEFT", h, "TOPLEFT", 0, -y)
+			local showIcon = c.specIcon and mr.icon ~= nil
+			r.icon:SetSize(math.max(iconSz, 1), math.max(iconSz, 1))
+			r.icon:ClearAllPoints()
+			r.icon:SetPoint("LEFT", 6, 0)
+			r.icon:SetTexture(mr.icon)
+			r.icon:SetShown(showIcon)
+			StyleRow(r, false, showIcon)
+			if mr.class then
+				r.label:SetText("|cff" .. ClassHex(mr.class) .. mr.name .. "|r")
+			elseif mr.active then
+				r.label:SetText(mr.name)
+			else
+				r.label:SetText("|cffc0bdb4" .. mr.name .. "|r")
+			end
+			for k = 1, numCols do
+				local key = cols[k].key
+				local v = mr.vals[key]
+				if v == nil then
+					r.cells[k]:SetText("")
+				else
+					r.cells[k]:SetText(FormatRatingValue(v, c, mr.ranks and mr.ranks[key]))
+				end
+			end
+			r:Show()
+			y = y + rowH + sp
+		end
+
+		if #altRows > 0 then
+			if #mainRows > 0 then
+				h.sep:ClearAllPoints()
+				h.sep:SetPoint("TOPLEFT", h, "TOPLEFT", 6, -y - 1)
+				h.sep:SetPoint("TOPRIGHT", h, "TOPRIGHT", -6, -y - 1)
+				h.sep:SetHeight(1)
+				h.sep:Show()
+				y = y + 5
+			else
+				h.sep:Hide()
+			end
+			if c.header then
+				idx = idx + 1
+				local r = ratingRows[idx] or CreateRatingRow(idx)
+				r:ClearAllPoints()
+				r:SetPoint("TOPLEFT", h, "TOPLEFT", 0, -y)
+				r.icon:Hide()
+				StyleRow(r, true, false)
+				r.label:SetText("|cff9e9a8eAlts|r")
+				for k = 1, numCols do r.cells[k]:SetText("") end
+				r:Show()
+				y = y + rowH + sp
+			end
+			for _, ar in ipairs(altRows) do
+				idx = idx + 1
+				local r = ratingRows[idx] or CreateRatingRow(idx)
+				r:ClearAllPoints()
+				r:SetPoint("TOPLEFT", h, "TOPLEFT", 0, -y)
+				r.icon:Hide()
+				StyleRow(r, false, false)
+				r.label:SetText("|cff" .. ClassHex(ar.class) .. ar.name .. "|r")
+				local inlineSz = math.max(10, math.min(rowH - 4, (c.textStyle and c.textStyle.size or 13) + 1))
+				for k = 1, numCols do
+					local key = cols[k].key
+					local specIc = c.specIcon and ar.icons and ar.icons[key] or nil
+					r.cells[k]:SetText(FormatRatingValue(ar.vals[key], c, ar.ranks and ar.ranks[key], specIc, inlineSz))
+				end
+				r:Show()
+				y = y + rowH + sp
+			end
+		else
+			h.sep:Hide()
+		end
+
+		for i = idx + 1, #ratingRows do ratingRows[i]:Hide() end
+		h:SetSize(w, math.max(rowH + 8, y - sp + 4))
+		h:Show()
+		return
+	end
+
+	local hasSpec = #data.specRows > 0 and #data.specCols > 0
+	local hasChar = #data.charRows > 0
+	local totalRows = #data.specRows + #data.charRows
+	if totalRows == 0 and isTest then
+		data = Q.ReadRatings(true)
+		hasSpec = #data.specRows > 0 and #data.specCols > 0
+		hasChar = #data.charRows > 0
+		totalRows = #data.specRows + #data.charRows
+	end
+	if totalRows == 0 then h:Hide(); return end
+
+	local numCols = hasSpec and #data.specCols or 1
+	local colW = math.max(48, math.floor(w * (numCols == 2 and 0.25 or 0.34)))
+
+	local function StyleRow(r, isHeader, showIcon)
+		r:SetSize(w, rowH)
+		local lLeft = (showIcon and iconSz > 0) and (6 + iconSz + 5) or 6
+		r.label:ClearAllPoints()
+		r.label:SetPoint("LEFT", r, "LEFT", lLeft, 0)
+		ns.ApplyText(r.label, isHeader and c.labelStyle or c.labelStyle)
+		r.label:SetWidth(math.max(30, w - lLeft - colW * numCols - 8))
+		r.label:SetWordWrap(false)
+		for k = 1, 5 do
+			local fs = r.cells[k]
+			ns.ApplyText(fs, isHeader and c.labelStyle or c.textStyle)
+			fs:ClearAllPoints()
+			local rightOff = -6 - (numCols - k) * colW
+			fs:SetPoint("RIGHT", r, "RIGHT", rightOff, 0)
+			fs:SetWidth(colW - 4)
+			fs:SetWordWrap(false)
+			fs:SetShown(k <= numCols)
+		end
+	end
+
+	local y = 4
+	local hr = RatingsHeaderRow()
+	if c.header then
+		hr:ClearAllPoints()
+		hr:SetPoint("TOPLEFT", h, "TOPLEFT", 0, -y)
+		StyleRow(hr, true, hasSpec)
+		hr.label:SetText(hasSpec and "Spec" or "Bracket")
+		if hasSpec then
+			for k = 1, numCols do hr.cells[k]:SetText(data.specCols[k].label) end
+		else
+			hr.cells[1]:SetText("Rating")
+		end
+		hr:Show()
+		y = y + rowH + sp
+	else
+		hr:Hide()
+	end
+
+	local idx = 0
+	if hasSpec then
+		for _, sr in ipairs(data.specRows) do
+			idx = idx + 1
+			local r = ratingRows[idx] or CreateRatingRow(idx)
+			r:ClearAllPoints()
+			r:SetPoint("TOPLEFT", h, "TOPLEFT", 0, -y)
+			r.icon:SetSize(math.max(iconSz, 1), math.max(iconSz, 1))
+			r.icon:ClearAllPoints()
+			r.icon:SetPoint("LEFT", 6, 0)
+			r.icon:SetTexture(sr.icon)
+			r.icon:SetShown(c.specIcon and sr.icon ~= nil)
+			StyleRow(r, false, true)
+			if sr.active then
+				r.label:SetText(sr.name)
+			else
+				r.label:SetText("|cffc0bdb4" .. sr.name .. "|r")
+			end
+			for k = 1, numCols do
+				local col = data.specCols[k]
+				r.cells[k]:SetText(FormatRatingValue(sr.vals[col.key], c, sr.ranks and sr.ranks[col.key]))
+			end
+			r:Show()
+			y = y + rowH + sp
+		end
+	end
+
+	if hasSpec and hasChar then
+		h.sep:ClearAllPoints()
+		h.sep:SetPoint("TOPLEFT", h, "TOPLEFT", 6, -y - 1)
+		h.sep:SetPoint("TOPRIGHT", h, "TOPRIGHT", -6, -y - 1)
+		h.sep:SetHeight(1)
+		h.sep:Show()
+		y = y + 5
+	else
+		h.sep:Hide()
+	end
+
+	if hasChar then
+		for _, cr in ipairs(data.charRows) do
+			idx = idx + 1
+			local r = ratingRows[idx] or CreateRatingRow(idx)
+			r:ClearAllPoints()
+			r:SetPoint("TOPLEFT", h, "TOPLEFT", 0, -y)
+			local showIcon = c.specIcon and cr.icon ~= nil
+			r.icon:SetSize(math.max(iconSz, 1), math.max(iconSz, 1))
+			r.icon:ClearAllPoints()
+			r.icon:SetPoint("LEFT", 6, 0)
+			r.icon:SetTexture(cr.icon)
+			r.icon:SetShown(showIcon)
+			StyleRow(r, false, showIcon)
+			r.label:SetText(cr.label)
+			if numCols == 2 then
+				r.cells[1]:SetText("")
+				r.cells[2]:SetText(FormatRatingValue(cr.rating, c, cr.rank))
+			else
+				r.cells[1]:SetText(FormatRatingValue(cr.rating, c, cr.rank))
+			end
+			r:Show()
+			y = y + rowH + sp
+		end
+	end
+
+	for i = idx + 1, #ratingRows do ratingRows[i]:Hide() end
+	h:SetSize(w, math.max(rowH + 8, y - sp + 4))
+	h:Show()
 end
 
 function Q:Init()
@@ -508,6 +1250,20 @@ function Q:Init()
 	ns:RegisterMover("queueInfo", h, "Queue Time & MMR",
 		function() return cfg().point end,
 		function(p) cfg().point = p end)
+
+	local rh = CreateFrame("Frame", "StinkieUI_Ratings", UIParent)
+	rh:SetFrameStrata("MEDIUM")
+	rh.bg = rh:CreateTexture(nil, "BACKGROUND")
+	rh.bg:SetAllPoints()
+	rh.sep = rh:CreateTexture(nil, "ARTWORK")
+	rh.sep:Hide()
+	ns.CreateBackdrop(rh, 0)
+	rh:Hide()
+	Q.ratingsHolder = rh
+	ns:RegisterMover("pvpRatings", rh, "PvP Ratings",
+		function() return rcfg().point end,
+		function(p) rcfg().point = p end)
+
 	Q.ticker = CreateFrame("Frame")
 	local acc = 0
 	Q.ticker:SetScript("OnUpdate", function(_, dt)
@@ -516,12 +1272,27 @@ function Q:Init()
 	end)
 	Q.ticker:Hide()
 	local function Track() local ok, err = pcall(Q.Track); if not ok then ns.Error(err) end end
-	ns:On("UPDATE_BATTLEFIELD_STATUS", function() Track(); Q:Update() end)
-	ns:On("PLAYER_ENTERING_WORLD", function() Track(); Q:Update() end)
-	ns:On("ZONE_CHANGED_NEW_AREA", function() Track(); Q:Update() end)
-	table.insert(ns.lockCallbacks, function() Q:Update() end)
+	local function RefreshRatings()
+		pcall(Q.SnapshotRatings)
+		pcall(Q.UpdateRatings, Q)
+	end
+	ns:On("UPDATE_BATTLEFIELD_STATUS", function() Track(); Q:Update(); RefreshRatings() end)
+	ns:On("PVP_RATED_STATS_UPDATE", RefreshRatings)
+	ns:On("PLAYER_SPECIALIZATION_CHANGED", function()
+		if rcfg().enabled and RequestRatedInfo then pcall(RequestRatedInfo) end
+		RefreshRatings()
+	end)
+	ns:On("PLAYER_ENTERING_WORLD", function()
+		Track(); Q:Update()
+		if rcfg().enabled and RequestRatedInfo then pcall(RequestRatedInfo) end
+		RefreshRatings()
+	end)
+	ns:On("ZONE_CHANGED_NEW_AREA", function() Track(); Q:Update(); RefreshRatings() end)
+	table.insert(ns.lockCallbacks, function() Q:Update(); Q:UpdateRatings() end)
 	Q:Layout()
 	Q:Update()
+	Q:LayoutRatings()
+	Q:UpdateRatings()
 	HookEye()
 	pcall(Q.ApplyEye)
 end
@@ -533,6 +1304,9 @@ function Q:Refresh()
 	Q.holder.SUIActive = cfg().enabled and true or false
 	Q:Layout()
 	Q:Update()
+	if rcfg().enabled and RequestRatedInfo then pcall(RequestRatedInfo) end
+	Q:LayoutRatings()
+	Q:UpdateRatings()
 end
 
 ns:RegisterModule("QueueInfo", Q)

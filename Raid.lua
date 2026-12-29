@@ -279,9 +279,10 @@ local function BuildAuras(f)
 		maxWidth = (c.defensiveSize + 1) * 2, disableMouse = true })
 	-- the whole frame outlined in the color of a debuff you can dispel
 	f.DispelGlow = ns.CreateAuraContainer(f, { { filter = F.dispellable, max = 1 } },
-		{ outlineOnly = true, outlineWidth = c.width, outlineHeight = f.SUIHeight or c.height,
+		{ outlineOnly = true, borderThickness = c.dispelBorderThickness or 2, outlineWidth = c.width, outlineHeight = f.SUIHeight or c.height,
 			size = c.height, spacing = 0, anchor = "TOPLEFT", growthX = "RIGHT", growthY = "DOWN", maxWidth = c.width + 1 })
-	f.DispelTint = ns.CreateDispelTint(f, f.Health, c.width, f.SUIHeight or c.height)
+	if c.dispelGlow and c.dispelGlow ~= "none" then ns.ApplyBorderGlow(f.DispelGlow, c.dispelGlow, 1) end
+	f.DispelTint = ns.CreateDispelTint(f, f.Health, c.width, f.SUIHeight or c.height, c.dispelAlpha)
 	Raid.PlaceAuras(f)
 end
 
@@ -306,10 +307,13 @@ function Raid.PlaceAuras(f)
 	f.Defensives:SetPoint("CENTER", f.Health, "CENTER", 0, 0)
 	f.DispelGlow:ClearAllPoints()
 	f.DispelGlow:SetPoint("TOPLEFT", f, "TOPLEFT", 0, 0)
-	if f.DispelTint then
-		f.DispelTint:ClearAllPoints()
-		f.DispelTint:SetPoint("TOPLEFT", f.Health, "TOPLEFT", 0, 0)
-		ns.ResizeDispelTint(f.DispelTint, cfg().width, f.SUIHeight or cfg().height)
+	local c = cfg()
+	if f.DispelTint or f.DispelGlow then
+		if f.DispelTint then
+			f.DispelTint:ClearAllPoints()
+			f.DispelTint:SetPoint("TOPLEFT", f.Health, "TOPLEFT", 0, 0)
+		end
+		ns.StyleDispel(f.DispelTint, f.DispelGlow, c.width, f.SUIHeight or c.height, c.dispelAlpha, c.dispelBorderThickness, c.dispelGlow)
 	end
 end
 
@@ -472,9 +476,8 @@ function Raid.LayoutButton(f)
 	f.CenterIcon:SetSize(s, s)
 	f.PrivateHolder:SetSize(math.max(1, c.privateMax * (c.privateSize + 1)), c.privateSize)
 
-	LayoutBorder(f.Highlight, Raid.HighlightThickness(px))
+	ns.ApplyTargetBorder(f.Highlight, f, c.targetColor, c.targetThickness or 1, c.targetAlpha or 1, c.targetGlow)
 	LayoutBorder(f.Aggro, px * 2)
-	for _, edge in ipairs(f.Highlight.edges) do edge:SetColorTexture(1, 1, 1, 1) end
 
 	f.HealPredict:SetSize(w, h)
 	f.HealPredict:SetStatusBarColor(HEAL_COLOR[1], HEAL_COLOR[2], HEAL_COLOR[3], HEAL_COLOR[4])
@@ -994,6 +997,7 @@ function Raid.HidePreview(f)
 		for _, p in pairs(f.SUIPreviewIcons) do p:Hide() end
 	end
 	if f.PreviewDispel then f.PreviewDispel:Hide() end
+	ns.SetDispelPreview(f)
 end
 
 -- Stand-in icons, drawn by us where the real ones go (the real ones are the game's, and need a unit).
@@ -1046,9 +1050,13 @@ function Raid.LayoutPreview(f, d)
 	end
 	-- the outline a debuff you can dispel puts round the whole frame
 	if not f.PreviewDispel then f.PreviewDispel = NewBorder(f, f.TextLayer:GetFrameLevel() + 1) end
-	LayoutBorder(f.PreviewDispel, px * 2)
+	LayoutBorder(f.PreviewDispel, px * math.max(1, c.dispelBorderThickness or 2))
 	for _, e in ipairs(f.PreviewDispel.edges) do e:SetColorTexture(MAGIC_COLOR[1], MAGIC_COLOR[2], MAGIC_COLOR[3], 1) end
-	f.PreviewDispel:SetShown(c.dispelHighlight and d.dispel and d.debuffs > 0 and c.debuffs ~= "none" or false)
+	local showPrevOutline = c.dispelHighlight and d.dispel and d.debuffs > 0 and c.debuffs ~= "none" or false
+	ns.ApplyBorderGlow(f.PreviewDispel, showPrevOutline and c.dispelGlow or "none", 1)
+	f.PreviewDispel:SetShown(showPrevOutline)
+	ns.SetDispelPreview(f, f.Health, (d.dispel and d.debuffs > 0) and "Magic" or nil, c.dispelColor, false,
+		c.dispelAlpha, c.dispelBorderThickness, c.dispelGlow)
 	f.previewAlpha = (c.rangeFade and d.far) and c.rangeAlpha or 1
 end
 

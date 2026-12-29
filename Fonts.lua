@@ -49,7 +49,31 @@ local function EachString(fn)
 	end
 end
 
+local origWorldNameSize
+
+function GF.ApplyWorldNameSize()
+	local v = tonumber(ns.db and ns.db.worldNameMinSize) or 0
+	local get = (C_CVar and C_CVar.GetCVar) or GetCVar
+	local set = (C_CVar and C_CVar.SetCVar) or SetCVar
+	if not set then return end
+	if v > 0 then
+		if origWorldNameSize == nil and get then
+			local ok, cur = pcall(get, "WorldTextMinSize")
+			if ok and cur ~= nil then origWorldNameSize = cur end
+		end
+		if ns.Modules and ns.Modules.Remember then
+			ns.Modules.Remember("gameFonts", "WorldTextMinSize")
+		end
+		pcall(set, "WorldTextMinSize", tostring(math.floor(math.max(4, math.min(32, v)) + 0.5)))
+		GF.worldNameSizeSet = true
+	elseif GF.worldNameSizeSet then
+		pcall(set, "WorldTextMinSize", tostring(origWorldNameSize or "10"))
+		GF.worldNameSizeSet = nil
+	end
+end
+
 function GF:Apply()
+	GF.ApplyWorldNameSize()
 	if not ns.db.globalFont then
 		if applied then GF:Restore() end
 		return
@@ -124,6 +148,7 @@ function GF:Init()
 end
 
 function GF:Refresh()
+	GF.ApplyWorldNameSize()
 	GF:Apply()
 end
 

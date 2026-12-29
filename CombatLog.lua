@@ -11,6 +11,7 @@ CL.labels = {
 	mplus = "Mythic+", dungeon = "Dungeon", raid = "Raid",
 }
 local MYTHIC_KEYSTONE = 8 -- DifficultyUtil.ID.DungeonChallenge
+local MYTHIC_DUNGEON = 23 -- DifficultyUtil.ID.DungeonMythic (entered dungeon before inserting key)
 
 local function call(fn)
 	return fn and fn() or false
@@ -34,7 +35,9 @@ function CL.MatchType()
 	elseif instanceType == "party" then
 		local difficultyID = select(3, GetInstanceInfo())
 		local keystone = C_ChallengeMode and C_ChallengeMode.IsChallengeModeActive and C_ChallengeMode.IsChallengeModeActive()
-		if keystone or difficultyID == MYTHIC_KEYSTONE then return "mplus" end
+		if keystone or difficultyID == MYTHIC_KEYSTONE or difficultyID == MYTHIC_DUNGEON then
+			return "mplus"
+		end
 		return "dungeon"
 	elseif instanceType == "raid" then
 		return "raid"
@@ -56,6 +59,16 @@ function CL:Evaluate()
 	local cfg = ns.db.combatLog
 	local match = CL.MatchType()
 	local want = cfg.enabled and match and cfg[match]
+	-- Mythic 0 uses difficulty 23 (same as entering a dungeon before inserting a keystone);
+	-- if Mythic+ logging is off but Other dungeons is on, still log Mythic 0.
+	if not want and cfg.enabled and match == "mplus" and cfg.dungeon then
+		local difficultyID = select(3, GetInstanceInfo())
+		local keystone = C_ChallengeMode and C_ChallengeMode.IsChallengeModeActive and C_ChallengeMode.IsChallengeModeActive()
+		if difficultyID == MYTHIC_DUNGEON and not keystone then
+			want = true
+			match = "dungeon"
+		end
+	end
 	local logging = LoggingCombat()
 	if ns.issecret(logging) then logging = nil end
 

@@ -1,8 +1,10 @@
--- StinkieUI: quest marker. A small nameplate in the world on the quest you're actively tracking,
--- or your corpse while you're dead, with the distance in yards. When the spot is off screen it becomes an arrow at the edge of the
--- screen, pointing the way. The marker follows Blizzard's navigation frame, not its SuperTrackedFrame:
--- that one jumps to a small oval around the middle of the screen as the spot goes off screen, which
--- would drag the plate there for a moment. Blizzard's own diamond is hidden while the marker shows.
+-- StinkieUI: quest marker, /way waypoints and World Map coordinates. A small nameplate in the world
+-- on the quest, map pin, user waypoint or corpse you're actively tracking, with the distance in
+-- yards. When the spot is off screen it becomes an arrow at the edge of the screen, pointing the
+-- way. The marker follows Blizzard's navigation frame, not its SuperTrackedFrame: that one jumps to
+-- a small oval around the middle of the screen as the spot goes off screen, which would drag the
+-- plate there for a moment. Blizzard's own diamond is hidden while the marker shows.
+-- No Blizzard tables or frame fields are written; coordinates sit on our own child frame.
 local _, ns = ...
 local issecret = ns.issecret
 
@@ -12,6 +14,8 @@ ns.QuestArrow = QA
 local TICK = 0.05
 local SETTLE = 0.4 -- how long a change has to hold before the marker or Blizzard's diamond switches
 local CORPSE = "corpse" -- what the marker follows while you're dead, in place of a quest ID
+local WAYPOINT = "waypoint" -- user map pin / /way waypoint
+local PIN = "pin" -- Blizzard map pin, vignette or content marker
 local PLATE_WIDTH, PLATE_WIDTH_NO_NAME = 200, 64
 local PLATE_PAD, LINE_GAP = 4, 2 -- above the name and under the distance; between the two lines
 local NEAR_YARDS, FAR_YARDS, FAR_SCALE = 50, 1000, 0.6 -- full size up to NEAR, smallest from FAR
@@ -44,21 +48,50 @@ end
 function QA.TrackedTarget()
 	if not (C_SuperTrack and C_Navigation and C_Navigation.GetFrame()) then return end
 	local kind = C_SuperTrack.GetHighestPrioritySuperTrackingType()
-	if kind == Enum.SuperTrackingType.Corpse then return CORPSE end
-	if kind ~= Enum.SuperTrackingType.Quest then return end
-	local questID = C_SuperTrack.GetSuperTrackedQuestID()
-	if questID and questID ~= 0 then return questID end
+	local ST = Enum and Enum.SuperTrackingType
+	if not (kind and ST) then return end
+	if kind == ST.Corpse then return CORPSE end
+	if kind == ST.Quest then
+		local questID = C_SuperTrack.GetSuperTrackedQuestID()
+		if questID and questID ~= 0 then return questID end
+		return nil
+	end
+	if not cfg().trackPins then return nil end
+	if ST.UserWaypoint and kind == ST.UserWaypoint then return WAYPOINT end
+	if ST.None and kind ~= ST.None then return PIN end
+	if (ST.MapPin and kind == ST.MapPin) or (ST.Content and kind == ST.Content) or (ST.Vignette and kind == ST.Vignette) then
+		return PIN
+	end
+end
+
+function QA.TargetLabel(target)
+	if target == CORPSE then return "Your corpse" end
+	if type(target) == "number" then
+		local title = C_QuestLog and C_QuestLog.GetTitleForQuestID and C_QuestLog.GetTitleForQuestID(target)
+		return (not issecret(title) and title) or ""
+	end
+	if target == WAYPOINT then
+		if C_Map and C_Map.HasUserWaypoint and not C_Map.HasUserWaypoint() then QA.waypointLabel = nil end
+		if QA.waypointLabel and QA.waypointLabel ~= "" then return QA.waypointLabel end
+		return "Waypoint"
+	end
+	if target == PIN then
+		local name = C_SuperTrack and C_SuperTrack.GetSuperTrackedItemName and C_SuperTrack.GetSuperTrackedItemName()
+		if name and not issecret(name) and type(name) == "string" and name ~= "" then return name end
+		return "Map pin"
+	end
+	return ""
 end
 
 -- With objectives left there's no one spot to point at once you're there: inside the quest's shaded
 -- map area the things to find are spread around, and close to it Blizzard's point swings about as
--- you move. A finished quest still points at wherever it's turned in.
-function QA.InQuestArea(questID)
-	if questID == CORPSE or C_QuestLog.IsComplete(questID) then return false end
+-- you move. A finished quest, corpse or map pin still points right at its spot.
+function QA.InQuestArea(target)
+	if type(target) ~= "number" or (C_QuestLog and C_QuestLog.IsComplete and C_QuestLog.IsComplete(target)) then return false end
 	local yards = C_Navigation.GetDistance()
 	if yards and not issecret(yards) and yards < cfg().hideYards then return true end
 	local M = C_Minimap
-	return (M and M.IsInsideQuestBlob and M.IsInsideQuestBlob(questID)) and true or false
+	return (M and M.IsInsideQuestBlob and M.IsInsideQuestBlob(target)) and true or false
 end
 
 local function ShowBlizzardMarker(show)
@@ -67,6 +100,7 @@ local function ShowBlizzardMarker(show)
 	QA.blizzardShown = show
 	local alpha = show and 1 or 0
 	f.Icon:SetAlpha(alpha)
+	if f.IconBorder then f.IconBorder:SetAlpha(alpha) end
 	f.Arrow:SetAlpha(alpha)
 	f.DistanceText:SetAlpha(alpha)
 end
@@ -178,11 +212,200 @@ function QA.Update(settle)
 		h:SetScale(1)
 	end
 	if clamped then QA.UpdateEdge() end
-	if target ~= QA.target then
+	local label = QA.TargetLabel(target)
+	if target ~= QA.target or label ~= QA.lastLabel then
 		QA.target = target
-		h.Name:SetText(target == CORPSE and "Your corpse" or C_QuestLog.GetTitleForQuestID(target) or "")
+		QA.lastLabel = label
+		h.Name:SetText(label)
 	end
 	h:Show()
+end
+
+---------------------------------------------------------------------------
+-- /way waypoints: uses Blizzard's native map pin + super-tracking, so the
+-- Quest Marker & Arrow automatically point straight to it.
+---------------------------------------------------------------------------
+function QA.ParseWaypoint(msg)
+	local s = strtrim(msg or "")
+	if s == "" or s:lower() == "help" then return "help" end
+	local low = s:lower()
+	if low == "clear" or low == "off" or low == "reset" then return "clear" end
+	local mapID
+	local mid, rest = s:match("^#(%d+)%s+(.+)$")
+	if mid then
+		mapID = tonumber(mid)
+		s = rest
+	end
+	local xs, ys, label = s:match("^([%d%.]+)[%s,]+([%d%.]+)%s*(.*)$")
+	local x, y = tonumber(xs), tonumber(ys)
+	if not (x and y) or x < 0 or x > 100 or y < 0 or y > 100 then return "invalid" end
+	label = strtrim(label or "")
+	if label == "" then label = nil end
+	return "set", mapID, x, y, label
+end
+
+function QA.SetWaypoint(msg)
+	local action, mapID, x, y, label = QA.ParseWaypoint(msg)
+	if action == "help" then
+		ns:Print("Usage: /way 45.2 61.8 [label], /way #mapID 45.2 61.8 [label], or /way clear")
+		return false
+	end
+	if action == "invalid" then
+		ns:Print("Could not read coordinates. Example: /way 45.2 61.8 Rare Boss")
+		return false
+	end
+	if not (C_Map and C_Map.SetUserWaypoint and UiMapPoint and UiMapPoint.CreateFromCoordinates) then
+		ns:Print("Map waypoints aren't available in this game version.")
+		return false
+	end
+	if action == "clear" then
+		QA.waypointLabel = nil
+		if C_Map.ClearUserWaypoint then C_Map.ClearUserWaypoint() end
+		ns:Print("Waypoint cleared.")
+		QA.Update()
+		return true
+	end
+	mapID = mapID or (C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player"))
+	if not mapID then
+		ns:Print("Could not find a map for your current zone.")
+		return false
+	end
+	local ok, pt = pcall(UiMapPoint.CreateFromCoordinates, mapID, x / 100, y / 100)
+	if not (ok and pt) then
+		ns:Print("Could not place a waypoint on map " .. tostring(mapID) .. ".")
+		return false
+	end
+	local okSet = pcall(C_Map.SetUserWaypoint, pt)
+	if not okSet then
+		ns:Print("Could not place a waypoint here (map pins may be blocked in this zone).")
+		return false
+	end
+	if C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then
+		pcall(C_SuperTrack.SetSuperTrackedUserWaypoint, true)
+	end
+	QA.waypointLabel = label
+	ns:Print(string.format("Waypoint set: %.1f, %.1f%s", x, y, label and (" — " .. label) or ""))
+	QA.Update()
+	return true
+end
+
+---------------------------------------------------------------------------
+-- World Map coordinates: Player and Cursor coordinates at the bottom of the
+-- World Map. Updates only while WorldMapFrame is open (zero idle cost).
+---------------------------------------------------------------------------
+function QA.FormatCoords(px, py, cx, cy)
+	local pStr = (px and py) and string.format("%.1f, %.1f", px * 100, py * 100) or "--"
+	local cStr = (cx and cy) and string.format("%.1f, %.1f", cx * 100, cy * 100) or "--"
+	return "Player: " .. pStr .. "    Cursor: " .. cStr
+end
+
+function QA.UpdateMapCoords()
+	local bar = QA.mapCoords
+	if not (bar and bar:IsShown()) then return end
+	local map = _G.WorldMapFrame
+	local px, py
+	local playerMap = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+	if playerMap and C_Map.GetPlayerMapPosition then
+		local ok, pos = pcall(C_Map.GetPlayerMapPosition, playerMap, "player")
+		if ok and pos and pos.GetXY then
+			local x, y = pos:GetXY()
+			if x and y and not issecret(x) and not issecret(y) and (x > 0 or y > 0) then
+				px, py = x, y
+			end
+		end
+	end
+	local cx, cy
+	local sc = map and map.ScrollContainer
+	if sc and sc.GetNormalizedCursorPosition and (not sc.IsMouseOver or sc:IsMouseOver()) then
+		local ok, x, y = pcall(sc.GetNormalizedCursorPosition, sc)
+		if ok and type(x) == "number" and type(y) == "number" and not issecret(x) and not issecret(y)
+			and x >= 0 and x <= 1 and y >= 0 and y <= 1 then
+			cx, cy = x, y
+		end
+	end
+	bar.text:SetText(QA.FormatCoords(px, py, cx, cy))
+end
+
+-- Hide Blizzard's (or another map overlay's) duplicate bottom-left coordinate readout while
+-- our World Map coordinates bar is shown, using alpha only (zero taint).
+local hiddenMapCoords = setmetatable({}, { __mode = "k" })
+
+local function IsCoordsOverlay(f)
+	if not f or f == QA.mapCoords then return false end
+	if f.SetShowPlayerCoords or f.PlayerCoords or f.CursorCoords then return true end
+	local w = f.GetWidth and f:GetWidth() or 999
+	local h = f.GetHeight and f:GetHeight() or 999
+	if w > 320 or h > 90 then return false end
+	if f.GetRegions then
+		for _, r in ipairs({ f:GetRegions() }) do
+			if r.IsObjectType and r:IsObjectType("FontString") and r.GetText then
+				local txt = r:GetText()
+				if type(txt) == "string" and not issecret(txt) and (txt:find("Player:", 1, true) or txt:find("Cursor:", 1, true)) then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+function QA.SetDuplicateCoordsHidden(hide)
+	local map = _G.WorldMapFrame
+	if not map then return end
+	if not hide then
+		for f in pairs(hiddenMapCoords) do
+			if f.SetAlpha then f:SetAlpha(1) end
+			hiddenMapCoords[f] = nil
+		end
+		return
+	end
+	local containers = { map, map.BorderFrame, map.ScrollContainer }
+	for _, parent in ipairs(containers) do
+		if parent and parent.GetChildren then
+			for _, child in ipairs({ parent:GetChildren() }) do
+				if IsCoordsOverlay(child) then
+					hiddenMapCoords[child] = true
+					if child.SetAlpha then child:SetAlpha(0) end
+				end
+			end
+		end
+	end
+end
+
+function QA.ApplyMapCoords()
+	local map = _G.WorldMapFrame
+	if not map then return end
+	local show = cfg().worldMapCoords and true or false
+	if not QA.mapCoords then
+		if not show then return end
+		local bar = CreateFrame("Frame", "StinkieUI_WorldMapCoords", map)
+		bar:SetSize(250, 20)
+		bar:SetPoint("BOTTOM", map, "BOTTOM", 0, 6)
+		bar:SetFrameStrata("HIGH")
+		ns.CreateBackdrop(bar)
+		bar.text = ns.CreateText(bar, 12, "CENTER")
+		bar.text:SetPoint("CENTER")
+		local acc = 0
+		bar:SetScript("OnUpdate", function(_, dt)
+			acc = acc + dt
+			if acc < 0.1 then return end
+			acc = 0
+			QA.UpdateMapCoords()
+		end)
+		if map.HookScript then
+			map:HookScript("OnShow", function()
+				if cfg().worldMapCoords then
+					QA.SetDuplicateCoordsHidden(true)
+					C_Timer.After(0, function() if cfg().worldMapCoords then QA.SetDuplicateCoordsHidden(true) end end)
+				end
+			end)
+		end
+		QA.mapCoords = bar
+	end
+	ns.SetFont(QA.mapCoords.text, 12, "OUTLINE")
+	QA.mapCoords:SetShown(show)
+	QA.SetDuplicateCoordsHidden(show)
+	if show then QA.UpdateMapCoords() end
 end
 
 -- /stinkie quest: each thing the marker needs, in order, as the game reports it
@@ -259,6 +482,12 @@ function QA:Init()
 	h.Distance = ns.CreateText(h.TextLayer, 13, "CENTER")
 	QA.driver = CreateFrame("Frame")
 	QA.onUpdate = ns.Timed("Quest marker", OnUpdate)
+	local hasTomTom = C_AddOns and C_AddOns.IsAddOnLoaded and C_AddOns.IsAddOnLoaded("TomTom")
+	if not hasTomTom and not SlashCmdList.TOMTOM_WAY then
+		SLASH_STINKIEWAY1 = "/way"
+		SLASH_STINKIEWAY2 = "/waypoint"
+		SlashCmdList.STINKIEWAY = function(msg) QA.SetWaypoint(msg) end
+	end
 	QA:Refresh()
 end
 
@@ -278,6 +507,7 @@ function QA:Refresh()
 	h.Distance:SetJustifyH("CENTER")
 	QA.clamped = nil -- lay it out again on the next update
 	QA.driver:SetScript("OnUpdate", c.enabled and QA.onUpdate or nil)
+	QA.ApplyMapCoords()
 	QA.Update()
 end
 

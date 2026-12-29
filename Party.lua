@@ -241,13 +241,9 @@ local function CreateHighlight(f)
 end
 
 local function LayoutHighlight(f)
-	-- the outline on your target, as many pixels thick as the option says
-	local px = ns.Pixel(f) * math.max(1, ns.db.party.targetThickness or 1)
-	local e = f.Highlight.edges
-	e[1]:ClearAllPoints(); e[1]:SetPoint("TOPLEFT"); e[1]:SetPoint("TOPRIGHT"); e[1]:SetHeight(px)
-	e[2]:ClearAllPoints(); e[2]:SetPoint("BOTTOMLEFT"); e[2]:SetPoint("BOTTOMRIGHT"); e[2]:SetHeight(px)
-	e[3]:ClearAllPoints(); e[3]:SetPoint("TOPLEFT"); e[3]:SetPoint("BOTTOMLEFT"); e[3]:SetWidth(px)
-	e[4]:ClearAllPoints(); e[4]:SetPoint("TOPRIGHT"); e[4]:SetPoint("BOTTOMRIGHT"); e[4]:SetWidth(px)
+	-- the outline on your target (thickness, color, opacity, glow)
+	local cfg = ns.db.party
+	ns.ApplyTargetBorder(f.Highlight, f, cfg.targetColor, cfg.targetThickness or 1, cfg.targetAlpha or 1, cfg.targetGlow)
 end
 
 -- party1-4 show while that unit exists; your own frame only while you're in a group
@@ -346,8 +342,8 @@ local function CreatePartyFrame(unit, index)
 			disableMouse = not below, -- on the frame they'd take the clicks meant for the player
 		})
 	end
-	f.DispelTint = ns.CreateDispelTint(f, f.Health, cfg.width, cfg.height)
-	f.DispelBorder = ns.CreateDispelBorder(f, f, cfg.width, cfg.height)
+	f.DispelTint = ns.CreateDispelTint(f, f.Health, cfg.width, cfg.height, cfg.dispelAlpha)
+	f.DispelBorder = ns.CreateDispelBorder(f, f, cfg.width, cfg.height, false, cfg.dispelBorderThickness, cfg.dispelGlow)
 
 	-- PvP trinket: Blizzard's arena crowd-control tracker for this party member (arena only).
 	local trinket = CreateFrame("Frame", nil, f)
@@ -475,11 +471,8 @@ local function LayoutPartyFrame(f, index)
 			ns.SetAuraGrowth(f.DispelIcons, "TOPLEFT", "RIGHT", "DOWN")
 		end
 	end
-	if f.DispelTint then
-		ns.ResizeDispelTint(f.DispelTint, cfg.width, cfg.height)
-	end
-	if f.DispelBorder then
-		ns.ResizeDispelTint(f.DispelBorder, cfg.width, cfg.height)
+	if f.DispelTint or f.DispelBorder then
+		ns.StyleDispel(f.DispelTint, f.DispelBorder, cfg.width, cfg.height, cfg.dispelAlpha, cfg.dispelBorderThickness, cfg.dispelGlow)
 	end
 	if f.BuffIcons then
 		f.BuffIcons:ClearAllPoints()
@@ -874,6 +867,9 @@ function Party.FillPreview(f, i)
 	Party.ShowReady(f, i == 1 and "ready" or nil) -- test mode: one ready check sample
 	f.Highlight:SetAlpha(i == 2 and 1 or 0)
 	f:SetAlpha(1)
+	local sampleDispel = i == 1 and "Magic" or (i == 3 and "Poison" or nil)
+	ns.SetDispelPreview(f, f.Health, sampleDispel, cfg.dispelColor, cfg.dispelBorder,
+		cfg.dispelAlpha, cfg.dispelBorderThickness, cfg.dispelGlow)
 	Party.LayoutPreview(f)
 end
 
@@ -902,6 +898,7 @@ function Party:SetTestMode(on, preset)
 			f.preview = nil
 			f.previewData = nil
 			Party.ShowReady(f, nil)
+			ns.SetDispelPreview(f)
 			if f.SUIPreview then for _, p in pairs(f.SUIPreview) do p:Hide() end end
 			f.Trinket.cd:Clear()
 			f.Trinket:Hide()

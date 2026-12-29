@@ -444,7 +444,7 @@ end
 function PageMixin:TextStyle(title, getStyle, opts)
 	opts = opts or {}
 	self:Header(title)
-	self:Slider("Size", 6, 32, 1, function() return getStyle().size end, function(v) getStyle().size = v end)
+	self:Slider("Size", 6, opts.maxSize or 32, 1, function() return getStyle().size end, function(v) getStyle().size = v end)
 	self:Choice("Outline", { { "NONE", "None" }, { "OUTLINE", "Thin" }, { "THICKOUTLINE", "Thick" } },
 		function() return getStyle().outline end, function(v) getStyle().outline = v end)
 	if not opts.noColor then
@@ -505,6 +505,31 @@ function PageMixin:Position(title, getKey, note)
 		holder.Sync = sync
 		self:Add(holder)
 	end
+end
+
+-- One-click secure macro button that opens Blizzard's Edit Mode without tainting EditModeManagerFrame.
+function PageMixin:EditModeButton(label)
+	local x, y = self:Next(28)
+	local b = CreateFrame("Button", nil, self, "SecureActionButtonTemplate")
+	b:SetSize(160, 22)
+	b:SetPoint("TOPLEFT", x, y)
+	b.bg = Flat(b, 0.15, 0.13, 0.11, 1)
+	ns.CreateBackdrop(b, 0)
+	b.text = Label(b, label or "Open Edit Mode", 13)
+	b.text:SetPoint("CENTER")
+	b:RegisterForClicks("LeftButtonUp", "LeftButtonDown")
+	b:SetAttribute("type", "macro")
+	b:SetAttribute("macrotext", "/editmode")
+	b:SetScript("OnEnter", function(self) self.text:SetTextColor(ACCENT[1], ACCENT[2], ACCENT[3]) end)
+	b:SetScript("OnLeave", function(self) self.text:SetTextColor(1, 1, 1) end)
+	b:SetScript("PreClick", function()
+		if InCombatLockdown() then
+			ns:Print("Leave combat first to open Edit Mode.")
+		elseif O.window and O.window:IsShown() then
+			O.window:Hide()
+		end
+	end)
+	return self:Add(b)
 end
 
 -- Single-line text setting, saved on Enter or when focus leaves.
@@ -627,6 +652,19 @@ local function Setter(t, k) return function(v) t()[k] = v end end
 
 local nameChoices = { { "full", "Both" }, { "first", "First" }, { "last", "Last" } }
 
+local GLOW_CHOICES = { { "none", "Off" }, { "on", "On" }, { "pulse", "Pulse" } }
+local function DispelStyleOptions(page, cfg)
+	page:Slider("Dispel tint opacity", 0.10, 1.00, 0.05, function() return cfg().dispelAlpha or 0.55 end, Setter(cfg, "dispelAlpha"))
+	page:Slider("Dispel border size", 1, 8, 1, function() return cfg().dispelBorderThickness or 2 end, Setter(cfg, "dispelBorderThickness"))
+	page:Choice("Dispel border glow", GLOW_CHOICES, function() return cfg().dispelGlow or "none" end, Setter(cfg, "dispelGlow"))
+end
+local function TargetBorderOptions(page, cfg)
+	page:Slider("Target border size", 1, 8, 1, function() return cfg().targetThickness or 2 end, Setter(cfg, "targetThickness"))
+	page:Color("Target border color", function() return cfg().targetColor or { 1, 1, 1 } end, Setter(cfg, "targetColor"))
+	page:Slider("Target border opacity", 0.10, 1.00, 0.05, function() return cfg().targetAlpha or 1 end, Setter(cfg, "targetAlpha"))
+	page:Choice("Target border glow", GLOW_CHOICES, function() return cfg().targetGlow or "none" end, Setter(cfg, "targetGlow"))
+end
+
 local function BuildUnitPage(page, unit)
 	local function cfg() return ns.db.units[unit] end
 	page:Column(1)
@@ -646,6 +684,7 @@ local function BuildUnitPage(page, unit)
 	if unit == "player" or unit == "target" or unit == "focus" then
 		page:Check("Color health bar when dispellable", Getter(cfg, "dispelColor"), Setter(cfg, "dispelColor"))
 		page:Check("Dispel border when dispellable", Getter(cfg, "dispelBorder"), Setter(cfg, "dispelBorder"))
+		DispelStyleOptions(page, cfg)
 		if unit == "target" or unit == "focus" then
 			page:Note("Highlights friendly targets with a dispellable debuff, and enemy targets with a purgeable / stealable buff.", 36)
 		end
@@ -773,6 +812,7 @@ local function BuildPartyPage(page)
 	page:Check("Debuffs (dispellable)", Getter(cfg, "dispelIcons"), Setter(cfg, "dispelIcons"))
 	page:Check("Color health bar when dispellable", Getter(cfg, "dispelColor"), Setter(cfg, "dispelColor"))
 	page:Check("Dispel border when dispellable", Getter(cfg, "dispelBorder"), Setter(cfg, "dispelBorder"))
+	DispelStyleOptions(page, cfg)
 	page:Note("Turning debuffs off keeps the crowd control icons.", 22)
 	page:Choice("Dispellable debuffs go", { { "BELOW", "Below" }, { "SIDE", "After CC" }, { "HEALTH", "Health bar" } }, Getter(cfg, "dispelPosition"), Setter(cfg, "dispelPosition"), true)
 	page:Slider("Dispellable debuff size (0 = auto)", 0, 80, 1, Getter(cfg, "dispelSize"), Setter(cfg, "dispelSize"), true)
@@ -786,7 +826,7 @@ local function BuildPartyPage(page)
 	page:Slider("Buffs at most", 1, 8, 1, Getter(cfg, "buffMax"), Setter(cfg, "buffMax"), true)
 	page:Note("Big defensives keep their own icon and aren't repeated here.", 22)
 	page:Check("Fade when out of range", Getter(cfg, "rangeFade"), Setter(cfg, "rangeFade"))
-	page:Slider("Target outline thickness", 1, 8, 1, Getter(cfg, "targetThickness"), Setter(cfg, "targetThickness"))
+	TargetBorderOptions(page, cfg)
 	page:Check("Green cross on healers", Getter(cfg, "healerIcon"), Setter(cfg, "healerIcon"))
 	page:Slider("Healer cross size", 6, 100, 1, Getter(cfg, "healerSize"), Setter(cfg, "healerSize"))
 	page:Check("Shield on tanks", Getter(cfg, "tankIcon"), Setter(cfg, "tankIcon"))
@@ -842,6 +882,9 @@ local function BuildArenaAssistPage(page)
 	end)
 	page:Slider("Countdown text size", 0.5, 2.5, 0.05, Getter(cfg, "countdownScale"), Setter(cfg, "countdownScale"))
 	page:Note("Timer numbers on party CC, trinkets, the healer warning, Precognition, kicks and Big Debuffs.", 36)
+	if not ns.IS_FOREVER then
+		page:Check("Title progress on PvP tab (x/100, x/50, x/25)", Getter(cfg, "conquestProgress"), Setter(cfg, "conquestProgress"))
+	end
 	page:Header("Healer in CC")
 	page:Check("Warn when your healer is crowd controlled", Getter(cfg, "healerCC"), Setter(cfg, "healerCC"))
 	page:Choice("Where", whereChoices, Getter(cfg, "healerWhere"), Setter(cfg, "healerWhere"))
@@ -904,6 +947,29 @@ local function BuildArenaAssistPage(page)
 	GlowOptions(page, cfg, "kick")
 	page:Position(nil, function() return "enemyKicks" end)
 
+	page:Header("Killing Blow alert")
+	page:Check("Show Killing Blow alert", Getter(cfg, "killingBlow"), Setter(cfg, "killingBlow"))
+	page:Button("Test Killing Blow alert", function()
+		if ns.ArenaAssist and ns.ArenaAssist.ShowKillingBlow then ns.ArenaAssist.ShowKillingBlow("Targetdummy", true, true) end
+	end)
+	page:Choice("Where", whereChoices, Getter(cfg, "killingBlowWhere"), Setter(cfg, "killingBlowWhere"))
+	page:EditText("Alert text", Getter(cfg, "killingBlowText"), Setter(cfg, "killingBlowText"))
+	page:Check("Show victim name (when readable)", Getter(cfg, "killingBlowShowVictim"), Setter(cfg, "killingBlowShowVictim"))
+	page:Slider("Duration (seconds)", 0.8, 5, 0.2, Getter(cfg, "killingBlowDuration"), Setter(cfg, "killingBlowDuration"))
+	page:Check("Play a sound", Getter(cfg, "killingBlowSound"), Setter(cfg, "killingBlowSound"))
+	page:Dropdown("Sound", function()
+		local items = {}
+		for _, s in ipairs(ns.SOUNDS or {}) do items[#items + 1] = { s[1], s[2] } end
+		return items
+	end, Getter(cfg, "killingBlowSoundName"), Setter(cfg, "killingBlowSoundName"))
+	page:Slider("Sound volume (% of game volume)", 10, 200, 5, Getter(cfg, "killingBlowVolume"), Setter(cfg, "killingBlowVolume"))
+	page:Button("Preview sound", function()
+		if ns.ArenaAssist and ns.ArenaAssist.PlayKBSound then ns.ArenaAssist.PlayKBSound() end
+	end)
+	page:Note("At 100, plays at your game's volume. Below or above 100 adjusts master volume for two seconds while the sound plays.", 42)
+	page:TextStyle("Killing Blow text", function() return cfg().killingBlowTextStyle end, { maxSize = 100 })
+	page:Position(nil, function() return "killingBlow" end)
+
 end
 
 local function BuildMinimapPage(page)
@@ -912,6 +978,7 @@ local function BuildMinimapPage(page)
 	page:Header("Minimap")
 	page:Check("Restyle the minimap", Getter(cfg, "enabled"), Setter(cfg, "enabled"), true)
 	page:Note("Position and size stay in Edit Mode.", 22)
+	page:EditModeButton()
 	page:Choice("Shape", { { "ROUND", "Round" }, { "SQUARE", "Square" } }, Getter(cfg, "shape"), Setter(cfg, "shape"))
 	page:Check("Border", Getter(cfg, "border"), Setter(cfg, "border"))
 	page:Color("Border color (square)", Getter(cfg, "borderColor"), Setter(cfg, "borderColor"))
@@ -940,6 +1007,11 @@ local function BuildMinimapPage(page)
 		or "Tracking, addon list, zoom and addon minimap buttons. Mail has its own option.", 36)
 	page:Check("Calendar button", Getter(cfg, "calendar"), Setter(cfg, "calendar"))
 	page:Slider("Calendar size", 0.5, 2, 0.05, Getter(cfg, "calendarScale"), Setter(cfg, "calendarScale"))
+	page:Header("Button collector")
+	page:Check("Collect addon minimap buttons into a drawer", Getter(cfg, "buttonCollector"), Setter(cfg, "buttonCollector"))
+	page:Dropdown("Drawer button corner", { { "BOTTOMRIGHT", "Bottom right" }, { "BOTTOMLEFT", "Bottom left" },
+		{ "TOPRIGHT", "Top right" }, { "TOPLEFT", "Top left" } }, Getter(cfg, "collectorCorner"), Setter(cfg, "collectorCorner"))
+	page:Note("Gathers third-party addon minimap buttons into a flat collapsible tray. Steps aside automatically if MinimapButtonButton is loaded.", 44)
 	page:Header("Hide automatically in")
 	page:Check("Arena", Getter(cfg, "hideArena"), Setter(cfg, "hideArena"))
 	page:Check("Battlegrounds", Getter(cfg, "hidePvP"), Setter(cfg, "hidePvP"))
@@ -1188,6 +1260,7 @@ local function BuildActionBarPage(page)
 	page:Header("Action bars")
 	page:Check("Enabled", Getter(cfg, "enabled"), Setter(cfg, "enabled"), true)
 	page:Note("Restyles Blizzard's bars. Grid rows, columns, padding and position stay in Edit Mode; per-bar scale, visibility, font and borders are below. Turns itself off if Bartender, Dominos or ElvUI is loaded.", 62)
+	page:EditModeButton()
 	page:Check("Hide Blizzard bar art", Getter(cfg, "hideArt"), Setter(cfg, "hideArt"), true)
 	page:Check("Show macro names", Getter(cfg, "macroText"), Setter(cfg, "macroText"))
 	page:Check("Show keybinds", Getter(cfg, "hotkeys"), Setter(cfg, "hotkeys"))
@@ -1387,6 +1460,8 @@ local function BuildAutomationPage(page)
 		page:Check("Dungeon teleport popup when joining a group", Getter(tp, "enabled"), Setter(tp, "enabled"))
 		page:Button("Test teleport popup", function() if ns.MPlusTeleport and ns.MPlusTeleport.Test then ns.MPlusTeleport.Test() end end)
 		page:Note("When you join a Group Finder dungeon group for a dungeon whose teleport you have learned, shows a clickable button to cast it (or its remaining cooldown). Press Esc or X to dismiss.", 54)
+		page:Check("Auto-insert Mythic+ keystone at the Font of Power", Getter(auto, "autoKeystone"), Setter(auto, "autoKeystone"))
+		page:Check("Reply to !keys in party and guild chat with my keystone", Getter(auto, "keysResponder"), Setter(auto, "keysResponder"))
 	end
 	page:Column(2)
 	page:Header("Quests")
@@ -1397,12 +1472,56 @@ local function BuildAutomationPage(page)
 	page:Check("Repair", Getter(auto, "repair"), Setter(auto, "repair"))
 	page:Check("Use guild funds first", Getter(auto, "repairGuild"), Setter(auto, "repairGuild"))
 	page:Check("Sell junk", Getter(auto, "sellJunk"), Setter(auto, "sellJunk"))
+	page:Header("Loot, items and camera")
+	page:Check("Faster auto-loot", Getter(auto, "fastLoot"), Setter(auto, "fastLoot"))
+	page:Note("Grabs every item the instant the loot window opens (follows your Auto Loot setting and Shift modifier).", 36)
+	page:Check("Auto-fill DELETE on item destroy popups", Getter(auto, "autoFillDelete"), Setter(auto, "autoFillDelete"))
+	page:Note("Fills in the DELETE box for you, without clicking confirm.", 24)
+	page:Check("Hide and disable \"Clean Up Bags\" button", Getter(auto, "hideBagSort"), Setter(auto, "hideBagSort"))
+	page:Note("Hides the broom button in the backpack so you can't accidentally scramble your bags.", 36)
+	page:Slider("Max camera distance (0 = game default)", 0, 2.6, 0.1, Getter(auto, "cameraZoom"), Setter(auto, "cameraZoom"))
+	page:Header("Cutscenes, duels and invites")
+	page:Check("Skip cinematics and movies", Getter(auto, "skipCinematics"), Setter(auto, "skipCinematics"))
+	page:Note("Hold Shift when a cutscene starts to watch it.", 24)
+	page:Check("Block duel requests", Getter(auto, "blockDuels"), Setter(auto, "blockDuels"))
+	page:Check("Auto-accept group invites from friends and guild", Getter(auto, "autoAcceptInvites"), Setter(auto, "autoAcceptInvites"))
 	page:Header("Battlegrounds")
 	page:Check("Release when you die", Getter(auto, "releasePvP"), Setter(auto, "releasePvP"))
 	page:Note("Battlegrounds and Blitz only. With a soulstone or similar, the choice stays yours.", 36)
 	page:Check("Give everyone assist in Blitz (when leader)", Getter(auto, "blitzAssist"), Setter(auto, "blitzAssist"))
 	page:Note("Automatically turns on Everyone Is Assistant when you're the instance leader in Battleground Blitz.", 36)
 	page:Check("Say in chat what was done", Getter(auto, "announce"), Setter(auto, "announce"))
+end
+
+local function BuildRemindersPage(page)
+	local function rem() return ns.db.misc.reminders end
+	page:Column(1)
+	page:Header("Out-of-combat reminders")
+	page:Note("All reminders only show out of combat and start off until enabled.", 32)
+	page:Button("Test reminders on / off", function()
+		if ns.Reminders then ns.Reminders.SetTestMode(not ns.Reminders.testing) end
+	end)
+	page:Header("Missing pet")
+	page:Check("Warn when your pet is missing (before PvP gates or inside instances)", Getter(rem, "missingPet"), Setter(rem, "missingPet"))
+	page:Note("Checks Warlocks, Hunters (except Marksmanship) and Unholy Death Knights. When Grimoire of Sacrifice is talented, shows \"SAC A PET!\" until the Sacrifice buff is active instead of Missing Pet. Never warns about passive pets.", 62)
+	page:EditText("Alert text", Getter(rem, "missingPetText"), Setter(rem, "missingPetText"))
+	page:EditText("Grimoire of Sacrifice text", Getter(rem, "missingPetSacText"), Setter(rem, "missingPetSacText"))
+	page:Slider("Icon size", 20, 100, 2, Getter(rem, "missingPetSize"), Setter(rem, "missingPetSize"))
+	page:TextStyle("Missing pet text", function() return rem().missingPetTextStyle end, { maxSize = 100 })
+	page:Position(nil, function() return "missingPet" end)
+
+	page:Column(2)
+	page:Header("Missing group buffs")
+	page:Check("Show missing group buffs strip (Mythic+ and Raid only)", Getter(rem, "missingBuffs"), Setter(rem, "missingBuffs"))
+	page:Note("Shows icons for Fortitude, Intellect, Mark of the Wild, Battle Shout, Skyfury or Blessing of the Bronze when that class is in your group and someone is missing it. Never shown in arena or PvP.", 62)
+	page:Slider("Icon size", 20, 100, 2, Getter(rem, "missingBuffsSize"), Setter(rem, "missingBuffsSize"))
+	page:Position(nil, function() return "missingBuffs" end)
+	page:Header("Raid Soulstone")
+	page:Check("Soulstone reminder (Raid only, Warlocks)", Getter(rem, "soulstoneRaid"), Setter(rem, "soulstoneRaid"))
+	page:EditText("Alert text", Getter(rem, "soulstoneText"), Setter(rem, "soulstoneText"))
+	page:Slider("Icon size", 20, 100, 2, Getter(rem, "soulstoneSize"), Setter(rem, "soulstoneSize"))
+	page:TextStyle("Soulstone text", function() return rem().soulstoneTextStyle end, { maxSize = 100 })
+	page:Position(nil, function() return "soulstoneRaid" end)
 end
 
 local function BuildTalentsPage(page)
@@ -1683,8 +1802,7 @@ local function BuildBGPage(page)
 	page:Choice("Right click", { { "focus", "Focus" }, { "target", "Target" }, { "none", "None" } },
 		Getter(cfg, "rightClick"), Setter(cfg, "rightClick"))
 	page:Check("Target highlight", Getter(cfg, "targetHighlight"), Setter(cfg, "targetHighlight"))
-	page:Slider("Highlight thickness", 1, 6, 1, Getter(cfg, "targetThickness"), Setter(cfg, "targetThickness"))
-	page:Color("Highlight color", Getter(cfg, "targetColor"), Setter(cfg, "targetColor"))
+	TargetBorderOptions(page, cfg)
 	page:Position(nil, function() return page.side end)
 	page:Column(2)
 	page:Header("How it works")
@@ -1696,6 +1814,7 @@ local function BuildBGPage(page)
 	page:Header("Buffs on allies")
 	page:Check("Color health bar when dispellable", Getter(allies, "dispelColor"), Setter(allies, "dispelColor"))
 	page:Check("Dispel border when dispellable", Getter(allies, "dispelBorder"), Setter(allies, "dispelBorder"))
+	DispelStyleOptions(page, allies)
 	page:Check("Show buffs", Getter(allies, "buffs"), Setter(allies, "buffs"))
 	page:Check("Only buffs I cast", Getter(allies, "buffsMine"), Setter(allies, "buffsMine"))
 	page:Slider("Buffs shown", 1, ns.BGEnemies.MAX_BUFFS, 1, Getter(allies, "buffMax"), Setter(allies, "buffMax"))
@@ -1848,34 +1967,38 @@ end
 local function BuildMatchHistoryPage(page)
 	local function cfg() return ns.db.matchHistory end
 	page:Column(1)
-	page:Header("Match History")
-	page:Note("Every match is saved when it ends: result, rating and MMR before and after, map, length, comps, your spec, hero talents, PvP talents and talent loadout, and every player's full scoreboard line.", 62)
-	page:Button("Open Match History (/mh)", function() ns.MatchRecorder.Open() end, 220)
-	page:Button("Open Match Stats (/mh stats)", function() ns.MatchRecorder.Open("stats") end, 220)
-	page:Check("Save matches", Getter(cfg, "enabled"), Setter(cfg, "enabled"))
-	page:Check("One chat line after each match", Getter(cfg, "announce"), Setter(cfg, "announce"))
-	page:Check("Save my talent loadout with each match", Getter(cfg, "talents"), Setter(cfg, "talents"))
-	page:Header("Save these")
+	page:Header("History (PvP, Mythic+ & Raid)")
+	page:Note("Saves your PvP matches, Mythic+ runs and raid pulls automatically, with full player scoreboards, stats, charts and Hall of Fame in /mh.", 50)
+	page:Button("Open PvP History (/sh)", function() ns.MatchRecorder.Open("matches", "pvp") end, 220)
+	page:Button("Open Mythic+ History (/sh m+)", function() ns.MatchRecorder.Open("matches", "mplus") end, 220)
+	page:Button("Open Raid History (/sh raid)", function() ns.MatchRecorder.Open("matches", "raid") end, 220)
+	page:Check("Save history", Getter(cfg, "enabled"), Setter(cfg, "enabled"))
+	page:Check("One chat line after each match, run or boss", Getter(cfg, "announce"), Setter(cfg, "announce"))
+	page:Check("Save my talent loadout with each entry", Getter(cfg, "talents"), Setter(cfg, "talents"))
+	page:Header("PvP (rated)")
 	page:Check("Rated arena (2v2, 3v3)", Getter(cfg, "arena"), Setter(cfg, "arena"))
 	page:Check("Solo Shuffle", Getter(cfg, "shuffle"), Setter(cfg, "shuffle"))
 	page:Check("Blitz", Getter(cfg, "blitz"), Setter(cfg, "blitz"))
 	page:Check("Rated battlegrounds", Getter(cfg, "rbg"), Setter(cfg, "rbg"))
-	page:Header("Unrated (off by default)")
+	page:Header("PvP (unrated, off by default)")
 	page:Check("Skirmishes", Getter(cfg, "skirmish"), Setter(cfg, "skirmish"))
 	page:Check("Unrated battlegrounds", Getter(cfg, "battleground"), Setter(cfg, "battleground"))
 	page:Check("Unrated Solo Shuffle and Blitz", Getter(cfg, "unrated"), Setter(cfg, "unrated"))
 	page:Check("Brawls", Getter(cfg, "brawl"), Setter(cfg, "brawl"))
-	page:Header("Import")
-	page:Note("Bring in your Rated Tracker history. Rated Tracker has to be enabled for the session you import in (an addon can only read another addon's data while it's loaded); disable it afterwards. Its own files aren't changed, and matches already here are skipped.", 76)
-	page:Button("Import Rated Tracker history", function() ns.MatchRecorder.Import() end, 240)
 	page:Column(2)
+	page:Header("Mythic+ & Raids")
+	page:Check("Mythic+ runs", Getter(cfg, "mplus"), Setter(cfg, "mplus"))
+	page:Check("Raid boss kills", Getter(cfg, "raid"), Setter(cfg, "raid"))
+	page:Check("Raid wipes (track pull progress)", Getter(cfg, "raidWipes"), Setter(cfg, "raidWipes"))
+	page:Note("Mythic+ saves key level, timed/depleted, score, timer, party deaths and everyone's damage, healing, interrupts and dispels. Raids save difficulty, boss, kill/wipe, length, deaths and raid stats.", 76)
+	page:Header("Import (PvP)")
+	page:Note("Bring in your Rated Tracker history. Rated Tracker has to be enabled for the session you import in; disable it afterwards. Matches already here are skipped.", 62)
+	page:Button("Import Rated Tracker history", function() ns.MatchRecorder.Import() end, 240)
 	page:Header("Memory")
 	page:Slider("Window loads the last ... months (0 = all)", 0, 60, 1, Getter(cfg, "loadMonths"), Setter(cfg, "loadMonths"))
-	page:Note("Older matches stay saved; the window's Load all button brings them in for that session. Fewer loaded matches = less memory while the window is open.", 50)
-	page:Note("The history window is its own addon (StinkieUI_History) and only loads when you open it. Until then a new match costs a few hundred bytes. After you close the window its decoded data is released; the archive itself stays loaded until your next /reload.", 90)
-	page:Note("Matches are stored as compact text with names, maps and loadouts kept once each: about 0.5 KB per arena match and 1-1.5 KB per Blitz match.", 50)
-	page:Header("Match Stats")
-	page:Note("Win rates by map, enemy comp, enemy spec, your team comp, teammate, your spec and hero talents, enemy MMR, match length, time of day and day of week, with a 95% range on each so you can tell real differences from luck. Rating trend, streaks and CSV export.", 90)
+	page:Note("Older entries stay saved; the window's Load all button brings them in for that session. The history window is load-on-demand (StinkieUI_History) and releases decoded data when closed.", 62)
+	page:Header("Stats & Charts")
+	page:Note("Separate PvP, Mythic+ and Raid modes in /mh: rating / M+ score / boss DPS trend charts, momentum & sessions, Day & Time heatmaps, Key Levels, Boss Progress, Shuffle Stats, Blitz Maps and tailored 16-card Hall of Fame.", 78)
 end
 
 local function BuildQueueInfoPage(page)
@@ -1927,6 +2050,40 @@ local function BuildQueueInfoPage(page)
 	page:Slider("Eye size", 0.5, 2.5, 0.05, Getter(cfg, "eyeScale"), Setter(cfg, "eyeScale"))
 	page:Position(nil, function() return "queueEye" end)
 	page:Note("Turning this off puts the eye back beside the menu after a /reload.", 22)
+
+	local function rcfg() return ns.db.queueInfo.ratings end
+	page:Header("Current ratings overlay")
+	page:Note("Always-on PvP ratings box showing your current ratings across specs and brackets. Blitz and Solo Shuffle ratings for other specs are remembered when you swap specs.", 54)
+	page:Check("Show current ratings overlay", Getter(rcfg, "enabled"), Setter(rcfg, "enabled"))
+	page:Check("Only show while in queue", Getter(rcfg, "onlyWhileQueued"), Setter(rcfg, "onlyWhileQueued"))
+	page:Check("Show all specs (for Blitz & Solo Shuffle)", Getter(rcfg, "showAllSpecs"), Setter(rcfg, "showAllSpecs"))
+	page:Check("Show alts' best ratings (matching columns)", Getter(rcfg, "showAlts"), Setter(rcfg, "showAlts"))
+	page:Slider("Max alts shown", 1, 10, 1, Getter(rcfg, "maxAlts"), Setter(rcfg, "maxAlts"))
+	page:Check("Hide unrated (0) specs and alts", Getter(rcfg, "hideUnrated"), Setter(rcfg, "hideUnrated"))
+	page:Check("Hide while in an arena or battleground", Getter(rcfg, "hideInPvP"), Setter(rcfg, "hideInPvP"))
+	page:Check("Color ratings by PvP tier (Elite, Duelist, Rival...)", Getter(rcfg, "tierColors"), Setter(rcfg, "tierColors"))
+	page:Check("Special ladder colors: Top 3 (diamond), #4-12 (gold), #13-50 (pink)", Getter(rcfg, "rankHighlights"), Setter(rcfg, "rankHighlights"))
+	page:Check("Show ladder rank (#4) beside ratings", Getter(rcfg, "showRank"), Setter(rcfg, "showRank"))
+	page:Check("Spec icon", Getter(rcfg, "specIcon"), Setter(rcfg, "specIcon"))
+	page:Check("Column names on top", Getter(rcfg, "header"), Setter(rcfg, "header"))
+	page:Header("Ratings brackets")
+	page:Check("Battleground Blitz", Getter(rcfg, "blitz"), Setter(rcfg, "blitz"))
+	page:Check("Solo Shuffle", Getter(rcfg, "shuffle"), Setter(rcfg, "shuffle"))
+	page:Check("3v3 Arena", Getter(rcfg, "arena3v3"), Setter(rcfg, "arena3v3"))
+	page:Check("2v2 Arena", Getter(rcfg, "arena2v2"), Setter(rcfg, "arena2v2"))
+	page:Check("Rated Battlegrounds", Getter(rcfg, "rbg"), Setter(rcfg, "rbg"))
+	page:Header("Ratings size & look")
+	page:Slider("Size", 0.5, 2.5, 0.05, Getter(rcfg, "scale"), Setter(rcfg, "scale"))
+	page:Slider("Width", 140, 600, 1, Getter(rcfg, "width"), Setter(rcfg, "width"))
+	page:Slider("Row height", 14, 48, 1, Getter(rcfg, "height"), Setter(rcfg, "height"))
+	page:Slider("Spacing", 0, 12, 1, Getter(rcfg, "spacing"), Setter(rcfg, "spacing"))
+	page:Check("Background", Getter(rcfg, "background"), Setter(rcfg, "background"))
+	page:Check("1px border", Getter(rcfg, "border"), Setter(rcfg, "border"))
+	page:Color("Background color", Getter(rcfg, "bgColor"), Setter(rcfg, "bgColor"))
+	page:Slider("Background opacity", 0, 1, 0.05, Getter(rcfg, "bgAlpha"), Setter(rcfg, "bgAlpha"))
+	page:TextStyle("Ratings label text", function() return rcfg().labelStyle end, { maxSize = 36 })
+	page:TextStyle("Ratings number text", function() return rcfg().textStyle end, { maxSize = 36 })
+	page:Position("Ratings position", function() return "pvpRatings" end)
 end
 
 local function BuildCharacterPage(page)
@@ -1990,6 +2147,7 @@ local function BuildCharacterPage(page)
 	page:Note("Extra rows (stats at 0, movement speed) are added under Blizzard's list and skipped in rated PvP, where the game hides the numbers.", 36)
 	page:Check("Item level to two decimals, with overall and PvP", Getter(cfg, "ilvlDecimals"), Setter(cfg, "ilvlDecimals"))
 	page:Note("Inspected players show their item level and PvP item level at the top of the window.", 36)
+	page:TextStyle("Character name", function() return cfg().titleStyle end, { classColor = true })
 	page:TextStyle("First line text", function() return cfg().nameStyle end, {})
 	page:TextStyle("Item level / enchant text", function() return cfg().infoStyle end, {})
 end
@@ -1999,14 +2157,19 @@ local function BuildQuestMarkerPage(page)
 	local function arrow() return ns.db.misc.questArrow end
 	page:Header("Quest marker")
 	page:Check("Enabled", Getter(arrow, "enabled"), Setter(arrow, "enabled"))
-	page:Note("A small nameplate in the world on the quest you're actively tracking, or your corpse while you're dead, with the distance in yards, in place of Blizzard's marker. Off screen it becomes an arrow at the edge of the screen. It goes wherever Blizzard's marker would.", 76)
+	page:Check("Also replace map pins and waypoints", Getter(arrow, "trackPins"), Setter(arrow, "trackPins"))
+	page:Note("A small nameplate in the world on your tracked quest, map pin, /way waypoint or corpse, with the distance in yards, in place of Blizzard's diamond. Off screen it becomes an arrow at the edge of the screen.", 76)
 	page:Slider("Height above the spot", 0, 300, 5, Getter(arrow, "height"), Setter(arrow, "height"))
 	page:Slider("Hide this close to an objective (yards)", 0, 100, 5, Getter(arrow, "hideYards"), Setter(arrow, "hideYards"))
 	page:Slider("Off-screen arrow: gap to screen edge", 20, 300, 5, Getter(arrow, "edgeMargin"), Setter(arrow, "edgeMargin"))
 	page:Slider("Arrow size", 12, 64, 1, Getter(arrow, "size"), Setter(arrow, "size"))
 	page:Color("Arrow color", Getter(arrow, "color"), Setter(arrow, "color"))
-	page:Check("Show quest name", Getter(arrow, "showName"), Setter(arrow, "showName"))
+	page:Check("Show name", Getter(arrow, "showName"), Setter(arrow, "showName"))
 	page:TextStyle("Quest marker text", function() return arrow().textStyle end)
+	page:Column(2)
+	page:Header("Waypoints & World Map")
+	page:Check("Show coordinates on the World Map", Getter(arrow, "worldMapCoords"), Setter(arrow, "worldMapCoords"))
+	page:Note("Shows your coordinates and the cursor's coordinates at the bottom of the World Map. Use /way 45.2 61.8 [label] to set a map pin (or /way clear to remove it). If TomTom is loaded, /st way still works.", 72)
 end
 
 local function BuildObjectivesPage(page)
@@ -2014,6 +2177,7 @@ local function BuildObjectivesPage(page)
 	page:Column(1)
 	page:Header("Objectives")
 	page:Note("Blizzard's quest and objective tracker. Move it and set its height in Edit Mode.", 36)
+	page:EditModeButton()
 	page:Check("Enabled", Getter(cfg, "enabled"), Setter(cfg, "enabled"), true)
 	page:Header("Text")
 	page:Note("Uses the Stinkie UI font (General page).", 22)
@@ -2145,6 +2309,7 @@ local function BuildBossWarningsPage(page)
 	page:Slider("Widest line (0 = always one line)", 0, 2000, 10, Getter(cfg, "wrapWidth"), Setter(cfg, "wrapWidth"))
 	page:Note("The game allows two lines, shrinks long text to fit and cuts off what still doesn't. With this on, a long warning keeps its size and wraps onto as many lines as it needs.", 48)
 	page:Note("To move the warnings, or change their overall size, icons and transparency, open the game's Edit Mode. It shows a sample of each one, in this look.", 48)
+	page:EditModeButton()
 end
 
 local function BuildSkinsPage(page)
@@ -2154,13 +2319,21 @@ local function BuildSkinsPage(page)
 	page:Note("Blizzard's other windows in the Character Sheet's flat look: no frame art or portrait, a flat background with a 1px border, flat tabs. Each window is restyled once when it first opens, so it costs nothing while you play.", 62)
 	page:Check("Enabled", Getter(cfg, "enabled"), Setter(cfg, "enabled"), true)
 	page:Slider("Background opacity", 0, 1, 0.05, Getter(cfg, "alpha"), Setter(cfg, "alpha"))
-	page:Note("Background color is the Character Sheet's window color.", 22)
-	page:Column(2)
+	page:Note("Background color is the Character Sheet's window color. Turning a window off restores Blizzard's look after a /reload.", 36)
+	local wins = ns.Skins.WINDOWS
+	local split = math.ceil(#wins / 2) - 2
 	page:Header("Windows")
-	for _, def in ipairs(ns.Skins.WINDOWS) do
+	for i = 1, split do
+		local def = wins[i]
 		page:Check(def.label, Getter(cfg, def.key), Setter(cfg, def.key), true)
 	end
-	page:Note("Turning a window off fully restores Blizzard's look after a /reload. Bags, talents and spellbook, and the map / quest log are left alone: Blizzard protects them, and restyling them risks errors in combat.", 62)
+	page:Column(2)
+	page:Header("More windows")
+	for i = split + 1, #wins do
+		local def = wins[i]
+		page:Check(def.label, Getter(cfg, def.key), Setter(cfg, def.key), true)
+	end
+	page:Note("Protected windows (Bags, Bank, Transmogrify, Auction House, Map, Talents, Popups, etc.) only restyle their outer frame and tabs out of combat so item, spell and talent buttons stay untainted.", 62)
 end
 
 local function BuildTooltipPage(page)
@@ -2188,6 +2361,16 @@ local function BuildTooltipPage(page)
 	page:Check("Guild rank: my guild", Getter(cfg, "rankOwn"), Setter(cfg, "rankOwn"))
 	page:Check("Guild rank: other guilds", Getter(cfg, "rankOther"), Setter(cfg, "rankOther"))
 	page:Note("Rated PvP hides names and classes from addons; the target line and colors are left out there rather than guessed.", 36)
+	page:Header("Mythic+ & PvP")
+	page:Check("M+ score on player tooltips", Getter(cfg, "mplusScore"), Setter(cfg, "mplusScore"))
+	page:Check("Best run for every dungeon (this season)", Getter(cfg, "mplusRuns"), Setter(cfg, "mplusRuns"))
+	page:Check("Only show dungeon runs while holding Shift", Getter(cfg, "mplusShift"), Setter(cfg, "mplusShift"))
+	page:Check("M+ info in Premade Groups (listings & applicants)", Getter(cfg, "mplusLFG"), Setter(cfg, "mplusLFG"))
+	page:Check("PvP ratings on player tooltips", Getter(cfg, "pvpRatings"), Setter(cfg, "pvpRatings"))
+	page:Check("Only show PvP win-loss record while holding Shift", Getter(cfg, "pvpWLShift"), Setter(cfg, "pvpWLShift"))
+	page:Check("PvP rating in Premade Groups (listings & applicants)", Getter(cfg, "pvpLFG"), Setter(cfg, "pvpLFG"))
+	page:Check("Inline M+ / PvP rating badge on Premade Group rows", Getter(cfg, "lfgBadges"), Setter(cfg, "lfgBadges"))
+	page:Note("Reads Blizzard's built-in Mythic+ and PvP data with no external addon required. Other players' PvP ratings load out of combat via inspect and are cached.", 56)
 	page:Header("Extra")
 	page:Check("Spell and item IDs", Getter(cfg, "ids"), Setter(cfg, "ids"))
 end
@@ -2197,6 +2380,7 @@ local function BuildBuffsPage(page)
 	page:Column(1)
 	page:Header("Buff frame")
 	page:Note("Blizzard's buff and debuff icons. Move them, change the size, icons per row and direction in Edit Mode.", 36)
+	page:EditModeButton()
 	page:Check("Enabled", Getter(cfg, "enabled"), Setter(cfg, "enabled"), true)
 	page:Header("Look")
 	page:Check("Flat look (your fonts on duration and stacks)", Getter(cfg, "skin"), Setter(cfg, "skin"))
@@ -2346,10 +2530,11 @@ local function BuildRaidPage(page)
 	page:Check("Summon, resurrection, phased and other-group icons", Getter(cfg, "centerIcons"), Setter(cfg, "centerIcons"))
 	page:Slider("Ready check and status icon size", 8, 60, 1, Getter(cfg, "statusIconSize"), Setter(cfg, "statusIconSize"))
 	page:Check("Outline on your target", Getter(cfg, "targetHighlight"), Setter(cfg, "targetHighlight"))
-	page:Slider("Target outline thickness", 1, 8, 1, Getter(cfg, "targetThickness"), Setter(cfg, "targetThickness"))
+	TargetBorderOptions(page, cfg)
 	page:Check("Outline on whoever has aggro", Getter(cfg, "aggro"), Setter(cfg, "aggro"))
 	page:Check("Outline when they have a debuff you can dispel", Getter(cfg, "dispelHighlight"), Setter(cfg, "dispelHighlight"))
 	page:Check("Color health bar when dispellable", Getter(cfg, "dispelColor"), Setter(cfg, "dispelColor"))
+	DispelStyleOptions(page, cfg)
 	page:Header("Buffs and debuffs")
 	page:Choice("Debuffs", { { "all", "All" }, { "dispellable", "Dispellable" }, { "none", "None" } }, Getter(cfg, "debuffs"), Setter(cfg, "debuffs"))
 	page:Note("Dispellable keeps crowd control too. Debuffs sit bottom left, your own heals over time bottom right.", 36)
@@ -2412,6 +2597,7 @@ local function BuildDamageMeterPage(page)
 	page:Header("Damage meter")
 	page:Check("Restyle Blizzard's damage meter", Getter(cfg, "enabled"), Setter(cfg, "enabled"), true)
 	page:Note("Window size, bar height, spacing, class colors, background opacity and which meters show are in Edit Mode (Damage Meter). This page changes the look.", 62)
+	page:EditModeButton()
 	page:Header("Bars")
 	page:Dropdown("Bar texture", function()
 		local items = { { "flat", "Flat" } }
@@ -2444,7 +2630,7 @@ local function BuildCombatLogPage(page)
 	page:Check("Solo Shuffle", Getter(cfg, "shuffle"), Setter(cfg, "shuffle"))
 	page:Check("Blitz", Getter(cfg, "blitz"), Setter(cfg, "blitz"))
 	page:Check("Regular battlegrounds", Getter(cfg, "battleground"), Setter(cfg, "battleground"))
-	page:Check("Mythic+ (starts when the key starts)", Getter(cfg, "mplus"), Setter(cfg, "mplus"))
+	page:Check("Mythic+ (starts when entering a Mythic dungeon)", Getter(cfg, "mplus"), Setter(cfg, "mplus"))
 	page:Check("Other dungeons (normal, heroic, mythic 0)", Getter(cfg, "dungeon"), Setter(cfg, "dungeon"))
 	page:Check("Raids", Getter(cfg, "raid"), Setter(cfg, "raid"))
 	page:Header("Options")
@@ -2683,7 +2869,8 @@ local function BuildGeneralPage(page)
 	if not ns.Modules.Loaded("gameFonts") then page:Note("|cff999999The Game Fonts module is off. Turn it on in Modules (top right).|r", 36) end
 	page:Check("Use it for Blizzard's UI too", Getter(db, "globalFont"), Setter(db, "globalFont"))
 	page:Check("Names above characters (yours too)", Getter(db, "worldNameFont"), Setter(db, "worldNameFont"), true)
-	page:Note("Blizzard UI: tooltips, buff timers, spec names, character sheet, damage meter, zone text, settings. Names above characters need a full logout, not just a reload. Damage numbers: Interface > Damage Numbers.", 62)
+	page:Slider("Minimum floating world name size (0 = default)", 0, 32, 1, Getter(db, "worldNameMinSize"), Setter(db, "worldNameMinSize"))
+	page:Note("Sets WoW's minimum size for 3D floating names in the world (players/NPCs in town and distant enemies outside nameplate range). Applies live; WoW uses one shared size for friendly and enemy floating names. Changing the font itself still needs a full logout.", 72)
 	page:Slider("Scale", 0.5, 2, 0.05, Getter(db, "scale"), Setter(db, "scale"))
 	page:Check("Class-colored health", Getter(db, "classColorHealth"), Setter(db, "classColorHealth"))
 	page:Color("Health color (when not class colored)", function() return ns.db.colors.health end, function(c) ns.db.colors.health = c end)
@@ -2703,7 +2890,9 @@ local function BuildGeneralPage(page)
 	end)
 	page:Header("Layout")
 	page:Button("Unlock / lock frames", function() ns:SetLocked(ns.unlocked) end)
-	page:Note("While unlocked: drag a box, or click it and use the arrow keys (Shift = 10). Every page also has exact X/Y fields.", 48)
+	page:Note("While unlocked: drag a box, or click it and use the arrow keys (Shift = 10). Right-click any box to jump to its options page.", 48)
+	page:Button("Healer Starter setup", function() ns.ShowDialog("HEALER_STARTER") end, 200)
+	page:Note("One click for healers: enables Raid frames, dispel color & border highlights on Party/Raid/BG Allies, larger dispellable debuffs and ready checks.", 48)
 	page:Header("Minimap button")
 	local function mbcfg() return ns.db.minimapButton end
 	page:Check("Show Stinkie UI minimap button", Getter(mbcfg, "enabled"), Setter(mbcfg, "enabled"))
@@ -2717,6 +2906,7 @@ local function BuildGeneralPage(page)
 	page:Column(2)
 	page:Header("Community")
 	page:Note("Questions or ideas? Ask in #stinkie-ui on Discord, or drop by the stream.", 36)
+	page:Button("Website", function() ShowLink("Website", "https://www.smellystinkie.com") end, nil, true)
 	page:Button("Discord", function() ShowLink("Discord", "https://discord.gg/abb8n4T3rc") end, nil, true)
 	page:Button("Twitch", function() ShowLink("Twitch", "https://twitch.tv/smellystinkie") end, nil, true)
 	page:Button("YouTube", function() ShowLink("YouTube", "https://www.youtube.com/@SmellyStinkie") end, nil, true)
@@ -2785,7 +2975,7 @@ local function BuildGeneralPage(page)
 	end)
 	page:Button("Reset this profile", function() ns.ShowDialog("RESET") end)
 	page:Note("Settings marked * apply after a reload.", 22)
-	page:Note("Slash commands: /stinkie, /stinkie unlock, /stinkie lock, /mh (match history), /mh stats, /stinkie flags, /stinkie timers, /stinkie fontcheck, /stinkie auras, /stinkie plates, /stinkie modules, /stinkie setup, /stinkie report, /stinkie reset", 50)
+	page:Note("Slash commands: /stinkie, /stinkie unlock, /stinkie lock, /sh or /mh (PvP, M+ & Raid history), /sh m+, /sh raid, /sh stats, /stinkie flags, /stinkie timers, /stinkie fontcheck, /stinkie auras, /stinkie plates, /stinkie modules, /stinkie setup, /stinkie report, /stinkie reset", 56)
 	page:Note("Bundled fonts (Media folder) are licensed under the SIL Open Font License.", 36)
 end
 
@@ -3019,6 +3209,7 @@ local pages = {
 	{ "Quality of Life", children = {
 		{ "GCD History & APM", BuildMiscPage },
 		{ "Automation", BuildAutomationPage },
+		{ "Reminders", BuildRemindersPage },
 		{ "Talent Loadouts", BuildTalentsPage },
 		{ "Quest Marker", BuildQuestMarkerPage },
 		{ "Cursor", BuildCursorPage },
@@ -3061,7 +3252,7 @@ local function CreateWindow()
 	local cream, hex = BRAND.cream, ns.ACCENT_HEX
 	local title = Label(band, "STINKIE |cff" .. hex .. "UI|r", 26, { cream[1], cream[2], cream[3] })
 	title:SetPoint("TOPLEFT", logo, "TOPRIGHT", 14, -10)
-	local sub = Label(band, "v" .. ns.version .. "  ·  profile: " .. ns:CurrentProfileName() .. "  ·  |cff" .. hex .. "twitch.tv/smellystinkie|r", 13, { 0.78, 0.66, 0.70 })
+	local sub = Label(band, "v" .. ns.version .. "  ·  profile: " .. ns:CurrentProfileName() .. "  ·  |cff" .. hex .. "twitch.tv/smellystinkie|r  ·  |cff" .. hex .. "www.smellystinkie.com|r", 13, { 0.78, 0.66, 0.70 })
 	sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 1, -6)
 	w.title, w.subtitle = title, sub
 
@@ -3077,7 +3268,7 @@ local function CreateWindow()
 	modules:SetScript("OnLeave", function(self) self.bg:SetColorTexture(0, 0, 0, 0) end)
 	O.modulesButton = modules
 
-	local preview
+	local preview, revertPreview, reload
 	local function SyncPreviewButton()
 		if not preview then return end
 		if ns.previewMode then
@@ -3086,6 +3277,11 @@ local function CreateWindow()
 		else
 			preview.text:SetText("Preview")
 			preview.bg:SetColorTexture(0, 0, 0, 0)
+		end
+		if revertPreview then revertPreview:SetShown(ns.previewMode and true or false) end
+		if reload then
+			reload:ClearAllPoints()
+			reload:SetPoint("RIGHT", (ns.previewMode and revertPreview) or preview, "LEFT", -8, 0)
 		end
 	end
 	preview = FlatButton(w, "Preview", 104, function()
@@ -3097,17 +3293,29 @@ local function CreateWindow()
 	ns.SetBorderColor(preview, ACCENT[1], ACCENT[2], ACCENT[3], 1)
 	preview.text:SetTextColor(BRAND.cream[1], BRAND.cream[2], BRAND.cream[3])
 	preview:SetScript("OnLeave", function() SyncPreviewButton() end)
-	SyncPreviewButton()
-	table.insert(ns.lockCallbacks, SyncPreviewButton)
-	O.previewButton = preview
 
-	local reload = FlatButton(w, "Reload to apply *", 150, function() ns.Reload() end)
+	revertPreview = FlatButton(w, "Revert", 70, function()
+		ns:RevertPreview()
+		SyncPreviewButton()
+	end)
+	revertPreview:SetPoint("RIGHT", preview, "LEFT", -8, 0)
+	revertPreview.bg:SetColorTexture(0.36, 0.13, 0.12, 1)
+	ns.SetBorderColor(revertPreview, 0.85, 0.30, 0.25, 1)
+	revertPreview.text:SetTextColor(BRAND.cream[1], BRAND.cream[2], BRAND.cream[3])
+	revertPreview:SetScript("OnLeave", function(self) self.bg:SetColorTexture(0.36, 0.13, 0.12, 1) end)
+	revertPreview:Hide()
+	O.revertPreviewButton = revertPreview
+
+	reload = FlatButton(w, "Reload to apply *", 150, function() ns.Reload() end)
 	reload:SetPoint("RIGHT", preview, "LEFT", -8, 0)
 	reload.bg:SetColorTexture(BRAND.orange[1] * 0.75, BRAND.orange[2] * 0.75, BRAND.orange[3] * 0.75, 1)
 	reload:SetScript("OnEnter", nil)
 	reload:SetScript("OnLeave", nil)
 	reload:SetShown(needsReload)
 	O.reloadButton = reload
+	SyncPreviewButton()
+	table.insert(ns.lockCallbacks, SyncPreviewButton)
+	O.previewButton = preview
 
 	local nav = CreateFrame("Frame", nil, w)
 	nav:SetPoint("TOPLEFT", 10, -(HEADER_H + 10))
@@ -3266,6 +3474,81 @@ local function CreateWindow()
 	local top = {} -- { button, def, leafIndex | children = { { button, leafIndex } } }
 	local built, current, openGroup = {}, nil, nil
 	local Layout
+	-- Maps leaf page names to their resettable ns.db section path(s)
+	local PAGE_RESET = {
+		["Unit Frames > Player"] = { "units", "player" },
+		["Unit Frames > Target"] = { "units", "target" },
+		["Unit Frames > Target of Target"] = { "units", "targettarget" },
+		["Unit Frames > Focus"] = { "units", "focus" },
+		["Unit Frames > Pet"] = { "units", "pet" },
+		["Unit Frames > Party"] = { "party" },
+		["Unit Frames > Party Targets"] = { "partyTargets" },
+		["Unit Frames > Raid Frames"] = { "raid" },
+		["Unit Frames > Boss Frames"] = { "bossFrames" },
+		["Unit Frames > Castbars"] = { { "units", "player", "castbar" }, { "units", "target", "castbar" }, { "units", "focus", "castbar" }, { "swingTimers" } },
+		["Unit Frames > Class Resource"] = { "classPower" },
+		["Unit Frames > Combat Indicator"] = { "combat" },
+		["Nameplates > General"] = { "nameplates" },
+		["Nameplates > Enemy"] = { "nameplates" },
+		["Nameplates > Friendly"] = { "nameplates" },
+		["Nameplates > Target"] = { "nameplates" },
+		["Nameplates > Icons"] = { "nameplates" },
+		["Nameplates > Auras & Units"] = { "nameplates" },
+		["PvP > Arena Frames"] = { "arena" },
+		["PvP > PvP Assist"] = { "arenaAssist" },
+		["PvP > Battleground Frames"] = { { "bgEnemies" }, { "bgAllies" } },
+		["PvP > BG Score"] = { { "bgWidgets" }, { "flagCap" } },
+		["PvP > BG Timers"] = { "bgTimers" },
+		["PvP > Blitz Map"] = { "blitzMap" },
+		["PvP > Match History"] = { "matchHistory" },
+		["PvP > Queue Time & MMR"] = { "queueInfo" },
+		["Interface > Action Bars"] = { "actionBars" },
+		["Interface > Cooldowns"] = { "cooldowns" },
+		["Interface > Chat"] = { "chat" },
+		["Interface > Minimap"] = { { "minimap" }, { "minimapButton" } },
+		["Interface > Buff Frame"] = { "buffs" },
+		["Interface > Tooltip"] = { "tooltip" },
+		["Interface > Objectives"] = { "objectives" },
+		["Interface > Character Sheet"] = { "character" },
+		["Interface > Damage Meter"] = { "damageMeter" },
+		["Interface > Damage Numbers"] = { "damageText" },
+		["Interface > Boss Warnings"] = { "bossWarnings" },
+		["Interface > Window Skins"] = { "skins" },
+		["Quality of Life > GCD History & APM"] = { { "misc", "gcd" }, { "misc", "apm" } },
+		["Quality of Life > Automation"] = { { "misc", "decor" }, { "misc", "quickBuy" }, { "misc", "autoQuest" }, { "misc", "autoRepair" }, { "misc", "autoSell" }, { "misc", "autoRelease" }, { "misc", "autoAssistBlitz" }, { "misc", "mplusTeleport" } },
+		["Quality of Life > Reminders"] = { { "misc", "reminders" } },
+		["Quality of Life > Quest Marker"] = { { "misc", "questArrow" } },
+		["Quality of Life > Cursor"] = { "cursor" },
+		["Quality of Life > Error Catcher"] = { "errors" },
+		["Quality of Life > Combat Logging"] = { "combatLog" },
+		["Quality of Life > Window Mover"] = { "windowMover" },
+	}
+
+	local function AddResetFooter(page, leaf)
+		local paths = PAGE_RESET[leaf.name]
+		if not paths then return end
+		local bottomY = math.min(page.y[1], page.y[2]) - 16
+		local rule = page:CreateTexture(nil, "ARTWORK")
+		rule:SetColorTexture(1, 1, 1, 0.10)
+		rule:SetHeight(1)
+		rule:SetWidth(COL_W * 2 - 40)
+		rule:SetPoint("TOPLEFT", 16, bottomY)
+		local btn = FlatButton(page, "Reset this Page to Defaults", 214, function()
+			ns.ShowDialog("RESET_PAGE", leaf.name, nil, {
+				label = leaf.name,
+				paths = paths,
+				sync = function()
+					if page.SyncAll then page:SyncAll() end
+				end,
+			})
+		end)
+		btn:SetHeight(24)
+		btn:SetPoint("TOPLEFT", 16, bottomY - 12)
+		ns.SetBorderColor(btn, 0.65, 0.28, 0.24, 0.85)
+		page:SetHeight(math.max(page:GetHeight(), -(bottomY - 52)))
+		page.resetButton = btn
+	end
+
 	local function SelectPage(i)
 		current = i
 		flash:Hide()
@@ -3273,6 +3556,7 @@ local function CreateWindow()
 		if not built[i] then
 			local page = NewPage(scroll)
 			leaves[i].build(page)
+			AddResetFooter(page, leaves[i])
 			built[i] = page
 		end
 		UpdateJumpBar(built[i])
@@ -3282,7 +3566,18 @@ local function CreateWindow()
 		if popup then popup:Hide() end
 		openGroup = leaves[i].group or openGroup
 		if leaves[i].group == nil then openGroup = nil end
+		O.resetPageButton = built[i].resetButton
 		Layout()
+	end
+	O.SelectPageByName = function(name)
+		for idx, lf in ipairs(leaves) do
+			if lf.name == name then
+				if lf.group then lf.group.lastLeaf = idx end
+				SelectPage(idx)
+				return true
+			end
+		end
+		return false
 	end
 	function Layout()
 		local y = -30 -- under the search box
@@ -3480,6 +3775,12 @@ function ns:ToggleOptions()
 	O.window:SetShown(not O.window:IsShown())
 end
 
+function ns.OpenOptionsPage(pageName)
+	if not O.window then O.window = CreateWindow() end
+	O.window:Show()
+	if pageName and O.SelectPageByName then O.SelectPageByName(pageName) end
+end
+
 -- Entry in the Blizzard settings panel that opens the window.
 function O:Init()
 	if not (Settings and Settings.RegisterCanvasLayoutCategory) then return end
@@ -3546,7 +3847,7 @@ function O:Init()
 		{ "/stinkie unlock", "drag frames where you want them" },
 		{ "/st errors", "Lua errors that were caught (or /st e)" },
 		{ "/stinkie report", "a block to paste when asking for help" },
-		{ "/mh", "your PvP match history" },
+		{ "/sh  (/mh)", "your PvP, Mythic+ and Raid history" },
 	}) do
 		local cmd = Label(panel, c[1], 13, { 1, 1, 1 })
 		cmd:SetPoint("TOPLEFT", last, "BOTTOMLEFT", 0, i == 1 and -8 or -6)
@@ -3677,11 +3978,23 @@ local function BuildModulesPanel()
 	f.fullButton = full
 	local fullNote = Label(intro, "Everything on. Reloads the UI.", 12, { 0.7, 0.7, 0.7 })
 	fullNote:SetPoint("TOP", full, "BOTTOM", 0, -8)
+	local healer = FlatButton(intro, "Healer Starter UI", 320, function()
+		Mods.Apply(Mods.FullChoices())
+		ns.ApplyHealerStarter()
+		ns.Reload()
+	end)
+	healer:SetHeight(42)
+	ns.SetFont(healer.text, 16)
+	ns.SetBorderColor(healer, 0.25, 0.90, 0.35, 1)
+	healer:SetPoint("TOP", fullNote, "BOTTOM", 0, -22)
+	f.healerButton = healer
+	local healerNote = Label(intro, "Full UI + Raid frames, dispel colors/borders and larger dispellable debuffs.", 12, { 0.7, 0.7, 0.7 })
+	healerNote:SetPoint("TOP", healer, "BOTTOM", 0, -6)
 	local pick = FlatButton(intro, "Choose modules", 320, function() O.ShowModules("list") end)
 	pick:SetHeight(40)
 	ns.SetFont(pick.text, 16)
 	ns.SetBorderColor(pick, ACCENT[1], ACCENT[2], ACCENT[3], 1)
-	pick:SetPoint("TOP", fullNote, "BOTTOM", 0, -36)
+	pick:SetPoint("TOP", healerNote, "BOTTOM", 0, -26)
 	f.pickButton = pick
 	local later = FlatButton(intro, "Later", 120, function() f:Hide() end)
 	later:SetPoint("BOTTOM", 0, 24)

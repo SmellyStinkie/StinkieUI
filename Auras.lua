@@ -330,6 +330,60 @@ function ns.RestyleAuraButtons(container, glowCfg, size, assistCountdown)
 	end)
 end
 
+-- Soft additive glow / pulse animation for dispel borders and target highlight borders.
+-- Animates our own container/frame alpha (never touches locked aura buttons).
+function ns.ApplyBorderGlow(frame, mode, baseAlpha)
+	if not frame then return end
+	local edges = frame.edges
+	if edges then
+		local blend = (mode == "on" or mode == "pulse") and "ADD" or "BLEND"
+		for i = 1, #edges do edges[i]:SetBlendMode(blend) end
+	end
+	local ag = frame.SUIBorderPulse
+	if mode == "pulse" then
+		if not ag and frame.CreateAnimationGroup then
+			ag = frame:CreateAnimationGroup()
+			ag:SetLooping("BOUNCE")
+			local a = ag:CreateAnimation("Alpha")
+			a:SetFromAlpha(baseAlpha or 1)
+			a:SetToAlpha(math.max(0.20, (baseAlpha or 1) * 0.35))
+			a:SetDuration(0.45)
+			frame.SUIBorderPulse = ag
+			frame.SUIBorderPulseAnim = a
+		end
+		if frame.SUIBorderPulseAnim then
+			frame.SUIBorderPulseAnim:SetFromAlpha(baseAlpha or 1)
+			frame.SUIBorderPulseAnim:SetToAlpha(math.max(0.20, (baseAlpha or 1) * 0.35))
+		end
+		if ag and (not ag.IsPlaying or not ag:IsPlaying()) then ag:Play() end
+	else
+		if ag and ag.Stop and (not ag.IsPlaying or ag:IsPlaying()) then ag:Stop() end
+		if baseAlpha ~= nil then frame:SetAlpha(baseAlpha) end
+	end
+end
+
+-- Consistent target highlight border styling across Party, Raid, BG, Arena, and Boss frames.
+function ns.ApplyTargetBorder(hl, frame, color, thickness, alpha, glow, outset)
+	if not (hl and hl.edges and frame) then return end
+	local px = ns.Pixel and ns.Pixel(frame) or 1
+	local t = math.max(1, thickness or 2) * px
+	local c = color or { 1, 1, 1 }
+	local a = alpha or 1
+	if outset then
+		local o = t + px
+		hl:ClearAllPoints()
+		hl:SetPoint("TOPLEFT", frame, "TOPLEFT", -o, o)
+		hl:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", o, -o)
+	end
+	local e = hl.edges
+	for i = 1, 4 do e[i]:SetColorTexture(c[1], c[2], c[3], a) end
+	e[1]:ClearAllPoints(); e[1]:SetPoint("TOPLEFT"); e[1]:SetPoint("TOPRIGHT"); e[1]:SetHeight(t)
+	e[2]:ClearAllPoints(); e[2]:SetPoint("BOTTOMLEFT"); e[2]:SetPoint("BOTTOMRIGHT"); e[2]:SetHeight(t)
+	e[3]:ClearAllPoints(); e[3]:SetPoint("TOPLEFT"); e[3]:SetPoint("BOTTOMLEFT"); e[3]:SetWidth(t)
+	e[4]:ClearAllPoints(); e[4]:SetPoint("TOPRIGHT"); e[4]:SetPoint("BOTTOMRIGHT"); e[4]:SetWidth(t)
+	ns.ApplyBorderGlow(hl, glow, 1)
+end
+
 -- Full-bar dispel color overlay over a health bar (Magic/Curse/Disease/Poison).
 -- includeHelpful: also match purgeable/stealable enemy buffs (target / focus).
 function ns.CreateDispelTint(parent, healthBar, width, height, alpha, includeHelpful)
@@ -351,13 +405,14 @@ function ns.CreateDispelTint(parent, healthBar, width, height, alpha, includeHel
 end
 
 -- Dispel-colored outline border around a unit frame.
-function ns.CreateDispelBorder(parent, anchorFrame, width, height, includeHelpful)
+function ns.CreateDispelBorder(parent, anchorFrame, width, height, includeHelpful, thickness, glow)
 	local groups = { { filter = "HARMFUL|RAID_PLAYER_DISPELLABLE", max = 1 } }
 	if includeHelpful then
 		groups[2] = { filter = "HELPFUL|RAID_PLAYER_DISPELLABLE", max = 1 }
 	end
 	local opts = {
 		outlineOnly = true, includeHelpful = includeHelpful,
+		borderThickness = thickness or 2,
 		outlineWidth = width, outlineHeight = height,
 		size = height, spacing = 0, anchor = "TOPLEFT", growthX = "RIGHT", growthY = "DOWN",
 		maxWidth = width + 1,
@@ -366,6 +421,7 @@ function ns.CreateDispelBorder(parent, anchorFrame, width, height, includeHelpfu
 	container.SUIOpts = opts
 	container:SetFrameLevel(anchorFrame:GetFrameLevel() + 6)
 	container:SetPoint("TOPLEFT", anchorFrame, "TOPLEFT", 0, 0)
+	if glow and glow ~= "none" then ns.ApplyBorderGlow(container, glow, 1) end
 	return container
 end
 
@@ -382,4 +438,118 @@ function ns.ResizeDispelTint(container, width, height)
 			pcall(b.SetSize, b, width, height)
 		end
 	end)
+end
+
+-- Updates live dispel tint opacity, border thickness, and border glow (safe under secret auras).
+function ns.StyleDispel(tintContainer, borderContainer, width, height, alpha, thickness, glow)
+	if tintContainer then
+		ns.ResizeDispelTint(tintContainer, width, height)
+		local a = alpha or 0.55
+		if tintContainer.SUIOpts then tintContainer.SUIOpts.tintAlpha = a end
+		-- Scale container alpha relative to button creation alpha so live opacity changes work even in combat
+		local base = (tintContainer.SUIOpts and tintContainer.SUIOpts.initAlpha) or a
+		if tintContainer.SUIOpts and not tintContainer.SUIOpts.initAlpha then
+			tintContainer.SUIOpts.initAlpha = base
+		end
+		tintContainer:SetAlpha(math.max(0.05, math.min(1, a / math.max(0.05, base))))
+		if tintContainer.SUIButtons then
+			ns.WhenAurasOpen(tintContainer, function()
+				for _, b in ipairs(tintContainer.SUIButtons) do
+					pcall(b.SetAlpha, b, a)
+				end
+				tintContainer.SUIOpts.initAlpha = a
+				tintContainer:SetAlpha(1)
+			end)
+		end
+	end
+	if borderContainer then
+		ns.ResizeDispelTint(borderContainer, width, height)
+		local th = math.max(1, thickness or 2)
+		if borderContainer.SUIOpts then borderContainer.SUIOpts.borderThickness = th end
+		ns.ApplyBorderGlow(borderContainer, glow, 1)
+		if borderContainer.SUIButtons then
+			ns.WhenAurasOpen(borderContainer, function()
+				local px = ns.Pixel and ns.Pixel(borderContainer) or 1
+				local t = th * px
+				local blend = (glow == "on" or glow == "pulse") and "ADD" or "BLEND"
+				for _, b in ipairs(borderContainer.SUIButtons) do
+					local edges = b.DispelBorders
+					if edges then
+						edges[1]:SetHeight(t)
+						edges[2]:SetHeight(t)
+						edges[3]:SetWidth(t); edges[3]:ClearAllPoints(); edges[3]:SetPoint("TOPLEFT", 0, -t); edges[3]:SetPoint("BOTTOMLEFT", 0, t)
+						edges[4]:SetWidth(t); edges[4]:ClearAllPoints(); edges[4]:SetPoint("TOPRIGHT", 0, -t); edges[4]:SetPoint("BOTTOMRIGHT", 0, t)
+						for i = 1, 4 do edges[i]:SetBlendMode(blend) end
+					end
+				end
+			end)
+		end
+	end
+end
+
+-- Sample dispel tint + border shown on our own frames during Test / Preview mode so healers can
+-- dial in dispel highlight settings without needing a live debuff.
+local PREVIEW_DISPEL_COLORS = {
+	Magic = { 0.20, 0.60, 1.00 },
+	Curse = { 0.60, 0.20, 1.00 },
+	Disease = { 0.65, 0.45, 0.15 },
+	Poison = { 0.10, 0.72, 0.25 },
+}
+
+function ns.SetDispelPreview(frame, healthBar, dispelType, showTint, showBorder, alpha, thickness, glow)
+	if not frame then return end
+	local p = frame.SUIDispelPreview
+	local wantTint = dispelType ~= nil and showTint and healthBar ~= nil
+	local wantBorder = dispelType ~= nil and showBorder
+	if not (wantTint or wantBorder) then
+		if p then
+			if p.tint then p.tint:Hide() end
+			if p.border then
+				ns.ApplyBorderGlow(p.border, "none", 1)
+				p.border:Hide()
+			end
+		end
+		return
+	end
+	local col = PREVIEW_DISPEL_COLORS[dispelType] or PREVIEW_DISPEL_COLORS.Magic
+	if not p then
+		p = {}
+		frame.SUIDispelPreview = p
+	end
+	if wantTint then
+		if not p.tint then
+			local tf = CreateFrame("Frame", nil, healthBar)
+			tf:SetAllPoints(healthBar)
+			tf:SetFrameLevel(healthBar:GetFrameLevel() + 2)
+			tf.tex = tf:CreateTexture(nil, "OVERLAY")
+			tf.tex:SetAllPoints()
+			p.tint = tf
+		end
+		p.tint.tex:SetColorTexture(col[1], col[2], col[3], alpha or 0.55)
+		p.tint:Show()
+	elseif p.tint then
+		p.tint:Hide()
+	end
+	if wantBorder then
+		if not p.border then
+			local bf = CreateFrame("Frame", nil, frame)
+			bf:SetAllPoints(frame)
+			bf:SetFrameLevel(frame:GetFrameLevel() + 7)
+			bf.edges = {}
+			for i = 1, 4 do bf.edges[i] = bf:CreateTexture(nil, "OVERLAY") end
+			p.border = bf
+		end
+		local px = (ns.Pixel and ns.Pixel(frame) or 1) * math.max(1, thickness or 2)
+		local e = p.border.edges
+		e[1]:ClearAllPoints(); e[1]:SetPoint("TOPLEFT"); e[1]:SetPoint("TOPRIGHT"); e[1]:SetHeight(px)
+		e[2]:ClearAllPoints(); e[2]:SetPoint("BOTTOMLEFT"); e[2]:SetPoint("BOTTOMRIGHT"); e[2]:SetHeight(px)
+		e[3]:ClearAllPoints(); e[3]:SetPoint("TOPLEFT"); e[3]:SetPoint("BOTTOMLEFT"); e[3]:SetWidth(px)
+		e[4]:ClearAllPoints(); e[4]:SetPoint("TOPRIGHT"); e[4]:SetPoint("BOTTOMRIGHT"); e[4]:SetWidth(px)
+		for i = 1, 4 do e[i]:SetColorTexture(col[1], col[2], col[3], 1) end
+		ns.ApplyBorderGlow(p.border, glow, 1)
+		p.border:Show()
+	elseif p.border then
+		ns.ApplyBorderGlow(p.border, "none", 1)
+		p.border:Hide()
+	end
 end

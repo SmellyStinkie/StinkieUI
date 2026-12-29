@@ -32,9 +32,9 @@ C.VERSION = 1
 -- rstats: Solo Shuffle per-round player stats "idx:side:dmg:heal:kb:deaths+.../..." (side 0=my team, 1=enemy).
 C.TOP = { "t", "char", "bracket", "map", "mapID", "dur", "result", "rating", "ratingAfter", "mmr", "mmrAfter",
 	"teamMMR", "enemyMMR", "spec", "hero", "loadout", "pvpTalents", "ilvl", "rounds", "season", "me", "team", "winner",
-	"queue", "srounds", "src", "scoreA", "scoreH", "rstats" }
-C.TOP_STRING = { char = true, bracket = true, map = true, loadout = true, pvpTalents = true, result = true, srounds = true, src = true, rstats = true }
-C.NO_INTERN = { srounds = true, pvpTalents = true, rstats = true } -- unique per match: kept inline
+	"queue", "srounds", "src", "scoreA", "scoreH", "rstats", "keyLevel", "upgrade", "par", "boss", "pveDeaths", "affixes" }
+C.TOP_STRING = { char = true, bracket = true, map = true, loadout = true, pvpTalents = true, result = true, srounds = true, src = true, rstats = true, boss = true, affixes = true }
+C.NO_INTERN = { srounds = true, pvpTalents = true, rstats = true, affixes = true } -- unique per match: kept inline
 C.PLAYER = { "name", "class", "spec", "race", "team", "role", "dmg", "heal", "kb", "deaths", "hk", "rating", "rchg", "mmr", "mmrchg", "stats", "int", "disp", "dtak" }
 C.PLAYER_STRING = { name = true, race = true, stats = true }
 
@@ -812,7 +812,11 @@ local function EndShuffleRound(isFinal)
 	end
 	local dead = ReadFirstDead()
 	if dead then
-		if not cur.firstDeath then cur.firstDeath = { name = dead.name, guid = dead.guid } end
+		-- Only record firstDeath when name or GUID is readable; in Midnight enemy names/GUIDs
+		-- are secret mid-match, so leaving firstDeath nil lets Damage Meter / scoreboard fill it in.
+		if not cur.firstDeath and (dead.name or dead.guid) then
+			cur.firstDeath = { name = dead.name, guid = dead.guid }
+		end
 		if cur.won == nil then cur.won = not dead.isAlly end
 	end
 	cur.dmSessionIDs = NewDamageMeterSessions(cur.dmBefore)
@@ -1100,13 +1104,15 @@ R.Inbox = Inbox
 
 local BRACKET_LABEL = { ["2v2"] = "2v2", ["3v3"] = "3v3", shuffle = "Solo Shuffle", ["shuffle-u"] = "Shuffle (unrated)",
 	blitz = "Blitz", ["blitz-u"] = "Blitz (unrated)", rbg = "Rated BG", skirmish = "Skirmish", bg = "Battleground", brawl = "Brawl",
-	["shuffle-round"] = "Shuffle round" }
+	["shuffle-round"] = "Shuffle round",
+	mplus = "Mythic+", ["raid-lfr"] = "LFR", ["raid-normal"] = "Normal", ["raid-heroic"] = "Heroic", ["raid-mythic"] = "Mythic", raid = "Raid" }
 R.BRACKET_LABEL = BRACKET_LABEL
 
 -- Latest MMR and rating per character and bracket, for the queue display (StinkieUIDB.lastMMR).
 -- Matches can arrive in any order (imports), so only a newer match replaces the stored one.
 function R.RememberMMR(m)
 	if not (m and m.char and m.bracket and StinkieUIDB) then return end
+	if m.bracket == "mplus" or m.bracket:find("^raid") then return end
 	local mmr = m.mmrAfter or m.mmr
 	if not (mmr or m.ratingAfter) then return end
 	StinkieUIDB.lastMMR = StinkieUIDB.lastMMR or {}
@@ -1125,7 +1131,7 @@ function R.RememberMMR(m)
 			elseif cur and cur.mmr and mmr then d = mmr - cur.mmr
 			else d = nil end -- nothing to compare with yet: no number, not a false +0
 		end
-		byChar[key] = { mmr = mmr, rating = m.ratingAfter or m.rating, t = m.t, delta = d, spec = m.spec }
+		byChar[key] = { mmr = mmr, rating = m.ratingAfter or m.rating, t = m.t, delta = d, spec = m.spec, season = m.season }
 	end
 	put(m.bracket)
 	-- Solo Shuffle and Blitz have their own rating and MMR per spec
@@ -1161,15 +1167,309 @@ function R.Save(m)
 		table.insert(box.records, line)
 	end
 	if cfg().announce then
-		local res = (m.result == "W" and "|cff55ff55win|r") or (m.result == "L" and "|cffff5555loss|r") or (m.result == "D" and "draw") or "done"
-		if m.rounds then res = res .. " (" .. m.rounds .. "-" .. (6 - m.rounds) .. ")" end
-		local delta = ""
-		if m.rating and m.ratingAfter then
-			local d = m.ratingAfter - m.rating
-			delta = string.format(", %s%d (%d)", d >= 0 and "+" or "", d, m.ratingAfter)
+		local link = m.t and string.format(" |Haddon:StinkieUIMH:%d|h|cff%s[View]|r|h", m.t, ns.ACCENT_HEX or "bfcc29") or ""
+		if m.bracket == "mplus" then
+			local timed = m.result == "W"
+				and ("|cff55ff55timed" .. (m.upgrade and m.upgrade > 0 and (" (+" .. m.upgrade .. ")") or "") .. "|r")
+				or "|cffff5555depleted|r"
+			local dur = m.dur and string.format(", %d:%02d", math.floor(m.dur / 60), m.dur % 60) or ""
+			local delta = ""
+			if m.rating and m.ratingAfter and m.ratingAfter > m.rating then
+				delta = string.format(", +%d score (%d)", m.ratingAfter - m.rating, m.ratingAfter)
+			end
+			ns:Print(string.format("M+ saved: +%d %s, %s%s%s.%s", m.keyLevel or 0, m.map or "?", timed, dur, delta, link))
+		elseif m.bracket and m.bracket:find("^raid") then
+			local res = m.result == "W" and "|cff55ff55kill|r" or "|cffff5555wipe|r"
+			local dur = m.dur and string.format(", %d:%02d", math.floor(m.dur / 60), m.dur % 60) or ""
+			ns:Print(string.format("Raid saved: %s %s (%s), %s%s.%s", BRACKET_LABEL[m.bracket] or "Raid", m.boss or "?", m.map or "?", res, dur, link))
+		else
+			local res = (m.result == "W" and "|cff55ff55win|r") or (m.result == "L" and "|cffff5555loss|r") or (m.result == "D" and "draw") or "done"
+			if m.rounds then res = res .. " (" .. m.rounds .. "-" .. (6 - m.rounds) .. ")" end
+			local delta = ""
+			if m.rating and m.ratingAfter then
+				local d = m.ratingAfter - m.rating
+				delta = string.format(", %s%d (%d)", d >= 0 and "+" or "", d, m.ratingAfter)
+			end
+			ns:Print(string.format("Match saved: %s %s, %s%s.%s", BRACKET_LABEL[m.bracket] or m.bracket, m.map, res, delta, link))
 		end
-		ns:Print(string.format("Match saved: %s %s, %s%s. /mh to browse.", BRACKET_LABEL[m.bracket] or m.bracket, m.map, res, delta))
 	end
+end
+
+---------------------------------------------------------------------------
+-- Mythic+ & Raid recording (uses C_ChallengeMode, ENCOUNTER_END & C_DamageMeter)
+---------------------------------------------------------------------------
+local PVE_ROLE = { TANK = 1, HEALER = 4, DAMAGER = 8 }
+local RAID_DIFF = { [17] = "raid-lfr", [14] = "raid-normal", [15] = "raid-heroic", [16] = "raid-mythic" }
+
+local function CurrentHeroAndSpec(heroNames)
+	local mySpec, myHero
+	if C_SpecializationInfo and C_SpecializationInfo.GetSpecialization then
+		local idx = C_SpecializationInfo.GetSpecialization()
+		if idx then mySpec = C_SpecializationInfo.GetSpecializationInfo(idx) end
+	end
+	if C_ClassTalents and C_ClassTalents.GetActiveHeroTalentSpec then
+		local ok, h = pcall(C_ClassTalents.GetActiveHeroTalentSpec)
+		if ok and readable(h) and h > 0 then
+			myHero = h
+			if heroNames and C_Traits and C_Traits.GetSubTreeInfo and C_ClassTalents.GetActiveConfigID then
+				pcall(function()
+					local info = C_Traits.GetSubTreeInfo(C_ClassTalents.GetActiveConfigID(), h)
+					if info and readable(info.name) and info.name ~= "" then heroNames[h] = info.name end
+				end)
+			end
+		end
+	end
+	return mySpec, myHero
+end
+
+local function CapturePvERoster(mySpec)
+	local players, guidToIdx, seen, meIdx = {}, {}, {}, nil
+	local function addUnit(u)
+		if not UnitExists(u) then return end
+		local name, realm = UnitName(u)
+		if not readable(name) or name == "" then return end
+		local full = (readable(realm) and realm ~= "") and (name .. "-" .. R.Realm(realm)) or (name .. "-" .. MyRealm())
+		if seen[full] then return end
+		seen[full] = true
+		local _, classToken, classID = UnitClass(u)
+		local cid = readable(classID) and classID or ClassID(classToken)
+		local roleStr = UnitGroupRolesAssigned and UnitGroupRolesAssigned(u)
+		local role = readable(roleStr) and PVE_ROLE[roleStr] or nil
+		local race = UnitRace and select(1, UnitRace(u))
+		local guid = UnitGUID(u)
+		local spec = (u == "player") and mySpec or nil
+		if not spec and GetInspectSpecialization then
+			local ok, sp = pcall(GetInspectSpecialization, u)
+			if ok and readable(sp) and sp > 0 then spec = sp end
+		end
+		local idx = #players + 1
+		players[idx] = {
+			name = full, class = cid, spec = spec, race = readable(race) and race or nil,
+			team = 0, role = role,
+		}
+		if readable(guid) and guid ~= "" then guidToIdx[guid] = idx end
+		if u == "player" then meIdx = idx end
+	end
+	addUnit("player")
+	if IsInRaid and IsInRaid() then
+		local n = GetNumGroupMembers and GetNumGroupMembers() or 0
+		for i = 1, n do addUnit("raid" .. i) end
+	elseif IsInGroup and IsInGroup() then
+		for i = 1, 4 do addUnit("party" .. i) end
+	end
+	return players, guidToIdx, meIdx or 1
+end
+
+-- Pulls full PvE scoreboard stats (dmg, heal, int, disp, dtak, deaths) from C_DamageMeter.
+function R.AttachPvEDamageMeter(m, guidToIdx, dmBefore, fallbackType)
+	local dm = C_DamageMeter
+	local T = Enum and Enum.DamageMeterType
+	local ST = Enum and Enum.DamageMeterSessionType
+	if not (m and m.players and dm and T) then return end
+	local sids = dmBefore and NewDamageMeterSessions(dmBefore)
+	local useType = not (sids and #sids > 0)
+	if useType and not (dm.GetCombatSessionFromType and ST) then return end
+	if not useType and not dm.GetCombatSessionFromID then return end
+	local byFull, byBase = {}, {}
+	for i, p in ipairs(m.players) do
+		if p.name then
+			byFull[p.name] = i
+			local base = p.name:match("^([^-]+)")
+			if base and not byBase[base] then byBase[base] = i end
+		end
+	end
+	local function resolve(src)
+		local guid = readable(src.sourceGUID) and src.sourceGUID or nil
+		local idx = guid and guidToIdx and guidToIdx[guid] or nil
+		if idx then return idx end
+		local name = readable(src.name) and src.name or nil
+		if not name then return nil end
+		local full = name:find("-", 1, true) and name or (name .. "-" .. MyRealm())
+		return byFull[full] or byBase[name:match("^([^-]+)") or name]
+	end
+	local function collect(sess, field)
+		if type(sess) ~= "table" or type(sess.combatSources) ~= "table" then return end
+		for _, src in ipairs(sess.combatSources) do
+			if src and readable(src.totalAmount) then
+				local idx = resolve(src)
+				if idx then
+					local p = m.players[idx]
+					local amt = math.floor(src.totalAmount + 0.5)
+					if field == "deaths" then
+						p.deaths = (p.deaths or 0) + math.max(1, amt)
+					elseif amt > 0 then
+						p[field] = (p[field] or 0) + amt
+					end
+					if not p.spec and readable(src.specIconID) then p._specIcon = src.specIconID end
+				end
+			end
+		end
+	end
+	local metrics = {
+		{ T.DamageDone, "dmg" }, { T.HealingDone, "heal" },
+		{ T.Interrupts, "int" }, { T.Dispels, "disp" },
+		{ T.DamageTaken, "dtak" }, { T.Deaths, "deaths" },
+	}
+	local sessType = fallbackType or (ST and ST.Current)
+	for _, pair in ipairs(metrics) do
+		local metric, field = pair[1], pair[2]
+		if metric ~= nil then
+			if useType then
+				local ok, sess = pcall(dm.GetCombatSessionFromType, sessType, metric)
+				if ok then collect(sess, field) end
+			else
+				for _, sid in ipairs(sids) do
+					local ok, sess = pcall(dm.GetCombatSessionFromID, sid, metric)
+					if ok then collect(sess, field) end
+				end
+			end
+		end
+	end
+end
+
+local pve = { mplus = nil, raid = nil }
+R.pve = pve
+
+function R.OnMPlusStart()
+	if not (cfg().enabled and cfg().mplus) then return end
+	if not (C_ChallengeMode and C_ChallengeMode.IsChallengeModeActive and C_ChallengeMode.IsChallengeModeActive()) then return end
+	if pve.mplus and pve.mplus.active then return end
+	local mapID = C_ChallengeMode.GetActiveChallengeMapID and C_ChallengeMode.GetActiveChallengeMapID()
+	local level, affixes = nil, nil
+	if C_ChallengeMode.GetActiveKeystoneInfo then
+		local ok, lvl, aff = pcall(C_ChallengeMode.GetActiveKeystoneInfo)
+		if ok then
+			if readable(lvl) and lvl > 0 then level = lvl end
+			if type(aff) == "table" and #aff > 0 then
+				local parts = {}
+				for _, id in ipairs(aff) do if readable(id) then parts[#parts + 1] = tostring(id) end end
+				if #parts > 0 then affixes = table.concat(parts, "+") end
+			end
+		end
+	end
+	local scoreBefore
+	if C_ChallengeMode.GetOverallDungeonScore then
+		local ok, sc = pcall(C_ChallengeMode.GetOverallDungeonScore)
+		if ok and readable(sc) then scoreBefore = sc end
+	end
+	local dmBefore = DamageMeterSessionSet()
+	pve.mplus = {
+		active = true, startT = GetTime(), mapID = readable(mapID) and mapID or nil,
+		level = level, affixes = affixes, scoreBefore = scoreBefore, dmBefore = dmBefore,
+	}
+end
+
+function R.RecordMPlus(info)
+	if not (cfg().enabled and cfg().mplus) then pve.mplus = nil return end
+	local st = pve.mplus or {}
+	pve.mplus = nil
+	if not info and C_ChallengeMode and C_ChallengeMode.GetChallengeCompletionInfo then
+		local ok, res = pcall(C_ChallengeMode.GetChallengeCompletionInfo)
+		if ok and type(res) == "table" then info = res end
+	end
+	local mapID = (info and readable(info.mapChallengeModeID) and info.mapChallengeModeID > 0 and info.mapChallengeModeID) or st.mapID
+	local level = (info and readable(info.level) and info.level > 0 and info.level) or st.level
+	if not (mapID or level) then return end
+	local mapName, par
+	if mapID and C_ChallengeMode and C_ChallengeMode.GetMapUIInfo then
+		local ok, name, _, timeLimit = pcall(C_ChallengeMode.GetMapUIInfo, mapID)
+		if ok then
+			if readable(name) and name ~= "" then mapName = name end
+			if readable(timeLimit) and timeLimit > 0 then par = timeLimit end
+		end
+	end
+	if not mapName then
+		local instName = GetInstanceInfo and select(1, GetInstanceInfo())
+		mapName = readable(instName) and instName or ("Dungeon " .. tostring(mapID or "?"))
+	end
+	local dur
+	if info and readable(info.time) and info.time > 0 then
+		dur = math.floor(info.time / 1000 + 0.5)
+	elseif st.startT then
+		dur = math.max(1, math.floor(GetTime() - st.startT + 0.5))
+	end
+	local onTime = info and readable(info.onTime) and info.onTime or (dur and par and dur <= par) or false
+	local upg = (info and readable(info.keystoneUpgradeLevels) and info.keystoneUpgradeLevels) or (onTime and 1 or 0)
+	local scoreAfter
+	if info and readable(info.newOverallDungeonScore) and info.newOverallDungeonScore > 0 then
+		scoreAfter = info.newOverallDungeonScore
+	elseif C_ChallengeMode and C_ChallengeMode.GetOverallDungeonScore then
+		local ok, sc = pcall(C_ChallengeMode.GetOverallDungeonScore)
+		if ok and readable(sc) and sc > 0 then scoreAfter = sc end
+	end
+	local deathCount
+	if C_ChallengeMode and C_ChallengeMode.GetDeathCount then
+		local ok, d = pcall(C_ChallengeMode.GetDeathCount)
+		if ok and readable(d) then deathCount = d end
+	end
+	local season
+	if C_MythicPlus and C_MythicPlus.GetCurrentUIDisplaySeason then
+		local ok, s = pcall(C_MythicPlus.GetCurrentUIDisplaySeason)
+		if ok and readable(s) and s > 0 then season = s end
+	end
+	local box = Inbox()
+	local mySpec, myHero = CurrentHeroAndSpec(box.heroNames)
+	local players, guidToIdx, meIdx = CapturePvERoster(mySpec)
+	local m = {
+		t = time(), char = R.MyChar(), bracket = "mplus", map = mapName, mapID = mapID,
+		dur = dur, result = onTime and "W" or "L",
+		rating = st.scoreBefore, ratingAfter = scoreAfter,
+		spec = mySpec, hero = myHero, loadout = MyLoadout(), season = season,
+		me = meIdx, team = 0, keyLevel = level, upgrade = upg, par = par,
+		pveDeaths = deathCount, affixes = st.affixes, players = players,
+	}
+	local ST = Enum and Enum.DamageMeterSessionType
+	R.AttachPvEDamageMeter(m, guidToIdx, st.dmBefore, ST and ST.Overall)
+	if not m.pveDeaths then
+		local sumD = 0
+		for _, p in ipairs(players) do sumD = sumD + (p.deaths or 0) end
+		m.pveDeaths = sumD
+	end
+	R.Save(m)
+	return m
+end
+
+function R.OnEncounterStart(encounterID, encounterName, difficultyID, groupSize)
+	if not (cfg().enabled and cfg().raid) then return end
+	local instName, instType, _, _, _, _, _, instID = GetInstanceInfo()
+	if instType ~= "raid" then return end
+	pve.raid = {
+		id = encounterID, boss = readable(encounterName) and encounterName or nil,
+		diff = difficultyID, size = groupSize,
+		map = readable(instName) and instName or nil, mapID = instID,
+		startT = GetTime(), dmBefore = DamageMeterSessionSet(),
+	}
+end
+
+function R.RecordRaid(encounterID, encounterName, difficultyID, groupSize, success)
+	local st = pve.raid
+	pve.raid = nil
+	if not (cfg().enabled and cfg().raid) then return end
+	local instName, instType, _, _, _, _, _, instID = GetInstanceInfo()
+	if instType ~= "raid" and not st then return end
+	local killed = (success == 1 or success == true)
+	if not killed and not cfg().raidWipes then return end
+	local diff = difficultyID or (st and st.diff)
+	local bracket = RAID_DIFF[diff] or "raid"
+	local boss = (readable(encounterName) and encounterName ~= "" and encounterName) or (st and st.boss) or ("Boss " .. tostring(encounterID or "?"))
+	local mapName = (st and st.map) or (readable(instName) and instName) or "Raid"
+	local dur = st and st.startT and math.max(1, math.floor(GetTime() - st.startT + 0.5)) or nil
+	local box = Inbox()
+	local mySpec, myHero = CurrentHeroAndSpec(box.heroNames)
+	local players, guidToIdx, meIdx = CapturePvERoster(mySpec)
+	local m = {
+		t = time(), char = R.MyChar(), bracket = bracket, map = mapName, mapID = (st and st.mapID) or instID,
+		dur = dur, result = killed and "W" or "L",
+		spec = mySpec, hero = myHero, loadout = MyLoadout(),
+		me = meIdx, team = 0, boss = boss, players = players,
+	}
+	local ST = Enum and Enum.DamageMeterSessionType
+	R.AttachPvEDamageMeter(m, guidToIdx, st and st.dmBefore, ST and ST.Current)
+	local sumD = 0
+	for _, p in ipairs(players) do sumD = sumD + (p.deaths or 0) end
+	m.pveDeaths = sumD
+	R.Save(m)
+	return m
 end
 
 R.RATED = { ["2v2"] = true, ["3v3"] = true, shuffle = true, blitz = true, rbg = true }
@@ -1260,6 +1560,30 @@ function R:Init()
 		Reset()
 		state.matchDmBefore = R.Bracket() and DamageMeterSessionSet() or nil
 		if not IsShuffleMatch() then R.ResetShuffle() else R.OnShuffleState() end
+		if C_ChallengeMode and C_ChallengeMode.IsChallengeModeActive and C_ChallengeMode.IsChallengeModeActive() then
+			R.OnMPlusStart()
+		else
+			pve.mplus = nil
+		end
+	end)
+	ns:On("CHALLENGE_MODE_START", function() R.OnMPlusStart() end)
+	ns:On("CHALLENGE_MODE_COMPLETED", function()
+		if not (cfg().enabled and cfg().mplus) then return end
+		C_Timer.After(1.5, function()
+			local ok, err = pcall(R.RecordMPlus)
+			if not ok then ns.Error(err) end
+		end)
+	end)
+	ns:On("ENCOUNTER_START", function(_, id, name, diff, size)
+		local ok, err = pcall(R.OnEncounterStart, id, name, diff, size)
+		if not ok then ns.Error(err) end
+	end)
+	ns:On("ENCOUNTER_END", function(_, id, name, diff, size, success)
+		if not (cfg().enabled and cfg().raid) then pve.raid = nil return end
+		C_Timer.After(1.2, function()
+			local ok, err = pcall(R.RecordRaid, id, name, diff, size, success)
+			if not ok then ns.Error(err) end
+		end)
 	end)
 	ns:On("PVP_MATCH_COMPLETE", function()
 		if not cfg().enabled or state.done or state.pending then return end
@@ -1274,6 +1598,14 @@ function R:Init()
 		if shuffle.pendingSnap then TryShuffleSnapshot() end
 		if state.pending and not state.done and state.tries > 0 then TryRecord() end
 	end)
+	if _G.SetItemRef and not R.hookedLink then
+		R.hookedLink = true
+		hooksecurefunc("SetItemRef", function(link)
+			if ns.issecret(link) or type(link) ~= "string" then return end
+			local ts = link:match("^addon:StinkieUIMH:(%d+)$")
+			if ts then R.OpenMatch(tonumber(ts)) end
+		end)
+	end
 end
 
 ---------------------------------------------------------------------------
@@ -1281,7 +1613,7 @@ end
 ---------------------------------------------------------------------------
 StinkieUI_Shared = ns -- the history addon builds on Stinkie UI's widgets and fonts
 
-function R.Open(tab)
+function R.Open(tab, mode)
 	local load = (C_AddOns and C_AddOns.LoadAddOn) or LoadAddOn
 	if not (StinkieUI_History and StinkieUI_History.Toggle) then
 		local loaded, reason = load("StinkieUI_History")
@@ -1290,7 +1622,20 @@ function R.Open(tab)
 			return
 		end
 	end
-	if StinkieUI_History and StinkieUI_History.Toggle then StinkieUI_History.Toggle(tab) end
+	if StinkieUI_History and StinkieUI_History.Toggle then StinkieUI_History.Toggle(tab, mode) end
+end
+
+-- Opens the history window directly on a specific match's scoreboard (by epoch timestamp).
+function R.OpenMatch(timestamp)
+	local load = (C_AddOns and C_AddOns.LoadAddOn) or LoadAddOn
+	if not (StinkieUI_History and StinkieUI_History.OpenMatch) then
+		local loaded, reason = load("StinkieUI_History")
+		if not loaded then
+			ns:Print("Match History needs the StinkieUI_History addon folder next to StinkieUI (" .. tostring(reason) .. "). Enable it on the AddOns screen.")
+			return
+		end
+	end
+	if StinkieUI_History and StinkieUI_History.OpenMatch then StinkieUI_History.OpenMatch(timestamp) end
 end
 
 -- Loads the history addon (without opening the window) and imports Rated Tracker's matches
@@ -1308,11 +1653,15 @@ function R.Import()
 	StinkieUI_History.StartImport()
 end
 
-SLASH_STINKIEMH1 = "/mh"
-SLASH_STINKIEMH2 = "/matchhistory"
+SLASH_STINKIEMH1 = "/sh"
+SLASH_STINKIEMH2 = "/mh"
+SLASH_STINKIEMH3 = "/matchhistory"
 SlashCmdList.STINKIEMH = function(msg)
 	msg = strlower(strtrim(msg or ""))
 	if msg == "import" then R.Import() return end
+	if msg == "mplus" or msg == "m+" or msg == "mythic+" or msg == "keys" then R.Open("matches", "mplus") return end
+	if msg == "raid" or msg == "raids" or msg == "bosses" then R.Open("matches", "raid") return end
+	if msg == "pvp" then R.Open("matches", "pvp") return end
 	R.Open((msg == "stats" or msg == "charts") and msg or nil)
 end
 

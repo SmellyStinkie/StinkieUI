@@ -530,10 +530,10 @@ function Side:CreateRow(i)
 
 	-- teammates: their buffs, through the same container, so it keeps working in live matches
 	if not self.enemy then
-		row.DispelTint = ns.CreateDispelTint(row, health, c.width, c.height)
+		row.DispelTint = ns.CreateDispelTint(row, health, c.width, c.height, c.dispelAlpha)
 		ns.SetAuraUnit(row.DispelTint, nil)
 		row.DispelTint:Hide()
-		row.DispelBorder = ns.CreateDispelBorder(row, row, c.width, c.height)
+		row.DispelBorder = ns.CreateDispelBorder(row, row, c.width, c.height, false, c.dispelBorderThickness, c.dispelGlow)
 		ns.SetAuraUnit(row.DispelBorder, nil)
 		row.DispelBorder:Hide()
 		row.Buffs = ns.CreateAuraContainer(row, { { filter = BG.BuffFilter(c), max = c.buffMax } }, {
@@ -592,20 +592,10 @@ function Side:LayoutRow(row)
 	row.SpecText:SetJustifyH("LEFT")
 	self:PlaceName(row)
 
-	local hl = row.TargetHL
-	local px = ns.Pixel(row)
-	local t = math.max(1, c.targetThickness or 2) * px
-	local o = t + px -- outside the 1px black border
-	local tc = c.targetColor or { 1, 1, 1 }
-	hl:ClearAllPoints()
-	hl:SetPoint("TOPLEFT", row, "TOPLEFT", -o, o)
-	hl:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", o, -o)
-	local e = hl.edges
-	for k = 1, 4 do e[k]:SetColorTexture(tc[1], tc[2], tc[3], 1) end
-	e[1]:ClearAllPoints(); e[1]:SetPoint("TOPLEFT"); e[1]:SetPoint("TOPRIGHT"); e[1]:SetHeight(t)
-	e[2]:ClearAllPoints(); e[2]:SetPoint("BOTTOMLEFT"); e[2]:SetPoint("BOTTOMRIGHT"); e[2]:SetHeight(t)
-	e[3]:ClearAllPoints(); e[3]:SetPoint("TOPLEFT"); e[3]:SetPoint("BOTTOMLEFT"); e[3]:SetWidth(t)
-	e[4]:ClearAllPoints(); e[4]:SetPoint("TOPRIGHT"); e[4]:SetPoint("BOTTOMRIGHT"); e[4]:SetWidth(t)
+	ns.ApplyTargetBorder(row.TargetHL, row, c.targetColor or { 1, 1, 1 }, c.targetThickness or 2, c.targetAlpha or 1, c.targetGlow, true)
+	if not self.enemy and (row.DispelTint or row.DispelBorder) then
+		ns.StyleDispel(row.DispelTint, row.DispelBorder, c.width, c.height, c.dispelAlpha, c.dispelBorderThickness, c.dispelGlow)
+	end
 
 	-- carrier icon, then the debuff stack icon further out on the same side
 	local cs = c.height + 4
@@ -909,6 +899,7 @@ function Side:ShowPreview(on)
 		for _, row in ipairs(self.rows) do
 			row.preview = nil
 			if row.StackPreview then row.StackPreview:Hide() end
+			ns.SetDispelPreview(row)
 			self:UpdateBuffs(row)
 		end
 		return
@@ -935,6 +926,11 @@ function Side:ShowPreview(on)
 			if e.carrier then ns.ApplyCarrierStyle(row.Carrier.tex, ns.CARRIER_STYLE[e.carrier]) end
 			self:PreviewStacks(row, c.stacks and e.stacks)
 			self:UpdateBuffs(row)
+			if not self.enemy then
+				local sampleDispel = i == 1 and "Magic" or (i == 3 and "Curse" or nil)
+				ns.SetDispelPreview(row, row.Health, sampleDispel, c.dispelColor, c.dispelBorder,
+					c.dispelAlpha, c.dispelBorderThickness, c.dispelGlow)
+			end
 			row.TargetHL:SetAlpha((i == 2 and c.targetHighlight ~= false) and 1 or 0)
 			row:Show()
 		else

@@ -271,6 +271,10 @@ function UF.UpdateDispel(f)
 	end
 	sync(f.DispelTint, ucfg.dispelColor and true or false)
 	sync(f.DispelBorder, ucfg.dispelBorder and true or false)
+	if f.DispelTint or f.DispelBorder then
+		ns.SetDispelPreview(f, f.Health, ns.unlocked and "Magic" or nil, ucfg.dispelColor, ucfg.dispelBorder,
+			ucfg.dispelAlpha, ucfg.dispelBorderThickness, ucfg.dispelGlow)
+	end
 end
 
 function UF.UpdateAll(f)
@@ -718,8 +722,8 @@ function UF:Init()
 			if unit == "player" or unit == "target" or unit == "focus" then
 				local helpful = (unit == "target" or unit == "focus")
 				local totalH = cfg.height + ((cfg.showPower and cfg.powerHeight > 0) and (cfg.powerHeight + ns.Pixel(f)) or 0)
-				f.DispelTint = ns.CreateDispelTint(f, f.Health, cfg.width, cfg.height, nil, helpful)
-				f.DispelBorder = ns.CreateDispelBorder(f, f, cfg.width, totalH, helpful)
+				f.DispelTint = ns.CreateDispelTint(f, f.Health, cfg.width, cfg.height, cfg.dispelAlpha, helpful)
+				f.DispelBorder = ns.CreateDispelBorder(f, f, cfg.width, totalH, helpful, cfg.dispelBorderThickness, cfg.dispelGlow)
 			end
 			if unit == "player" then
 				local health = f.Health
@@ -777,12 +781,10 @@ function UF:Refresh()
 			f:SetScale(ns.db.scale)
 			UF.Layout(f, cfg)
 			ns:ApplyPoint(f, cfg.point)
-			if f.DispelTint then
-				ns.ResizeDispelTint(f.DispelTint, cfg.width, cfg.height)
-			end
-			if f.DispelBorder then
+			if f.DispelTint or f.DispelBorder then
 				local totalH = cfg.height + (UF.ShouldShowPower(f, cfg) and (cfg.powerHeight + ns.Pixel(f)) or 0)
-				ns.ResizeDispelTint(f.DispelBorder, cfg.width, totalH)
+				ns.StyleDispel(f.DispelTint, nil, cfg.width, cfg.height, cfg.dispelAlpha, cfg.dispelBorderThickness, cfg.dispelGlow)
+				ns.StyleDispel(nil, f.DispelBorder, cfg.width, totalH, cfg.dispelAlpha, cfg.dispelBorderThickness, cfg.dispelGlow)
 			end
 			UF.UpdateDispel(f)
 			if f.DruidMana then
@@ -849,7 +851,10 @@ function UF.Preview(unlocked)
 			bar:ForceUpdate()
 		end
 	end
-	for _, f in pairs(UF.frames) do each(f.Castbar) end
+	for _, f in pairs(UF.frames) do
+		each(f.Castbar)
+		UF.UpdateDispel(f)
+	end
 end
 
 ns:RegisterModule("UnitFrames", UF)

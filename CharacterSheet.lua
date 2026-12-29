@@ -936,6 +936,16 @@ local function SkinPanel(frame, inset)
 	end
 end
 
+local hookedIcons = setmetatable({}, { __mode = "k" })
+local zoomingIcon = setmetatable({}, { __mode = "k" })
+
+local function ZoomSlotIcon(icon)
+	if not icon then return end
+	zoomingIcon[icon] = true
+	icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+	zoomingIcon[icon] = nil
+end
+
 local function SkinSlot(button)
 	if not button then return end
 	local name = button:GetName()
@@ -949,13 +959,32 @@ local function SkinSlot(button)
 	end
 	local icon = button.icon or (name and _G[name .. "IconTexture"])
 	if icon then
-		icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+		ZoomSlotIcon(icon)
+		-- Blizzard's PaperDollItemSlotButton_Update / SetItemButtonTexture resets texcoords
+		-- when slots refresh on open, causing a brief zoom blip. Snap back synchronously.
+		if not hookedIcons[icon] then
+			hookedIcons[icon] = true
+			hooksecurefunc(icon, "SetTexCoord", function(self)
+				if not zoomingIcon[self] and cfg().enabled and cfg().flat then ZoomSlotIcon(self) end
+			end)
+			if icon.SetAtlas then
+				hooksecurefunc(icon, "SetAtlas", function(self)
+					if not zoomingIcon[self] and cfg().enabled and cfg().flat then ZoomSlotIcon(self) end
+				end)
+			end
+			if icon.SetTexture then
+				hooksecurefunc(icon, "SetTexture", function(self)
+					if not zoomingIcon[self] and cfg().enabled and cfg().flat then ZoomSlotIcon(self) end
+				end)
+			end
+		end
 	end
 	if not button.SUIEdge then
 		ns.CreateBackdrop(button, 0)
 		button.SUIEdge = true
 	end
 end
+CS.SkinSlot = SkinSlot
 
 -- quality-colored 1px border on a slot, gray when empty
 local function ColorSlotBorder(button, quality)
@@ -1291,7 +1320,21 @@ end
 
 -- Name (title bar) and "Level 90 Affliction Warlock" centered over the character, not over the
 -- whole window (which is wider than Blizzard's on the left for the gems and on the right).
-local TITLE_Y, LEVEL_Y = -13, -37 -- name down from the top of the window, level up to meet it
+function CS.ApplyTitleStyle(frame, unit)
+	local title = frame and frame.TitleContainer and frame.TitleContainer.TitleText
+	if not title then return end
+	local c = cfg()
+	if not c.enabled then return end
+	local style = c.titleStyle or { size = 15, outline = "OUTLINE", color = { 1, 1, 1 }, classColor = false }
+	ns.SetFont(title, style.size or 15, ns.OutlineFlags(style.outline or "OUTLINE"))
+	if style.classColor and unit then
+		local r, g, b = ns.UnitClassColor(unit)
+		title:SetTextColor(r, g, b)
+	else
+		local col = style.color or { 1, 1, 1 }
+		title:SetTextColor(col[1], col[2], col[3])
+	end
+end
 
 function CS.CenterHeader()
 	local cf, inset = _G.CharacterFrame, _G.CharacterFrame and _G.CharacterFrame.Inset
@@ -1299,6 +1342,10 @@ function CS.CenterHeader()
 	local title = cf and cf.TitleContainer and cf.TitleContainer.TitleText
 	local on = c.enabled and c.centerHeader and _G.PaperDollFrame and _G.PaperDollFrame:IsShown()
 	if not (cf and inset) then return end
+	CS.ApplyTitleStyle(cf, "player")
+	local size = (c.titleStyle and c.titleStyle.size) or 15
+	local titleY = -math.max(4, math.min(13, math.floor(20 - size * 0.6)))
+	local levelY = titleY - size - 8
 	local ix = inset:GetCenter()
 	local level = _G.CharacterLevelText
 	if title then
@@ -1306,7 +1353,7 @@ function CS.CenterHeader()
 		local cx = container:GetCenter()
 		title:ClearAllPoints()
 		if on and ix and cx then
-			title:SetPoint("TOP", container, "TOP", ix - cx, TITLE_Y)
+			title:SetPoint("TOP", container, "TOP", ix - cx, titleY)
 			title:SetWidth(math.max(60, inset:GetWidth() - 8))
 		else
 			title:SetPoint("TOP", 0, -5); title:SetPoint("LEFT"); title:SetPoint("RIGHT")
@@ -1316,7 +1363,7 @@ function CS.CenterHeader()
 		local fx = _G.PaperDollFrame:GetCenter()
 		if fx then
 			level:ClearAllPoints()
-			level:SetPoint("CENTER", _G.PaperDollFrame, "TOP", ix - fx, LEVEL_Y)
+			level:SetPoint("CENTER", _G.PaperDollFrame, "TOP", ix - fx, levelY)
 		end
 	end
 end
@@ -1398,13 +1445,17 @@ end
 local function HookInspect()
 	if CS.inspectHooked or not _G.InspectPaperDollItemSlotButton_Update then return end
 	CS.inspectHooked = true
-	hooksecurefunc("InspectPaperDollItemSlotButton_Update", function()
-		if cfg().inspect and _G.InspectFrame and _G.InspectFrame.unit then Queue("Inspect", _G.InspectFrame.unit) end
+	hooksecurefunc("InspectPaperDollItemSlotButton_Update", function(self)
+		if cfg().inspect then
+			if cfg().enabled and cfg().flat and self then SkinSlot(self) end
+			if _G.InspectFrame and _G.InspectFrame.unit then Queue("Inspect", _G.InspectFrame.unit) end
+		end
 	end)
 	local function OnShow()
 		if cfg().inspect then
 			ApplyBackground(_G.InspectModelFrame)
 			CS.ApplySkin("Inspect")
+			CS.ApplyTitleStyle(_G.InspectFrame, _G.InspectFrame and _G.InspectFrame.unit)
 			CS.ApplyScale()
 			CS.ApplyLayout()
 		end
@@ -1424,7 +1475,12 @@ function CS:Init()
 		hooksecurefunc("PaperDollFrame_SetLevel", function() if cfg().enabled and cfg().centerHeader then CS.CenterHeader() end end)
 	end
 	if _G.PaperDollItemSlotButton_Update then
-		hooksecurefunc("PaperDollItemSlotButton_Update", function() if cfg().enabled then Queue("Character", "player") end end)
+		hooksecurefunc("PaperDollItemSlotButton_Update", function(self)
+			if cfg().enabled then
+				if cfg().flat and self then SkinSlot(self) end
+				Queue("Character", "player")
+			end
+		end)
 	end
 	if _G.PaperDollFrame_UpdateStats then
 		hooksecurefunc("PaperDollFrame_UpdateStats", function()
@@ -1446,6 +1502,7 @@ function CS:Init()
 			-- again once the window has its final size (the dark panes follow the character area)
 			C_Timer.After(0, function() if _G.PaperDollFrame:IsShown() then ApplyBackground(_G.CharacterModelScene) end end)
 			CS.ApplySkin("Character")
+			CS.ApplyTitleStyle(_G.CharacterFrame, "player")
 			CS.ApplyScale()
 			CS.ApplyLayout()
 			Queue("Character", "player")
@@ -1472,6 +1529,8 @@ function CS:Init()
 	end)
 	ns:On("ADDON_LOADED", function(_, name) if name == "Blizzard_InspectUI" then HookInspect(); CS.ApplyScale() end end)
 	HookInspect()
+	if c.enabled and c.flat then EachSlot("Character", function(b) SkinSlot(b) end) end
+	CS.ApplyTitleStyle(_G.CharacterFrame, "player")
 	CS.ApplyScale()
 end
 
@@ -1480,6 +1539,8 @@ function CS:Refresh()
 	CS.ApplyScale()
 	CS.ApplyLayout()
 	CS.ApplySkin()
+	CS.CenterHeader()
+	if _G.InspectFrame and cfg().inspect then CS.ApplyTitleStyle(_G.InspectFrame, _G.InspectFrame.unit) end
 	if _G.CharacterModelScene then ApplyBackground(_G.CharacterModelScene) end
 	if _G.InspectModelFrame and cfg().inspect then ApplyBackground(_G.InspectModelFrame) end
 	if _G.PaperDollFrame and _G.PaperDollFrame:IsShown() then Queue("Character", "player") end

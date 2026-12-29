@@ -12,6 +12,7 @@ local function dcfg() return ns.db.misc.decor end
 local function qcfg() return ns.db.misc.quickBuy end
 local function acfg() return ns.db.misc.auto end
 local function tpcfg() return ns.db.misc.mplusTeleport end
+local function rcfg() return ns.db.misc.reminders end
 
 ---------------------------------------------------------------------------
 -- GCD History
@@ -419,6 +420,27 @@ local BANK_REFUND_POPUPS = {
 	ACCOUNT_BANK_DEPOSIT_ALL_NO_REFUND_CONFIRM = true,
 }
 
+-- Destroying higher-quality items asks you to type DELETE. Pre-fill the box without clicking confirm.
+local DELETE_POPUPS = {
+	DELETE_GOOD_ITEM = true,
+	DELETE_GOOD_QUEST_ITEM = true,
+}
+
+function MISC.OnDeletePopup(which)
+	if not (acfg().autoFillDelete and DELETE_POPUPS[which]) then return false end
+	for i = 1, 4 do
+		local f = _G["StaticPopup" .. i]
+		if f and f:IsShown() and f.which == which then
+			local eb = f.editBox or _G["StaticPopup" .. i .. "EditBox"]
+			if eb and eb.SetText then
+				eb:SetText(DELETE_ITEM_CONFIRM_STRING or "DELETE")
+				return true
+			end
+		end
+	end
+	return false
+end
+
 -- Answers that popup with "yes": does the deposit the popup was asking about, then closes it.
 -- data is what Blizzard gave the popup: the item, and the bank slot it was dropped on (if any).
 function MISC.OnBankPopup(which, data)
@@ -449,6 +471,7 @@ function MISC.OnBankPopup(which, data)
 end
 
 function MISC.OnPopup(which, data)
+	if DELETE_POPUPS[which] then MISC.OnDeletePopup(which) return end
 	if BANK_REFUND_POPUPS[which] then MISC.OnBankPopup(which, data) return end
 	if not CONFIRM_POPUPS[which] then return end
 	local c, q = dcfg(), qcfg()
@@ -911,6 +934,153 @@ function MISC.ApplyBlitzAssist()
 	end)
 end
 
+---------------------------------------------------------------------------
+-- Faster auto-loot, max camera zoom, skip cinematics, block duels and
+-- auto-accept invites from friends & guildmates. Each is off by default.
+---------------------------------------------------------------------------
+local lastLootAt = 0
+function MISC.ResetLootTimer() lastLootAt = 0 end
+
+function MISC.OnLootReady()
+	if not acfg().fastLoot then return false end
+	local auto = (GetCVarBool and GetCVarBool("autoLootDefault")) and true or false
+	local mod = (IsModifiedClick and IsModifiedClick("AUTOLOOTTOGGLE")) and true or false
+	if auto == mod then return false end
+	local now = GetTime()
+	if now - lastLootAt < 0.1 then return false end
+	lastLootAt = now
+	local n = GetNumLootItems and GetNumLootItems() or 0
+	if n <= 0 then return false end
+	for i = n, 1, -1 do
+		if LootSlot then pcall(LootSlot, i) end
+	end
+	return true
+end
+
+local bagSortHooked = setmetatable({}, { __mode = "k" })
+
+local function BagSortButtons()
+	local list, seen = {}, {}
+	local function add(b)
+		if b and not seen[b] then seen[b] = true; list[#list + 1] = b end
+	end
+	add(_G.BagItemAutoSortButton)
+	add(_G.ContainerFrameCombinedBags and _G.ContainerFrameCombinedBags.AutoSortButton)
+	return list
+end
+
+function MISC.ApplyHideBagSort()
+	local hide = acfg().hideBagSort and true or false
+	for _, btn in ipairs(BagSortButtons()) do
+		if btn.SetAlpha then btn:SetAlpha(hide and 0 or 1) end
+		if btn.EnableMouse and not (InCombatLockdown and InCombatLockdown()) then
+			btn:EnableMouse(not hide)
+		end
+		if not bagSortHooked[btn] then
+			bagSortHooked[btn] = true
+			if btn.HookScript then
+				btn:HookScript("OnShow", function()
+					if acfg().hideBagSort then
+						if btn.SetAlpha then btn:SetAlpha(0) end
+						if btn.EnableMouse and not (InCombatLockdown and InCombatLockdown()) then btn:EnableMouse(false) end
+					end
+				end)
+			end
+		end
+	end
+end
+
+function MISC.ApplyCameraZoom()
+	local v = tonumber(acfg().cameraZoom) or 0
+	local set = (C_CVar and C_CVar.SetCVar) or SetCVar
+	local get = (C_CVar and C_CVar.GetCVar) or GetCVar
+	if not set then return end
+	if v > 0 then
+		if MISC.origCameraZoom == nil and get then
+			MISC.origCameraZoom = get("cameraDistanceMaxZoomFactor") or "1.9"
+		end
+		if ns.Modules and ns.Modules.Remember then
+			ns.Modules.Remember("misc", "cameraDistanceMaxZoomFactor")
+		end
+		v = math.max(1, math.min(2.6, v))
+		pcall(set, "cameraDistanceMaxZoomFactor", string.format("%.2f", v))
+		MISC.cameraZoomSet = true
+	elseif MISC.cameraZoomSet then
+		pcall(set, "cameraDistanceMaxZoomFactor", tostring(MISC.origCameraZoom or "1.9"))
+		MISC.cameraZoomSet = nil
+	end
+end
+
+function MISC.OnCinematic()
+	if not acfg().skipCinematics or (IsShiftKeyDown and IsShiftKeyDown()) then return false end
+	if StopCinematic then pcall(StopCinematic) end
+	Say("Skipped cinematic (hold Shift to watch).")
+	return true
+end
+
+function MISC.OnMovie()
+	if not acfg().skipCinematics or (IsShiftKeyDown and IsShiftKeyDown()) then return false end
+	local mf = _G.MovieFrame
+	if mf and mf.StopMovie then pcall(mf.StopMovie, mf) end
+	Say("Skipped movie (hold Shift to watch).")
+	return true
+end
+
+function MISC.OnDuel(event, sender)
+	if not acfg().blockDuels then return false end
+	if CancelDuel then pcall(CancelDuel) end
+	if type(StaticPopup_Hide) == "function" then
+		pcall(StaticPopup_Hide, event == "DUEL_TO_THE_DEATH_REQUESTED" and "DUEL_TO_THE_DEATH_REQUESTED" or "DUEL_REQUESTED")
+	end
+	if not issecret(sender) and type(sender) == "string" and sender ~= "" then
+		Say("Declined duel from " .. sender .. ".")
+	end
+	return true
+end
+
+function MISC.IsFriendOrGuild(sender, guid)
+	if type(guid) == "string" and not issecret(guid) and guid ~= "" then
+		if C_BattleNet and C_BattleNet.GetAccountInfoByGUID then
+			local ok, info = pcall(C_BattleNet.GetAccountInfoByGUID, guid)
+			if ok and info then return true end
+		end
+		if C_FriendList and C_FriendList.IsFriend then
+			local ok, isF = pcall(C_FriendList.IsFriend, guid)
+			if ok and isF then return true end
+		end
+		if IsGuildMember then
+			local ok, isG = pcall(IsGuildMember, guid)
+			if ok and isG then return true end
+		end
+	end
+	if type(sender) == "string" and not issecret(sender) and sender ~= "" then
+		if C_FriendList and C_FriendList.GetFriendInfo then
+			local ok, info = pcall(C_FriendList.GetFriendInfo, sender)
+			if ok and info then return true end
+			local short = sender:match("^([^%-]+)")
+			if short and short ~= sender then
+				local ok2, info2 = pcall(C_FriendList.GetFriendInfo, short)
+				if ok2 and info2 then return true end
+			end
+		end
+	end
+	return false
+end
+
+function MISC.OnPartyInvite(_, sender, _, _, _, _, _, inviterGUID)
+	if not acfg().autoAcceptInvites then return false end
+	if (IsInGroup and IsInGroup()) or (IsInRaid and IsInRaid()) then return false end
+	if not MISC.IsFriendOrGuild(sender, inviterGUID) then return false end
+	if AcceptGroup then pcall(AcceptGroup) end
+	if type(StaticPopup_Hide) == "function" then
+		pcall(StaticPopup_Hide, "PARTY_INVITE")
+		pcall(StaticPopup_Hide, "PARTY_INVITE_XREALM")
+	end
+	local who = (not issecret(sender) and type(sender) == "string" and sender ~= "") and sender or "a friend"
+	Say("Accepted group invite from " .. who .. ".")
+	return true
+end
+
 local function InitAuto()
 	ns:On("GOSSIP_SHOW", MISC.OnGossip)
 	ns:On("QUEST_GREETING", MISC.OnQuestGreeting)
@@ -919,14 +1089,29 @@ local function InitAuto()
 	ns:On("QUEST_COMPLETE", MISC.OnQuestComplete)
 	ns:On("MERCHANT_SHOW", MISC.OnMerchant)
 	ns:On("PLAYER_DEAD", MISC.OnDead)
+	ns:On("LOOT_READY", MISC.OnLootReady)
+	ns:On("CINEMATIC_START", MISC.OnCinematic)
+	ns:On("PLAY_MOVIE", MISC.OnMovie)
+	ns:On("DUEL_REQUESTED", MISC.OnDuel)
+	ns:On("DUEL_TO_THE_DEATH_REQUESTED", MISC.OnDuel)
+	ns:On("PARTY_INVITE_REQUEST", MISC.OnPartyInvite)
 	ns:On("PLAYER_ENTERING_WORLD", function()
 		if not IsBlitzMatch() then MISC.blitzAssistDone = nil end
 		MISC.ApplyBlitzAssist()
+		MISC.ApplyCameraZoom()
 	end)
 	ns:On("GROUP_ROSTER_UPDATE", MISC.ApplyBlitzAssist)
 	ns:On("PARTY_LEADER_CHANGED", MISC.ApplyBlitzAssist)
 	ns:On("PVP_MATCH_STATE_CHANGED", MISC.ApplyBlitzAssist)
 	MISC.ApplyHideErrors()
+	MISC.ApplyHideBagSort()
+	MISC.ApplyCameraZoom()
+	for _, name in ipairs({ "ContainerFrameCombinedBags", "ContainerFrame1" }) do
+		local f = _G[name]
+		if f and f.HookScript then
+			f:HookScript("OnShow", function() if acfg().hideBagSort then MISC.ApplyHideBagSort() end end)
+		end
+	end
 end
 
 ---------------------------------------------------------------------------
@@ -1692,6 +1877,449 @@ local function InitMPlusTeleport()
 end
 
 ---------------------------------------------------------------------------
+-- Mythic+ QoL: Auto-insert keystone & !keys chat responder (both off by default)
+---------------------------------------------------------------------------
+function MISC.FindOwnedKeystone()
+	if C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerItemID then
+		local maxBag = tonumber(NUM_BAG_SLOTS) or 4
+		for bag = 0, maxBag do
+			local okN, slots = pcall(C_Container.GetContainerNumSlots, bag)
+			if okN and type(slots) == "number" then
+				for slot = 1, slots do
+					local okI, itemID = pcall(C_Container.GetContainerItemID, bag, slot)
+					if okI and itemID and not issecret(itemID) then
+						local isKey = false
+						if C_Item and C_Item.IsItemKeystoneByID then
+							local okK, res = pcall(C_Item.IsItemKeystoneByID, itemID)
+							isKey = okK and res == true
+						end
+						if isKey then
+							local okL, link = pcall(C_Container.GetContainerItemLink, bag, slot)
+							return bag, slot, (okL and not issecret(link)) and link or nil
+						end
+					end
+				end
+			end
+		end
+	end
+	-- fallback text if bag scan didn't find a link (e.g. API-only environments)
+	if C_MythicPlus and C_MythicPlus.GetOwnedKeystoneChallengeMapID and C_MythicPlus.GetOwnedKeystoneLevel then
+		local okM, mapID = pcall(C_MythicPlus.GetOwnedKeystoneChallengeMapID)
+		local okL, lvl = pcall(C_MythicPlus.GetOwnedKeystoneLevel)
+		if okM and okL and mapID and lvl and not issecret(mapID) and not issecret(lvl) and lvl > 0 then
+			local name = C_ChallengeMode and C_ChallengeMode.GetMapUIInfo and select(1, C_ChallengeMode.GetMapUIInfo(mapID))
+			if name and not issecret(name) then
+				return nil, nil, string.format("Keystone: +%d %s", lvl, name)
+			end
+		end
+	end
+	return nil, nil, nil
+end
+
+function MISC.TrySlotKeystone()
+	if ns.IS_FOREVER or not acfg().autoKeystone then return false end
+	if not (C_ChallengeMode and C_ChallengeMode.SlotKeystone and C_Container and C_Container.PickupContainerItem) then return false end
+	if C_ChallengeMode.HasSlottedKeystone then
+		local ok, slotted = pcall(C_ChallengeMode.HasSlottedKeystone)
+		if ok and slotted then return false end
+	end
+	local bag, slot = MISC.FindOwnedKeystone()
+	if not (bag and slot) then return false end
+	C_Container.PickupContainerItem(bag, slot)
+	C_ChallengeMode.SlotKeystone()
+	return true
+end
+
+local KEYS_CHANNEL = {
+	CHAT_MSG_PARTY = "PARTY",
+	CHAT_MSG_PARTY_LEADER = "PARTY",
+	CHAT_MSG_GUILD = "GUILD",
+	CHAT_MSG_INSTANCE_CHAT = "INSTANCE_CHAT",
+	CHAT_MSG_INSTANCE_CHAT_LEADER = "INSTANCE_CHAT",
+}
+local lastKeysReply = {}
+
+function MISC.ResetKeysCooldown()
+	wipe(lastKeysReply)
+end
+
+function MISC.OnKeysChat(event, msg)
+	if ns.IS_FOREVER or not acfg().keysResponder then return false end
+	local chatType = KEYS_CHANNEL[event]
+	if not chatType or issecret(msg) or type(msg) ~= "string" then return false end
+	if not msg:lower():match("^%s*!keys%s*$") then return false end
+	local now = GetTime()
+	if lastKeysReply[chatType] and (now - lastKeysReply[chatType]) < 5 then return false end
+	local _, _, link = MISC.FindOwnedKeystone()
+	if not link or link == "" then return false end
+	local send = C_ChatInfo and C_ChatInfo.SendChatMessage
+	if not send then return false end
+	lastKeysReply[chatType] = now
+	pcall(send, link, chatType)
+	return true
+end
+
+local function InitMPlusQoL()
+	if ns.IS_FOREVER then return end
+	ns:On("CHALLENGE_MODE_KEYSTONE_RECEPTABLE_OPEN", function()
+		pcall(MISC.TrySlotKeystone)
+	end)
+	for ev in pairs(KEYS_CHANNEL) do
+		ns:On(ev, function(event, msg)
+			pcall(MISC.OnKeysChat, event, msg)
+		end)
+	end
+end
+
+---------------------------------------------------------------------------
+-- Out-of-combat Reminders (all off by default, zero combat CPU):
+--   * Missing Pet (before PvP/arena gates open, or inside dungeons/M+/raids;
+--     no passive pet warning)
+--   * Missing Group Buffs strip (Mythic+ and Raid ONLY — never arena or PvP)
+--   * Soulstone reminder (Raid ONLY, Warlocks only)
+---------------------------------------------------------------------------
+local REM = {}
+ns.Reminders = REM
+
+local PREP_BUFFS = { 32727, 32728, 44521 } -- Arena Preparation / Preparation
+local GRIMOIRE_SACRIFICE_SPELL = 108503
+local GRIMOIRE_SACRIFICE_BUFF = 196099
+local SOULSTONE_BUFF = 20707
+
+local GROUP_BUFFS = {
+	{ class = "PRIEST", name = "Power Word: Fortitude", icon = 135987, spells = { 21562 } },
+	{ class = "MAGE", name = "Arcane Intellect", icon = 135932, spells = { 1459 } },
+	{ class = "DRUID", name = "Mark of the Wild", icon = 136078, spells = { 1126 } },
+	{ class = "WARRIOR", name = "Battle Shout", icon = 132333, spells = { 6673 } },
+	{ class = "SHAMAN", name = "Skyfury", icon = 4630367, spells = { 462854 } },
+	{ class = "EVOKER", name = "Blessing of the Bronze", icon = 4622448,
+		spells = { 381732, 381741, 381746, 381748, 381749, 381750, 381751, 381752, 381753, 381754, 381756, 381757, 381758 } },
+}
+REM.GROUP_BUFFS = GROUP_BUFFS
+
+local function HasAnyAura(unit, spellIDs)
+	local getAura = C_UnitAuras and C_UnitAuras.GetUnitAuraBySpellID
+	if not getAura then return false end
+	for _, id in ipairs(spellIDs) do
+		local ok, aura = pcall(getAura, unit, id)
+		if ok and aura ~= nil then return true end
+	end
+	return false
+end
+
+local function PlayerSpecID()
+	local getSpec = (C_SpecializationInfo and C_SpecializationInfo.GetSpecialization) or _G.GetSpecialization
+	local getInfo = (C_SpecializationInfo and C_SpecializationInfo.GetSpecializationInfo) or _G.GetSpecializationInfo
+	if not (getSpec and getInfo) then return nil end
+	local ok, idx = pcall(getSpec)
+	if not (ok and type(idx) == "number" and idx > 0) then return nil end
+	local ok2, specID = pcall(getInfo, idx)
+	return (ok2 and type(specID) == "number" and specID > 0) and specID or nil
+end
+
+function REM.BeforePvPGates()
+	local _, kind = IsInInstance()
+	if kind ~= "arena" and kind ~= "pvp" then return false end
+	if HasAnyAura("player", PREP_BUFFS) then return true end
+	local state = C_PvP and C_PvP.GetActiveMatchState and C_PvP.GetActiveMatchState()
+	local MS = Enum and Enum.PvPMatchState
+	if state and MS and (state == MS.Inactive or state == MS.StartUp or state == MS.Waiting) then
+		return true
+	end
+	return false
+end
+
+function REM.InMPlusOrRaid()
+	local _, kind, diffID
+	if GetInstanceInfo then _, kind, diffID = GetInstanceInfo() end
+	if not kind then _, kind = IsInInstance() end
+	if kind == "arena" or kind == "pvp" then return false end
+	if kind == "raid" then return true end
+	if kind == "party" then
+		local activeMPlus = C_ChallengeMode and C_ChallengeMode.IsChallengeModeActive and C_ChallengeMode.IsChallengeModeActive()
+		if activeMPlus or diffID == 8 or diffID == 23 then return true end
+	end
+	return false
+end
+
+local function HasSpell(spellID)
+	if C_SpellBook and C_SpellBook.IsSpellKnown then
+		local ok, known = pcall(C_SpellBook.IsSpellKnown, spellID)
+		if ok and known then return true end
+	end
+	if IsPlayerSpell then
+		local ok, known = pcall(IsPlayerSpell, spellID)
+		if ok and known then return true end
+	end
+	if IsSpellKnown then
+		local ok, known = pcall(IsSpellKnown, spellID)
+		if ok and known then return true end
+	end
+	return false
+end
+
+function REM.HasGrimoireOfSacrifice()
+	local _, cls = UnitClass("player")
+	if issecret(cls) or cls ~= "WARLOCK" then return false end
+	return HasSpell(GRIMOIRE_SACRIFICE_SPELL)
+end
+
+function REM.NeedsPet()
+	local _, cls = UnitClass("player")
+	if issecret(cls) then return false end
+	if cls == "WARLOCK" then
+		if HasSpell(GRIMOIRE_SACRIFICE_SPELL) or HasAnyAura("player", { GRIMOIRE_SACRIFICE_BUFF }) then return false end
+		return true
+	end
+	if cls == "HUNTER" then
+		local spec = PlayerSpecID()
+		if spec == 254 then return false end -- Marksmanship (petless)
+		return true
+	end
+	if cls == "DEATHKNIGHT" then
+		return PlayerSpecID() == 252 -- Unholy
+	end
+	return false
+end
+
+function REM.MissingPetMode()
+	if not rcfg().missingPet then return nil end
+	if UnitAffectingCombat("player") or (UnitIsDeadOrGhost and UnitIsDeadOrGhost("player")) then return nil end
+	if (IsMounted and IsMounted()) or (UnitInVehicle and UnitInVehicle("player")) or (UnitOnTaxi and UnitOnTaxi("player")) then return nil end
+	local _, kind = IsInInstance()
+	local validPlace = (kind == "party" or kind == "raid") or REM.BeforePvPGates()
+	if not validPlace then return nil end
+	if REM.HasGrimoireOfSacrifice() then
+		if HasAnyAura("player", { GRIMOIRE_SACRIFICE_BUFF }) then return nil end
+		return "sac"
+	end
+	if not REM.NeedsPet() then return nil end
+	local hasPet = UnitExists("pet") and not (UnitIsDead and UnitIsDead("pet"))
+	return (not hasPet) and "pet" or nil
+end
+
+function REM.ShouldShowMissingPet()
+	return REM.MissingPetMode() ~= nil
+end
+
+local function GroupUnits()
+	local units = { "player" }
+	if IsInRaid and IsInRaid() then
+		local n = GetNumGroupMembers and GetNumGroupMembers() or 0
+		units = {}
+		for i = 1, n do units[#units + 1] = "raid" .. i end
+	elseif IsInGroup and IsInGroup() then
+		local n = (GetNumSubgroupMembers and GetNumSubgroupMembers()) or ((GetNumGroupMembers and GetNumGroupMembers() or 1) - 1)
+		for i = 1, n do units[#units + 1] = "party" .. i end
+	end
+	return units
+end
+
+function REM.MissingGroupBuffs()
+	if not rcfg().missingBuffs then return {} end
+	if UnitAffectingCombat("player") or (UnitIsDeadOrGhost and UnitIsDeadOrGhost("player")) then return {} end
+	if not REM.InMPlusOrRaid() then return {} end
+	local units = GroupUnits()
+	local classesPresent = {}
+	local aliveUnits = {}
+	for _, u in ipairs(units) do
+		if UnitExists(u) and (not UnitIsConnected or UnitIsConnected(u)) and not (UnitIsDeadOrGhost and UnitIsDeadOrGhost(u)) then
+			local _, cls = UnitClass(u)
+			if not issecret(cls) and cls then classesPresent[cls] = true end
+			aliveUnits[#aliveUnits + 1] = u
+		end
+	end
+	local missing = {}
+	for _, b in ipairs(GROUP_BUFFS) do
+		if classesPresent[b.class] then
+			local count = 0
+			for _, u in ipairs(aliveUnits) do
+				if not HasAnyAura(u, b.spells) then count = count + 1 end
+			end
+			if count > 0 then
+				missing[#missing + 1] = { name = b.name, icon = b.icon, missingCount = count }
+			end
+		end
+	end
+	return missing
+end
+
+function REM.ShouldShowSoulstone()
+	if not rcfg().soulstoneRaid then return false end
+	if UnitAffectingCombat("player") or (UnitIsDeadOrGhost and UnitIsDeadOrGhost("player")) then return false end
+	local _, kind = IsInInstance()
+	if kind ~= "raid" then return false end
+	local _, cls = UnitClass("player")
+	if issecret(cls) or cls ~= "WARLOCK" then return false end
+	for _, u in ipairs(GroupUnits()) do
+		if UnitExists(u) and HasAnyAura(u, { SOULSTONE_BUFF }) then return false end
+	end
+	return true
+end
+
+local function CreateAlertBox(name, moverKey, moverLabel, pointKey, iconTex, borderCol)
+	local f = CreateFrame("Frame", name, UIParent)
+	f:SetFrameStrata("HIGH")
+	f:SetSize(220, 44)
+	f.icon = f:CreateTexture(nil, "ARTWORK")
+	f.icon:SetPoint("LEFT", 0, 0)
+	f.icon:SetTexture(iconTex)
+	ns.ZoomIcon(f.icon)
+	f.iconBox = CreateFrame("Frame", nil, f)
+	f.iconBox:SetAllPoints(f.icon)
+	ns.CreateBackdrop(f.iconBox, 0)
+	ns.SetBorderColor(f.iconBox, borderCol[1], borderCol[2], borderCol[3], 1)
+	f.text = f:CreateFontString(nil, "OVERLAY")
+	f.text:SetPoint("LEFT", f.icon, "RIGHT", 8, 0)
+	f.text:SetJustifyH("LEFT")
+	ns:RegisterMover(moverKey, f, moverLabel,
+		function() return rcfg()[pointKey] end,
+		function(p) rcfg()[pointKey] = p end)
+	f:Hide()
+	return f
+end
+
+local function LayoutAlertBox(f, sz, txt, style, point)
+	f.icon:SetSize(sz, sz)
+	ns.ApplyText(f.text, style)
+	f.text:SetText(txt)
+	local fontSize = (style and style.size) or 18
+	local tw = f.text.GetStringWidth and f.text:GetStringWidth() or 0
+	if issecret(tw) or type(tw) ~= "number" or tw <= 0 then
+		tw = fontSize * math.max(4, #txt) * 0.55
+	end
+	local gap = 8
+	f:SetSize(math.ceil(sz + gap + tw), math.ceil(math.max(sz, fontSize + 6)))
+	ns:ApplyPoint(f, point)
+end
+
+function REM.Update()
+	local c = rcfg()
+	if REM.petFrame then
+		local f = REM.petFrame
+		local sz = c.missingPetSize or 40
+		local mode = REM.MissingPetMode()
+		local useSac = (mode == "sac") or (REM.testing and c.missingPet and REM.HasGrimoireOfSacrifice())
+		local txt
+		if useSac then
+			txt = (c.missingPetSacText and c.missingPetSacText ~= "") and c.missingPetSacText or "SAC A PET!"
+			local sacIcon = (C_Spell and C_Spell.GetSpellTexture and C_Spell.GetSpellTexture(GRIMOIRE_SACRIFICE_SPELL)) or 538443
+			f.icon:SetTexture(sacIcon)
+		else
+			txt = (c.missingPetText and c.missingPetText ~= "") and c.missingPetText or "PET MISSING!"
+			f.icon:SetTexture(132161)
+		end
+		ns.ZoomIcon(f.icon)
+		LayoutAlertBox(f, sz, txt, c.missingPetTextStyle, c.missingPetPoint)
+		f.SUIActive = c.missingPet and true or false
+		local show = (REM.testing and c.missingPet) or (mode ~= nil)
+		f:SetShown(show and true or false)
+	end
+	if REM.buffFrame then
+		local f = REM.buffFrame
+		local sz = c.missingBuffsSize or 36
+		local list
+		if REM.testing and c.missingBuffs then
+			list = {
+				{ name = GROUP_BUFFS[1].name, icon = GROUP_BUFFS[1].icon, missingCount = 2 },
+				{ name = GROUP_BUFFS[2].name, icon = GROUP_BUFFS[2].icon, missingCount = 1 },
+				{ name = GROUP_BUFFS[3].name, icon = GROUP_BUFFS[3].icon, missingCount = 3 },
+			}
+		else
+			list = REM.MissingGroupBuffs()
+		end
+		f.icons = f.icons or {}
+		local gap = 4
+		for i, item in ipairs(list) do
+			local b = f.icons[i]
+			if not b then
+				b = CreateFrame("Frame", nil, f)
+				b.tex = b:CreateTexture(nil, "ARTWORK")
+				b.tex:SetAllPoints()
+				ns.CreateBackdrop(b, 0)
+				ns.SetBorderColor(b, 0.95, 0.25, 0.25, 1)
+				b:EnableMouse(true)
+				b:SetScript("OnEnter", function(self)
+					if not self.buffInfo then return end
+					GameTooltip:SetOwner(self, "ANCHOR_TOP")
+					GameTooltip:SetText("Missing: " .. self.buffInfo.name, 1, 0.35, 0.35)
+					GameTooltip:AddLine(self.buffInfo.missingCount .. " group member" .. (self.buffInfo.missingCount == 1 and "" or "s") .. " missing this buff", 0.9, 0.9, 0.9)
+					GameTooltip:Show()
+				end)
+				b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+				f.icons[i] = b
+			end
+			b:SetSize(sz, sz)
+			b.tex:SetTexture(item.icon)
+			ns.ZoomIcon(b.tex)
+			b.buffInfo = item
+			b:ClearAllPoints()
+			b:SetPoint("LEFT", f, "LEFT", (i - 1) * (sz + gap), 0)
+			b:Show()
+		end
+		for i = #list + 1, #f.icons do f.icons[i]:Hide() end
+		local n = math.max(1, #list)
+		f:SetSize(n * sz + (n - 1) * gap, sz)
+		ns:ApplyPoint(f, c.missingBuffsPoint)
+		f.SUIActive = c.missingBuffs and true or false
+		f:SetShown(#list > 0)
+	end
+	if REM.ssFrame then
+		local f = REM.ssFrame
+		local sz = c.soulstoneSize or 36
+		local txt = (c.soulstoneText and c.soulstoneText ~= "") and c.soulstoneText or "SOULSTONE A HEALER!"
+		LayoutAlertBox(f, sz, txt, c.soulstoneTextStyle, c.soulstonePoint)
+		f.SUIActive = c.soulstoneRaid and true or false
+		local show = (REM.testing and c.soulstoneRaid) or REM.ShouldShowSoulstone()
+		f:SetShown(show and true or false)
+	end
+end
+
+function REM.SetTestMode(on)
+	REM.testing = on and true or false
+	REM.Update()
+end
+
+local remQueued = false
+local function QueueReminders()
+	if remQueued then return end
+	remQueued = true
+	C_Timer.After(0.25, function()
+		remQueued = false
+		pcall(REM.Update)
+	end)
+end
+
+local function InitReminders()
+	REM.petFrame = CreateAlertBox("StinkieUI_MissingPet", "missingPet", "Missing Pet", "missingPetPoint", 132161, { 1, 0.25, 0.25 })
+	REM.buffFrame = CreateFrame("Frame", "StinkieUI_MissingBuffs", UIParent)
+	REM.buffFrame:SetFrameStrata("HIGH")
+	REM.buffFrame:SetSize(120, 36)
+	ns:RegisterMover("missingBuffs", REM.buffFrame, "Missing Group Buffs",
+		function() return rcfg().missingBuffsPoint end,
+		function(p) rcfg().missingBuffsPoint = p end)
+	REM.buffFrame:Hide()
+	REM.ssFrame = CreateAlertBox("StinkieUI_SoulstoneRaid", "soulstoneRaid", "Raid Soulstone", "soulstonePoint", 136210, { 0.72, 0.45, 1.00 })
+
+	for _, ev in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
+		"UNIT_PET", "GROUP_ROSTER_UPDATE", "PVP_MATCH_STATE_CHANGED", "PLAYER_MOUNT_DISPLAY_CHANGED", "PLAYER_DEAD", "PLAYER_ALIVE",
+		"PLAYER_UNGHOST", "PLAYER_SPECIALIZATION_CHANGED", "SPELLS_CHANGED", "CHALLENGE_MODE_START" }) do
+		ns:On(ev, QueueReminders)
+	end
+	ns:On("UNIT_AURA", function(_, unit)
+		if UnitAffectingCombat("player") then return end
+		if not (rcfg().missingPet or rcfg().missingBuffs or rcfg().soulstoneRaid) then return end
+		if unit == "player" or (type(unit) == "string" and (unit:find("^party") or unit:find("^raid"))) then
+			QueueReminders()
+		end
+	end)
+	table.insert(ns.lockCallbacks, function(unlocked)
+		REM.SetTestMode(unlocked)
+	end)
+	REM.Update()
+end
+
+---------------------------------------------------------------------------
 function MISC:Init()
 	InitGCD()
 	InitAPM()
@@ -1700,11 +2328,16 @@ function MISC:Init()
 	InitAuto()
 	InitTalents()
 	InitMPlusTeleport()
+	InitMPlusQoL()
+	InitReminders()
 end
 
 function MISC:Refresh()
 	MISC.ApplyHideErrors()
+	MISC.ApplyHideBagSort()
 	MISC.ApplyBlitzAssist()
+	MISC.ApplyCameraZoom()
+	REM.Update()
 	if not holder then return end
 	LayoutHolder()
 	for _, e in ipairs(icons) do

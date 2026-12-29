@@ -27,11 +27,13 @@ local function BlizzardButtons()
 end
 
 -- Addon buttons made with LibDBIcon (the usual minimap buttons) are named LibDBIcon10_<addon>.
+local collectedOrig = setmetatable({}, { __mode = "k" })
+
 local function AddonButtons()
 	local list = {}
 	for _, child in ipairs({ Minimap:GetChildren() }) do
 		local name = child.GetName and child:GetName()
-		if name and name:find("^LibDBIcon10_") then table.insert(list, child) end
+		if name and name:find("^LibDBIcon10_") and not collectedOrig[child] then table.insert(list, child) end
 	end
 	return list
 end
@@ -273,6 +275,188 @@ function MM.PlaceCoords()
 	MM.placing = nil
 end
 
+---------------------------------------------------------------------------
+-- Minimap button collector: gathers third-party addon minimap buttons into
+-- a flat collapsible tray on a corner of the minimap. Automatically steps
+-- aside if MinimapButtonButton is loaded. No fields are written onto
+-- collected buttons; original anchors are saved in a weak-keyed table so
+-- turning the collector off puts every button right back.
+---------------------------------------------------------------------------
+MM.trayButtons = {}
+
+function MM.HasExternalCollector()
+	return C_AddOns and C_AddOns.IsAddOnLoaded and C_AddOns.IsAddOnLoaded("MinimapButtonButton") and true or false
+end
+
+local SKIP_NAMES = {
+	StinkieUI_MinimapButton = true,
+	StinkieUI_MinimapTray = true,
+	StinkieUI_MinimapTrayToggle = true,
+	GameTimeFrame = true,
+	ExpansionLandingPageMinimapButton = true,
+	AddonCompartmentFrame = true,
+	TimeManagerClockButton = true,
+	QueueStatusButton = true,
+	HybridMinimap = true,
+	MinimapBackdrop = true,
+	MinimapCompassTexture = true,
+	MinimapCluster = true,
+}
+
+function MM.IsCollectable(child)
+	if not child or child == MM.edge or child == MM.tray or child == MM.trayToggle then return false end
+	if child == (Minimap and Minimap.ZoomIn) or child == (Minimap and Minimap.ZoomOut) then return false end
+	if child.IsProtected and child:IsProtected() then return false end
+	local name = child.GetName and child:GetName()
+	if not name or SKIP_NAMES[name] then return false end
+	if name:find("^LibDBIcon10_") then return true end
+	if name:find("^Minimap") or name:find("^MiniMap") or name:find("^TimeManager") then return false end
+	if not (child.GetObjectType and child:GetObjectType() == "Button") then return false end
+	if child.IsShown and not child:IsShown() then return false end
+	local clickable = child.HasScript and (child:HasScript("OnClick") or child:HasScript("OnMouseUp"))
+	if not clickable then return false end
+	local w = child.GetWidth and child:GetWidth() or 0
+	local h = child.GetHeight and child:GetHeight() or 0
+	return w >= 16 and w <= 48 and h >= 16 and h <= 48
+end
+
+local function CreateTray()
+	if MM.trayToggle then return end
+	local t = CreateFrame("Button", "StinkieUI_MinimapTrayToggle", Minimap)
+	t:SetSize(20, 20)
+	t:SetFrameStrata("MEDIUM")
+	t:SetFrameLevel((Minimap:GetFrameLevel() or 1) + 12)
+	ns.CreateBackdrop(t)
+	-- 2x2 grid of tiny flat squares as the drawer icon
+	local accent = ns.ACCENT or { 0.75, 0.80, 0.16 }
+	local offsets = { { -3, 3 }, { 3, 3 }, { -3, -3 }, { 3, -3 } }
+	t.dots = {}
+	for i, o in ipairs(offsets) do
+		local d = t:CreateTexture(nil, "ARTWORK")
+		d:SetSize(4, 4)
+		d:SetPoint("CENTER", t, "CENTER", o[1], o[2])
+		d:SetColorTexture(accent[1], accent[2], accent[3], 0.9)
+		t.dots[i] = d
+	end
+	t:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+		GameTooltip:SetText("Addon Buttons (" .. #MM.trayButtons .. ")", 1, 1, 1)
+		GameTooltip:AddLine("Click to show or hide collected minimap buttons.", 0.8, 0.8, 0.8)
+		GameTooltip:Show()
+	end)
+	t:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+	local tray = CreateFrame("Frame", "StinkieUI_MinimapTray", Minimap)
+	tray:SetFrameStrata("HIGH")
+	tray:SetClampedToScreen(true)
+	ns.CreateBackdrop(tray)
+	tray:Hide()
+
+	t:SetScript("OnClick", function()
+		if tray:IsShown() then
+			tray:Hide()
+		else
+			MM.CollectButtons()
+			if #MM.trayButtons > 0 then tray:Show() end
+		end
+	end)
+
+	MM.trayToggle = t
+	MM.tray = tray
+end
+
+function MM.RestoreButtons()
+	for _, btn in ipairs(MM.trayButtons) do
+		local orig = collectedOrig[btn]
+		if orig then
+			pcall(function()
+				btn:SetParent(orig.parent or Minimap)
+				if orig.scale then btn:SetScale(orig.scale) end
+				btn:ClearAllPoints()
+				if orig.point and orig.point[1] then
+					btn:SetPoint(unpack(orig.point))
+				else
+					btn:SetPoint("CENTER", Minimap, "CENTER")
+				end
+			end)
+			collectedOrig[btn] = nil
+		end
+	end
+	wipe(MM.trayButtons)
+	if MM.tray then MM.tray:Hide() end
+	if MM.trayToggle then MM.trayToggle:Hide() end
+end
+
+function MM.CollectButtons()
+	local c = cfg()
+	if not (MM.active and c.buttonCollector) or MM.HasExternalCollector() or not Minimap then
+		MM.RestoreButtons()
+		return 0
+	end
+	CreateTray()
+	local seen = {}
+	local list = {}
+	local function consider(child)
+		if not seen[child] and MM.IsCollectable(child) then
+			seen[child] = true
+			list[#list + 1] = child
+		end
+	end
+	for _, child in ipairs({ Minimap:GetChildren() }) do consider(child) end
+	for _, child in ipairs(MM.trayButtons) do consider(child) end
+	table.sort(list, function(a, b)
+		return (a.GetName and a:GetName() or "") < (b.GetName and b:GetName() or "")
+	end)
+	MM.trayButtons = list
+
+	-- place the toggle button in the chosen corner
+	local corner = c.collectorCorner or "BOTTOMRIGHT"
+	local o = CORNER[corner] or CORNER.BOTTOMRIGHT
+	MM.trayToggle:ClearAllPoints()
+	MM.trayToggle:SetPoint(corner, Minimap, corner, o[1] * 2, o[2] * 2)
+	MM.trayToggle:SetShown(#list > 0)
+
+	if #list == 0 then
+		MM.tray:Hide()
+		return 0
+	end
+
+	local cols = math.min(4, #list)
+	local rows = math.ceil(#list / cols)
+	local cell, pad = 32, 4
+	MM.tray:SetSize(cols * cell + pad * 2, rows * cell + pad * 2)
+	MM.tray:ClearAllPoints()
+	if corner:find("^BOTTOM") then
+		local hAlign = corner:find("RIGHT$") and "RIGHT" or "LEFT"
+		MM.tray:SetPoint("TOP" .. hAlign, MM.trayToggle, "BOTTOM" .. hAlign, 0, -4)
+	else
+		local hAlign = corner:find("RIGHT$") and "RIGHT" or "LEFT"
+		MM.tray:SetPoint("BOTTOM" .. hAlign, MM.trayToggle, "TOP" .. hAlign, 0, 4)
+	end
+
+	for i, btn in ipairs(list) do
+		if not collectedOrig[btn] then
+			local pt = btn.GetPoint and { btn:GetPoint(1) } or {}
+			collectedOrig[btn] = {
+				parent = btn.GetParent and btn:GetParent() or Minimap,
+				point = pt,
+				scale = btn.GetScale and btn:GetScale() or 1,
+			}
+		end
+		local col = (i - 1) % cols
+		local row = math.floor((i - 1) / cols)
+		pcall(function()
+			btn:SetParent(MM.tray)
+			btn:SetScale(1)
+			btn:ClearAllPoints()
+			btn:SetPoint("CENTER", MM.tray, "TOPLEFT", pad + col * cell + cell / 2, -(pad + row * cell + cell / 2))
+			btn:SetAlpha(1)
+			if not InCombatLockdown() and btn.EnableMouse then btn:EnableMouse(true) end
+		end)
+	end
+	return #list
+end
+
 function MM:UpdateVisibility()
 	local c = cfg()
 	if not MinimapCluster then return end
@@ -330,6 +514,7 @@ function MM:Init()
 	ev:SetScript("OnEvent", function(_, event, name)
 		if event == "ADDON_LOADED" then
 			if name == "Blizzard_TimeManager" or name == "Blizzard_HybridMinimap" then MM:Refresh() end
+			if cfg().buttonCollector then C_Timer.After(0.5, function() MM.CollectButtons() end) end
 			return
 		end
 		MM:UpdateVisibility()
@@ -361,6 +546,7 @@ function MM:Refresh()
 	end
 	ApplyShape()
 	ApplyFonts()
+	MM.CollectButtons()
 	MM:UpdateButtons()
 	MM:UpdateVisibility()
 end
