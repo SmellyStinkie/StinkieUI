@@ -6975,6 +6975,291 @@ do
 	flushErrors("M+ Dungeon Teleporter")
 end
 
+-- Match History Stats: hero split by spec, weekday Sun-Sat order, context-aware column 1 header
+do
+	local H = StinkieUI_History
+	local D = H.Data
+	local sample = {
+		{ spec = 265, hero = 58, result = "W", t = 1700000000, allies = { "Ally-Area52" }, enemies = {}, enemySpecs = {}, allySpecs = {} },
+		{ spec = 267, hero = 58, result = "L", t = 1700000000, allies = { "Ally-Area52" }, enemies = {}, enemySpecs = {}, allySpecs = {} },
+	}
+	local hrows = D.Group(sample, "hero")
+	check("hero talent grouping separates same hero tree across specs",
+		#hrows == 2 and ((hrows[1].key == "265:58" and hrows[2].key == "267:58") or (hrows[1].key == "267:58" and hrows[2].key == "265:58")))
+
+	if not _G.StinkieUI_MatchHistory then H.Toggle() end
+	local win = _G.StinkieUI_MatchHistory
+	local p = win and win.stats
+	if p then
+		local wd = { { key = 5, games = 2 }, { key = 0, games = 1 }, { key = 3, games = 4 }, { key = 6, games = 1 }, { key = 1, games = 3 } }
+		local oldArch = D.Archive()
+		D.SetArchive({ v = 1, dict = {}, records = {}, statNames = {} })
+		D.AddMatch({ t = 1700000000, char = "Stinkie-Area52", bracket = "2v2", map = "Nagrand", result = "W", me = 1, team = 0, spec = 265, hero = 58,
+			players = { { name = "Stinkie-Area52", team = 0, spec = 265, dmg = 100 }, { name = "Mate-Area52", team = 0, spec = 256, dmg = 50 }, { name = "Foe-Area52", team = 1, spec = 71, dmg = 80 } } })
+		D.BuildSummaries()
+		H.SetGroupBy("weekday")
+		H.SortRows(wd)
+		check("weekday sorts Sunday (0) through Saturday (6), not alphabetically",
+			wd[1].key == 0 and wd[2].key == 1 and wd[3].key == 3 and wd[4].key == 5 and wd[5].key == 6)
+		H.SetGroupBy("teammate")
+		check("teammate stats header says 'With' instead of 'Group' or 'v'",
+			p.headers[1].label == "With" and p.headers[1].text:GetText():find("With", 1, true) ~= nil)
+		H.SetGroupBy("map")
+		D.SetArchive(oldArch)
+	end
+	flushErrors("Match History hero/weekday/header fixes")
+end
+
+-- Match History v1.0 upgrade: codec int/disp/dtak, DamageMeter stats, heroNames, notes/stars,
+-- Solo Shuffle round-accurate stats & drill-down, Charts & Analytics, and Match Detail UX
+do
+	local R = ns.MatchRecorder
+	local C = R.Codec
+	local H = StinkieUI_History
+	local D = H.Data
+
+	-- 1. Codec backwards compatibility & new trailing player fields (int, disp, dtak)
+	local mNew = {
+		t = 1730000000, char = "Stinkie-Area52", bracket = "3v3", map = "Nagrand Arena",
+		result = "W", dur = 180, me = 1, team = 0, spec = 265, hero = 58,
+		rating = 1950, ratingAfter = 1972, mmr = 1980, enemyMMR = 1960,
+		players = {
+			{ name = "Stinkie-Area52", class = "WARLOCK", spec = 265, team = 0, dmg = 360000, heal = 40000, kb = 2, deaths = 0, rating = 1950, change = 22, mmr = 1980, role = 8, int = 5, disp = 1, dtak = 190000 },
+			{ name = "HealA-Area52", class = "PRIEST", spec = 256, team = 0, dmg = 40000, heal = 420000, kb = 0, deaths = 0, rating = 1960, change = 20, mmr = 1980, role = 4, int = 0, disp = 9, dtak = 120000 },
+			{ name = "FoeA-Tichondrius", class = "MAGE", spec = 63, team = 1, dmg = 290000, heal = 15000, kb = 0, deaths = 1, rating = 1970, change = -18, mmr = 1960, role = 8, int = 3, disp = 2, dtak = 340000 },
+		},
+	}
+	local encoded = C.Encode(mNew)
+	local decoded = C.Decode(encoded)
+	check("Codec round-trips player interrupts, dispels and damage taken",
+		decoded and decoded.players[1].int == 5 and decoded.players[1].disp == 1 and decoded.players[1].dtak == 190000
+		and decoded.players[2].disp == 9 and decoded.players[3].int == 3)
+	-- Strip the 3 trailing player fields to simulate an older saved line
+	local oldRow = "Stinkie-Area52,9,265,Human,0,8,360000,40000,2,0,0,1950,22,1980,0,"
+	local oldLine = encoded:match("^(.*;)[^;]*$") .. oldRow
+	local decodedOld = C.Decode(oldLine)
+	check("Codec decodes legacy player rows without int/disp/dtak cleanly",
+		decodedOld and decodedOld.players[1].name == "Stinkie-Area52" and decodedOld.players[1].dmg == 360000
+		and decodedOld.players[1].int == nil and decodedOld.players[1].disp == nil and decodedOld.players[1].dtak == nil)
+
+	-- 2. AttachDamageMeterStats captures Interrupts, Dispels, DamageTaken from new sessions
+	local oldDM, oldEnumT, oldEnumST = rawget(_G, "C_DamageMeter"), Enum.DamageMeterType, Enum.DamageMeterSessionType
+	Enum.DamageMeterType = { DamageDone = 0, HealingDone = 2, Interrupts = 5, Dispels = 6, DamageTaken = 7, Deaths = 9 }
+	Enum.DamageMeterSessionType = { Overall = 0, Current = 1, Expired = 2 }
+	rawset(_G, "C_DamageMeter", {
+		GetAvailableCombatSessions = function() return { { sessionID = 100 }, { sessionID = 101 } } end,
+		GetCombatSessionFromID = function(sid, metric)
+			if sid ~= 101 then return nil end
+			if metric == 5 then return { combatSources = { { sourceGUID = "g1", name = "Stinkie", totalAmount = 4 } } }
+			elseif metric == 6 then return { combatSources = { { sourceGUID = "g2", name = "HealA", totalAmount = 7 } } }
+			elseif metric == 7 then return { combatSources = { { sourceGUID = "g1", name = "Stinkie", totalAmount = 215000 } } }
+			end
+		end,
+	})
+	R.state.matchDmBefore = { [100] = true }
+	local dmTarget = { players = { { name = "Stinkie-Area52" }, { name = "HealA-Area52" } } }
+	R.AttachDamageMeterStats(dmTarget, { g1 = 1, g2 = 2 })
+	check("AttachDamageMeterStats fills int, disp and dtak from post-match sessions",
+		dmTarget.players[1].int == 4 and dmTarget.players[1].dtak == 215000 and dmTarget.players[2].disp == 7)
+	R.state.matchDmBefore = nil
+	rawset(_G, "C_DamageMeter", oldDM)
+	Enum.DamageMeterType, Enum.DamageMeterSessionType = oldEnumT, oldEnumST
+
+	-- 3. Archive heroNames, personal notes & stars, and analytics
+	local oldArch = D.Archive()
+	D.SetArchive({ v = 1, dict = {}, records = {}, statNames = {} })
+	D.Add(encoded, nil, { [58] = "Hellcaller" })
+	check("D.Add persists heroNames across alts in archive", D.Archive().heroNames[58] == "Hellcaller")
+
+	-- Add a rich sequence of matches (2 sessions separated by >45 min, plus a Solo Shuffle with rounds)
+	local baseT = 1730000000
+	local function mk3v3(offsetSec, res, r0, r1, mmr, map)
+		return {
+			t = baseT + offsetSec, char = "Stinkie-Area52", bracket = "3v3", map = map or "Nagrand Arena",
+			result = res, dur = 150, queue = 90, me = 1, team = 0, spec = 265, hero = 58,
+			rating = r0, ratingAfter = r1, mmr = mmr, enemyMMR = mmr - 10,
+			players = {
+				{ name = "Stinkie-Area52", class = "WARLOCK", spec = 265, team = 0, dmg = 300000, heal = 30000, kb = 1, deaths = res == "L" and 1 or 0, rating = r0, change = r1 - r0, mmr = mmr, role = 8, int = 3, disp = 1, dtak = 180000 },
+				{ name = "HealA-Area52", class = "PRIEST", spec = 256, team = 0, dmg = 20000, heal = 380000, kb = 0, deaths = 0, rating = r0, change = r1 - r0, mmr = mmr, role = 4, int = 0, disp = 6, dtak = 100000 },
+				{ name = "FoeA-Tichondrius", class = "MAGE", spec = 63, team = 1, dmg = 250000, heal = 10000, kb = res == "L" and 1 or 0, deaths = res == "W" and 1 or 0, rating = r0, change = r0 - r1, mmr = mmr - 10, role = 8, int = 2, disp = 0, dtak = 290000 },
+			},
+		}
+	end
+	D.AddMatch(mk3v3(300, "L", 1972, 1958, 1970, "Blade's Edge Arena"))
+	D.AddMatch(mk3v3(600, "L", 1958, 1942, 1955, "Blade's Edge Arena"))
+	D.AddMatch(mk3v3(900, "W", 1942, 1960, 1965, "Nagrand Arena"))
+	-- New session (>45m later): Solo Shuffle with 6 rounds and first deaths
+	local shufPlayers = {
+		{ name = "Stinkie-Area52", class = "WARLOCK", spec = 265, team = 0, dmg = 900000, heal = 100000, kb = 4, deaths = 1, rating = 2000, change = 25, mmr = 2050, role = 8 },
+		{ name = "MateA-Area52", class = "WARRIOR", spec = 71, team = 0, dmg = 850000, heal = 50000, kb = 2, deaths = 1, role = 8 },
+		{ name = "HealA-Area52", class = "PRIEST", spec = 256, team = 0, dmg = 100000, heal = 1400000, kb = 0, deaths = 0, role = 4 },
+		{ name = "FoeA-Tichondrius", class = "MAGE", spec = 63, team = 1, dmg = 820000, heal = 40000, kb = 1, deaths = 2, role = 8 },
+		{ name = "FoeB-Tichondrius", class = "ROGUE", spec = 261, team = 1, dmg = 780000, heal = 30000, kb = 1, deaths = 1, role = 8 },
+		{ name = "HealB-Tichondrius", class = "DRUID", spec = 105, team = 1, dmg = 80000, heal = 1350000, kb = 0, deaths = 1, role = 4 },
+	}
+	D.AddMatch({
+		t = baseT + 5000, char = "Stinkie-Area52", bracket = "shuffle", map = "Ruins of Lordaeron",
+		result = "W", rounds = 4, dur = 465, queue = 420, me = 1, team = 0, spec = 265, hero = 58,
+		rating = 2000, ratingAfter = 2025, mmr = 2050, enemyMMR = 2040,
+		players = shufPlayers, srounds = "1.70.2:3.4/1.80.2:6.5/0.65.4:3.1/1.75.4:6.2/0.90.5:3.5/1.85.5:6.2",
+	})
+	D.BuildSummaries()
+
+	-- Notes & Stars
+	local shufSum = D.summaries[1]
+	check("Shuffle summary records 6 rounds and first-death breakdown",
+		shufSum.shuffleRounds and #shufSum.shuffleRounds == 6 and shufSum.fdMe == 1 and shufSum.fdAlly == 1 and shufSum.fdEnemy == 4 and shufSum.fdTotal == 6)
+	D.SetNote(shufSum, "Watched pillar positioning vs Mage")
+	check("D.SetNote persists personal note and makes it searchable",
+		D.GetNote(shufSum) == "Watched pillar positioning vs Mage"
+		and D.Match(shufSum, { search = "pillar" }))
+	local starred = D.ToggleStar(shufSum)
+	check("D.ToggleStar bookmarks match and starred filter matches only starred games",
+		starred == true and D.IsStarred(shufSum) and #D.Filter(D.summaries, { starred = true }) == 1)
+
+	-- Solo Shuffle round-accurate teammate grouping & drill-down
+	local shufOnly = D.Filter(D.summaries, { bracket = "shuffle" })
+	local mateRows = D.Group(shufOnly, "teammate")
+	local mateMap = {}
+	for _, r in ipairs(mateRows) do mateMap[r.key] = r end
+	check("Solo Shuffle teammate stats count actual per-round pairings (MateA 2-0, FoeA 1-1)",
+		mateMap["MateA-Area52"] and mateMap["MateA-Area52"].w == 2 and mateMap["MateA-Area52"].l == 0
+		and mateMap["FoeA-Tichondrius"] and mateMap["FoeA-Tichondrius"].w == 1 and mateMap["FoeA-Tichondrius"].l == 1)
+	check("Solo Shuffle drill-down by allyComp matches round compositions",
+		#D.Filter(shufOnly, { drillBy = "allyComp", drillKey = "71+256+265" }) == 1)
+
+	-- Analytics functions: RatingPoints, RollingWinRate, Heatmap, Sessions, Momentum, ShuffleDist, MatchSummaryText
+	local rpts = D.RatingPoints(D.summaries)
+	check("D.RatingPoints returns chronological rated points with peak", #rpts == 5 and rpts[1].t < rpts[#rpts].t)
+	local rwr = D.RollingWinRate(D.summaries, 3)
+	check("D.RollingWinRate produces rolling window entries", #rwr == 5 and rwr[#rwr].rate >= 0 and rwr[#rwr].rate <= 1)
+	local hm = D.Heatmap(D.summaries)
+	local hmTotal = 0
+	for d = 0, 6 do for b = 1, 6 do hmTotal = hmTotal + hm[d][b].games end end
+	check("D.Heatmap bins every match into day x 4h block", hmTotal == 5)
+	local sess = D.Sessions(D.summaries, 2700)
+	check("D.Sessions groups matches separated by >45m into 2 sessions (newest first)",
+		#sess == 2 and sess[1].games == 1 and sess[2].games == 4)
+	local mom = D.Momentum(D.summaries)
+	check("D.Momentum tracks first game, after win, after loss and after 2+ losses",
+		mom.first.games == 2 and mom.afterWin.games == 1 and mom.afterLoss.games == 2 and mom.after2Losses.games == 1 and mom.after2Losses.rw == 1)
+	local sdist = D.ShuffleDist(D.summaries)
+	check("D.ShuffleDist counts 0-6 distribution and first deaths",
+		sdist.total == 1 and sdist.counts[4] == 1 and sdist.fdMe == 1 and sdist.fdAlly == 1 and sdist.fdEnemy == 4)
+	local summaryTxt = D.MatchSummaryText(D.Get(shufSum.i))
+	check("D.MatchSummaryText builds shareable Discord summary with map, rating and top stats",
+		summaryTxt:find("Ruins of Lordaeron", 1, true) ~= nil and summaryTxt:find("2025", 1, true) ~= nil and summaryTxt:find("Stinkie", 1, true) ~= nil)
+
+	-- 4. UI smoke & behavior tests: Match Detail UX, Drill-down, and Charts tab
+	if not _G.StinkieUI_MatchHistory then H.Toggle() end
+	local win = _G.StinkieUI_MatchHistory
+	win:Show()
+	H.Refresh()
+	H.ShowDetail(D.summaries[2])
+	local det = win.detail
+	check("Match Detail shows Prev/Next, Star, Copy summary, Note box and Team Total rows",
+		det:IsShown() and det.prevBtn and det.nextBtn and det.starBtn and det.copySummary and det.noteBox
+		and det.teamTotals[1]:IsShown() and det.teamTotals[2]:IsShown()
+		and det.teamTotals[1].cells[1]:GetText():find("My Team Total", 1, true) ~= nil)
+	-- Step to previous (newer) match via Prev button
+	det.prevBtn:GetScript("OnClick")(det.prevBtn)
+	check("Prev button in Match Detail steps to the newer match in the filtered list",
+		det.summary == D.summaries[1])
+	-- Copy summary button runs cleanly without error
+	det.copySummary:GetScript("OnClick")(det.copySummary)
+	det:Hide()
+
+	-- Drill-down from stats -> filtered matches with persistent top activeBar chip visible across tabs
+	H.DrillDown("teammate", "HealA-Area52", "HealA-Area52")
+	check("H.DrillDown switches to Matches tab, applies drill filter and displays top-bar filter chip",
+		win.matches:IsShown() and win.activeBar and win.activeBar.chips[1]:IsShown()
+		and win.activeBar.chips[1].text:GetText():find("HealA-Area52", 1, true) ~= nil
+		and win.clearFilters and win.clearFilters.text:GetText() == "Clear filters")
+	-- Switching to Match Stats keeps the active filter chip visible in the top bar
+	win.tabStats:GetScript("OnClick")(win.tabStats)
+	check("Active filter chip stays visible on Match Stats tab and clicking it removes the filter",
+		win.stats:IsShown() and win.activeBar.chips[1]:IsShown())
+	win.activeBar.chips[1]:GetScript("OnClick")(win.activeBar.chips[1])
+	check("Clicking top-bar filter chip clears that filter immediately", not win.activeBar.chips[1]:IsShown())
+
+	-- Eye of the Storm + Rated Eye of the Storm merge into one "Eye of the Storm" map
+	D.SetArchive({ v = 1, dict = {}, records = {}, statNames = {} })
+	D.AddMatch({ t = baseT + 100, char = "Stinkie-Area52", bracket = "blitz", map = "Rated Eye of the Storm", result = "W", me = 1, team = 0, spec = 265,
+		players = { { name = "Stinkie-Area52", team = 0, spec = 265, dmg = 100 } } })
+	D.AddMatch({ t = baseT + 200, char = "Stinkie-Area52", bracket = "blitz", map = "Eye of the Storm", result = "L", me = 1, team = 0, spec = 265,
+		players = { { name = "Stinkie-Area52", team = 0, spec = 265, dmg = 100 } } })
+	D.BuildSummaries()
+	local eotsMaps = D.Group(D.summaries, "map")
+	check("Rated Eye of the Storm and Eye of the Storm combine under Eye of the Storm",
+		#eotsMaps == 1 and eotsMaps[1].key == "Eye of the Storm" and eotsMaps[1].games == 2
+		and D.MatchSummaryText(D.Get(D.summaries[2].i)):find("Eye of the Storm", 1, true) ~= nil
+		and D.MatchSummaryText(D.Get(D.summaries[2].i)):find("Rated Eye of the Storm", 1, true) == nil)
+	D.SetArchive({ v = 1, dict = {}, records = {}, statNames = {} })
+	D.Add(encoded, nil, { [58] = "Hellcaller" })
+	D.AddMatch(mk3v3(300, "L", 1972, 1958, 1970, "Blade's Edge Arena"))
+	D.AddMatch({
+		t = baseT + 5000, char = "Stinkie-Area52", bracket = "shuffle", map = "Ruins of Lordaeron",
+		result = "W", rounds = 4, dur = 465, queue = 420, me = 1, team = 0, spec = 265, hero = 58,
+		rating = 2000, ratingAfter = 2025, mmr = 2050, enemyMMR = 2040,
+		players = shufPlayers, srounds = "1.70.2:3.4/1.80.2:6.5/0.65.4:3.1/1.75.4:6.2/0.90.5:3.5/1.85.5:6.2",
+	})
+	D.BuildSummaries()
+
+	-- Charts tab: render every mode cleanly without errors
+	win.tabCharts:GetScript("OnClick")(win.tabCharts)
+	check("Charts tab activates and renders performance, sessions, heatmap and map/shuffle panels",
+		win.charts and win.charts:IsShown() and win.charts.sess.rows[1]:IsShown())
+	for _, mode in ipairs({ "rating", "mmr", "both", "winrate" }) do
+		local btn = win.charts.perf.modeBtns[mode]
+		btn:GetScript("OnClick")(btn)
+	end
+	win.charts.dist.btnShuffle:GetScript("OnClick")(win.charts.dist.btnShuffle)
+	check("Charts Shuffle 0-6 mode shows shuffle histogram panel", win.charts.dist.shuf:IsShown())
+	win.charts.dist.btnMaps:GetScript("OnClick")(win.charts.dist.btnMaps)
+	check("Charts Top Maps mode shows map win-rate bars", win.charts.dist.maps:IsShown())
+
+	D.SetArchive(oldArch)
+	flushErrors("Match History v1.0 upgrade")
+end
+
+-- Stinkie UI Minimap Button: shown by default, round/square placement, left/right/middle clicks, toggleable
+do
+	local MB = ns.MinimapButton
+	local mbc = ns.db.minimapButton
+	check("Stinkie UI minimap button is created and shown by default", MB and MB.button and MB.button:IsShown())
+	local rx, ry = MB.OffsetFor(45, 140, 140, false)
+	local sx, sy = MB.OffsetFor(45, 140, 140, true)
+	check("Minimap button OffsetFor projects onto circle for round and corner for square",
+		math.abs(rx - 78 * math.cos(math.rad(45))) < 0.01 and math.abs(sx - 78) < 0.01 and math.abs(sy - 78) < 0.01)
+
+	local openedTab, toggledOpts
+	local oldToggle, oldOpen = ns.ToggleOptions, ns.MatchRecorder.Open
+	ns.ToggleOptions = function() toggledOpts = true end
+	ns.MatchRecorder.Open = function(tab) openedTab = tab or "matches" end
+	MB.button:GetScript("OnClick")(MB.button, "LeftButton")
+	check("Minimap button left-click opens Stinkie UI options", toggledOpts == true)
+	MB.button:GetScript("OnClick")(MB.button, "RightButton")
+	check("Minimap button right-click opens Match History", openedTab == "matches")
+	MB.button:GetScript("OnClick")(MB.button, "MiddleButton")
+	check("Minimap button middle-click opens Match Stats", openedTab == "stats")
+	ns.ToggleOptions, ns.MatchRecorder.Open = oldToggle, oldOpen
+
+	mbc.enabled = false
+	MB:Refresh()
+	check("Minimap button hides when disabled in options", not MB.button:IsShown())
+	mbc.enabled = true
+	mbc.size = 34
+	MB:Refresh()
+	check("Minimap button shows and resizes when re-enabled", MB.button:IsShown() and MB.button:GetWidth() == 34)
+	mbc.size = 30
+	MB:Refresh()
+	flushErrors("Stinkie UI minimap button")
+end
+
+-- Combat logging defaults: automatic logging off for new setups, advanced combat logging on
+check("default combatLog has enabled=false and advanced=true",
+	ns.defaults.combatLog.enabled == false and ns.defaults.combatLog.advanced == true)
+
 -- calls to names the mock doesn't know: any that match one of our own local functions means a
 -- function used before (or outside) its definition, which is a real error in the game
 local locals = {}

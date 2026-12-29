@@ -474,6 +474,12 @@ ns.defaults = {
 		hideInRaid = true, -- hidden while you're in a raid group
 		point = { "LEFT", 330, 120 },
 	},
+	minimapButton = {
+		enabled = true,
+		angle = 225, -- degrees around the minimap (225 = bottom-left)
+		size = 30,
+		locked = false,
+	},
 	minimap = {
 		enabled = true,
 		shape = "ROUND", -- ROUND | SQUARE
@@ -889,7 +895,7 @@ ns.defaults = {
 		titleStyle = text(12),
 	},
 	combatLog = {
-		enabled = true,
+		enabled = false,
 		arena = true, shuffle = true, blitz = true, battleground = false,
 		mplus = false, dungeon = false, raid = false,
 		advanced = true,
@@ -2403,6 +2409,151 @@ SlashCmdList.STINKIEUI = function(msg)
 	end
 end
 
-function StinkieUI_OnAddonCompartmentClick()
-	ns:ToggleOptions()
+---------------------------------------------------------------------------
+-- Stinkie UI Minimap Button (core: stays available even if Minimap styling is off)
+---------------------------------------------------------------------------
+local MB = {}
+ns.MinimapButton = MB
+
+function MB.IsSquare()
+	local fn = rawget(_G, "GetMinimapShape")
+	if type(fn) == "function" then
+		local ok, shape = pcall(fn)
+		if ok and shape == "SQUARE" then return true end
+	end
+	return false
+end
+
+-- Computes the (x, y) offset from Minimap's center for a given angle in degrees.
+-- On a square minimap the button hugs the flat edges and corners cleanly.
+function MB.OffsetFor(angle, mapW, mapH, square)
+	local rad = math.rad(angle or 225)
+	local cos, sin = math.cos(rad), math.sin(rad)
+	local rx = (mapW or 140) / 2 + 8
+	local ry = (mapH or 140) / 2 + 8
+	if square then
+		local m = math.max(math.abs(cos), math.abs(sin))
+		if m > 0 then
+			return (cos / m) * rx, (sin / m) * ry
+		end
+	end
+	return cos * rx, sin * ry
+end
+
+function MB.Place()
+	local btn = MB.button
+	if not (btn and Minimap) then return end
+	local c = ns.db and ns.db.minimapButton or ns.defaults.minimapButton
+	local sz = c.size or 30
+	btn:SetSize(sz, sz)
+	local w = Minimap.GetWidth and Minimap:GetWidth() or 140
+	local h = Minimap.GetHeight and Minimap:GetHeight() or 140
+	if w <= 0 then w = 140 end
+	if h <= 0 then h = 140 end
+	local x, y = MB.OffsetFor(c.angle or 225, w, h, MB.IsSquare())
+	btn:ClearAllPoints()
+	btn:SetPoint("CENTER", Minimap, "CENTER", x, y)
+end
+
+local function OpenHistory(tab)
+	if ns.MatchRecorder and ns.MatchRecorder.Open then
+		if ns.Modules and ns.Modules.Loaded and not ns.Modules.Loaded("matchHistory") then
+			ns:Print("Match History is off. Turn it on in /stinkie modules.")
+			return
+		end
+		ns.MatchRecorder.Open(tab)
+	end
+end
+
+function MB.Create()
+	if MB.button or not Minimap then return MB.button end
+	local btn = CreateFrame("Button", "StinkieUI_MinimapButton", Minimap)
+	btn:SetFrameStrata("MEDIUM")
+	btn:SetFrameLevel((Minimap:GetFrameLevel() or 1) + 10)
+	btn:SetClampedToScreen(true)
+	btn:EnableMouse(true)
+	btn:RegisterForClicks("LeftButtonUp", "RightButtonUp", "MiddleButtonUp")
+	btn:RegisterForDrag("LeftButton")
+
+	btn.bg = btn:CreateTexture(nil, "BACKGROUND")
+	btn.bg:SetAllPoints()
+	btn.bg:SetColorTexture(ns.BRAND.plumDark[1], ns.BRAND.plumDark[2], ns.BRAND.plumDark[3], 0.96)
+	if ns.CreateBackdrop then ns.CreateBackdrop(btn, 0) end
+
+	btn.icon = btn:CreateTexture(nil, "ARTWORK")
+	btn.icon:SetPoint("TOPLEFT", 2, -2)
+	btn.icon:SetPoint("BOTTOMRIGHT", -2, 2)
+	btn.icon:SetTexture(ns.MEDIA.logoIcon, "CLAMP", "CLAMP", "TRILINEAR")
+	btn.icon:SetTexCoord(0.04, 0.96, 0.04, 0.96)
+
+	btn:SetScript("OnEnter", function(self)
+		if ns.SetBorderColor then ns.SetBorderColor(self, ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3], 1) end
+		self.bg:SetColorTexture(ns.BRAND.plum[1], ns.BRAND.plum[2], ns.BRAND.plum[3], 1)
+		local c = ns.db and ns.db.minimapButton or ns.defaults.minimapButton
+		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+		GameTooltip:SetText("Stinkie UI  |cff888888v" .. tostring(ns.version) .. "|r", ns.BRAND.cream[1], ns.BRAND.cream[2], ns.BRAND.cream[3])
+		GameTooltip:AddLine("Left-click: Open options", 1, 1, 1)
+		GameTooltip:AddLine("Right-click: Match History (/mh)", 1, 1, 1)
+		GameTooltip:AddLine("Middle-click: Match Stats (/mh stats)", 0.85, 0.85, 0.85)
+		GameTooltip:AddLine(c.locked and "Position locked (unlock in Options)" or "Drag: Move around minimap", 0.65, 0.65, 0.65)
+		GameTooltip:Show()
+	end)
+	btn:SetScript("OnLeave", function(self)
+		if ns.SetBorderColor then ns.SetBorderColor(self, 0, 0, 0, 1) end
+		self.bg:SetColorTexture(ns.BRAND.plumDark[1], ns.BRAND.plumDark[2], ns.BRAND.plumDark[3], 0.96)
+		GameTooltip:Hide()
+	end)
+	btn:SetScript("OnClick", function(_, button)
+		if button == "RightButton" then
+			OpenHistory()
+		elseif button == "MiddleButton" then
+			OpenHistory("stats")
+		else
+			ns:ToggleOptions()
+		end
+	end)
+	btn:SetScript("OnDragStart", function(self)
+		local c = ns.db and ns.db.minimapButton
+		if not c or c.locked then return end
+		GameTooltip:Hide()
+		self:SetScript("OnUpdate", function()
+			local mx, my = Minimap:GetCenter()
+			local scale = Minimap:GetEffectiveScale()
+			local cx, cy = GetCursorPosition()
+			if not (mx and my and scale and scale > 0 and cx and cy) then return end
+			cx, cy = cx / scale, cy / scale
+			local deg = math.deg(math.atan2(cy - my, cx - mx))
+			c.angle = math.floor(deg + 0.5) % 360
+			MB.Place()
+		end)
+	end)
+	btn:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
+	btn:SetScript("OnHide", function(self) self:SetScript("OnUpdate", nil) end)
+
+	MB.button = btn
+	return btn
+end
+
+function MB:Refresh()
+	local c = ns.db and ns.db.minimapButton
+	if not c then return end
+	if c.enabled then
+		local btn = MB.Create()
+		if btn then
+			MB.Place()
+			btn:Show()
+		end
+	elseif MB.button then
+		MB.button:Hide()
+	end
+end
+
+function MB:Init()
+	MB:Refresh()
+end
+
+ns:RegisterModule("MinimapButton", MB)
+
+function StinkieUI_OnAddonCompartmentClick(_, button)
+	if button == "RightButton" then OpenHistory() else ns:ToggleOptions() end
 end

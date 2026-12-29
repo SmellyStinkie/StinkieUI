@@ -17,14 +17,74 @@ H.Data = D
 local archive, reverse
 
 function D.Archive()
-	if archive then return archive end
-	if type(StinkieUIMatchHistory) ~= "table" then StinkieUIMatchHistory = {} end
-	archive = StinkieUIMatchHistory
+	if archive and archive.meta and archive.heroNames then return archive end
+	if not archive then
+		if type(StinkieUIMatchHistory) ~= "table" then StinkieUIMatchHistory = {} end
+		archive = StinkieUIMatchHistory
+	end
 	archive.v = 1
 	archive.dict = archive.dict or {}
 	archive.records = archive.records or {}
 	archive.statNames = archive.statNames or {}
+	archive.heroNames = archive.heroNames or {}
+	archive.meta = archive.meta or {}
 	return archive
+end
+
+-- Stable key for match metadata (notes & bookmarks) that survives record re-indexing or sorting.
+function D.MatchKey(s)
+	if not s then return nil end
+	return tostring(s.t or 0) .. "|" .. tostring(s.char or "") .. "|" .. tostring(s.bracket or "")
+end
+
+function D.GetMeta(s)
+	local k = D.MatchKey(s)
+	return k and D.Archive().meta[k] or nil
+end
+
+function D.IsStarred(s)
+	local m = D.GetMeta(s)
+	return m and m.star == true or false
+end
+
+function D.GetNote(s)
+	local m = D.GetMeta(s)
+	return m and m.note or nil
+end
+
+function D.SetNote(s, text)
+	local k = D.MatchKey(s)
+	if not k then return end
+	local clean = type(text) == "string" and text:match("^%s*(.-)%s*$") or ""
+	local meta = D.Archive().meta
+	local cur = meta[k]
+	if clean == "" then
+		if cur then
+			cur.note = nil
+			if not cur.star then meta[k] = nil end
+		end
+	else
+		cur = cur or {}
+		cur.note = clean
+		meta[k] = cur
+	end
+	if s then s.searchText = nil end
+end
+
+function D.ToggleStar(s)
+	local k = D.MatchKey(s)
+	if not k then return false end
+	local meta = D.Archive().meta
+	local cur = meta[k]
+	if cur and cur.star then
+		cur.star = nil
+		if not cur.note then meta[k] = nil end
+		return false
+	end
+	cur = cur or {}
+	cur.star = true
+	meta[k] = cur
+	return true
 end
 
 function D.SetArchive(t) archive, reverse = t, nil; return D.Archive() end -- tests
@@ -57,12 +117,13 @@ function D.Resolve(v)
 end
 
 -- inline line (from the recorder) -> archive line
-function D.Add(line, statNames)
+function D.Add(line, statNames, heroNames)
 	local m = Codec.Decode(line)
 	if not m then return false end
 	local a = D.Archive()
 	a.records[#a.records + 1] = Codec.Encode(m, D.Intern)
 	for id, name in pairs(statNames or {}) do a.statNames[id] = name end
+	for id, name in pairs(heroNames or {}) do a.heroNames[id] = name end
 	D.dirty = true
 	return true
 end
@@ -85,7 +146,7 @@ function D.MergeInbox()
 	if type(box) ~= "table" or type(box.records) ~= "table" then return 0 end
 	local n = 0
 	for _, line in ipairs(box.records) do
-		if D.Add(line, box.statNames) then n = n + 1 end
+		if D.Add(line, box.statNames, box.heroNames) then n = n + 1 end
 	end
 	box.records = {}
 	return n
@@ -119,14 +180,24 @@ local function SortedKey(list)
 	return table.concat(list, "+")
 end
 
+local MAP_ALIAS = {
+	["Rated Eye of the Storm"] = "Eye of the Storm",
+}
+
+function D.NormalizeMap(name)
+	if not name then return name end
+	return MAP_ALIAS[name] or name
+end
+
 function D.Summarize(m, index)
 	local me = m.players[m.me or 0]
 	local s = {
-		i = index, t = m.t or 0, char = m.char, bracket = m.bracket, map = m.map, mapID = m.mapID,
+		i = index, t = m.t or 0, char = m.char, bracket = m.bracket, map = D.NormalizeMap(m.map), mapID = m.mapID,
 		dur = m.dur, result = m.result, rating = m.rating, ratingAfter = m.ratingAfter,
 		mmr = m.mmr, mmrAfter = m.mmrAfter, teamMMR = m.teamMMR, enemyMMR = m.enemyMMR,
 		spec = m.spec, hero = m.hero, rounds = m.rounds, season = m.season, queue = m.queue, src = m.src,
 		dmg = me and me.dmg, heal = me and me.heal, kb = me and me.kb, deaths = me and me.deaths,
+		int = me and me.int, disp = me and me.disp, dtak = me and me.dtak,
 		enemySpecs = {}, enemies = {}, allies = {}, allySpecs = {}, names = {},
 	}
 	if not me then return s end
@@ -144,6 +215,55 @@ function D.Summarize(m, index)
 			end
 		end
 		if p.team == me.team and p.dmg then teamDmg[#teamDmg + 1] = p.dmg end
+	end
+	-- Solo Shuffle with round data: track per-round teammates, enemies, comps, and first deaths
+	-- so Teammate / Opponent / Comp stats and First-Death analytics work accurately for Shuffle.
+	if shuffle and (m.srounds or m.rstats) and Codec.ParseRounds then
+		local parsed = Codec.ParseRounds(m.srounds, m.rstats, m.players, m.me)
+		if #parsed > 0 then
+			local sr, fdMe, fdAlly, fdEnemy, fdTotal = {}, 0, 0, 0, 0
+			local seenAlly, seenFoe = {}, {}
+			for _, r in ipairs(parsed) do
+				local rAllies, rEnemies, rAllySpecs, rEnemySpecs = {}, {}, {}, {}
+				local allySet = {}
+				for _, idx in ipairs(r.allies or {}) do allySet[idx] = true end
+				for pi, p in ipairs(m.players) do
+					local st = r.stats and r.stats[pi]
+					local side = st and st.side
+					if side == nil and #r.allies > 0 then side = (pi == m.me or allySet[pi]) and 0 or 1 end
+					if pi ~= m.me and side == 0 then
+						if p.name then rAllies[#rAllies + 1] = p.name; seenAlly[p.name] = true end
+						rAllySpecs[#rAllySpecs + 1] = p.spec or 0
+					elseif pi ~= m.me and side == 1 then
+						if p.name then rEnemies[#rEnemies + 1] = p.name; seenFoe[p.name] = true end
+						rEnemySpecs[#rEnemySpecs + 1] = p.spec or 0
+					end
+				end
+				if r.firstDeath and r.firstDeath > 0 then
+					fdTotal = fdTotal + 1
+					local fdSt = r.stats and r.stats[r.firstDeath]
+					local fdSide = fdSt and fdSt.side
+					if fdSide == nil and #r.allies > 0 then fdSide = (r.firstDeath == m.me or allySet[r.firstDeath]) and 0 or 1 end
+					if r.firstDeath == m.me then fdMe = fdMe + 1
+					elseif fdSide == 0 then fdAlly = fdAlly + 1
+					elseif fdSide == 1 then fdEnemy = fdEnemy + 1 end
+				end
+				if #rAllies > 0 or #rEnemies > 0 then
+					local myComp = { s.spec or 0 }
+					for _, sp in ipairs(rAllySpecs) do myComp[#myComp + 1] = sp end
+					local foeComp = {}
+					for _, sp in ipairs(rEnemySpecs) do foeComp[#foeComp + 1] = sp end
+					sr[#sr + 1] = {
+						won = r.won, allies = rAllies, enemies = rEnemies,
+						allySpecs = rAllySpecs, enemySpecs = rEnemySpecs,
+						allyComp = SortedKey(myComp), enemyComp = SortedKey(foeComp),
+					}
+				end
+			end
+			if #sr > 0 then s.shuffleRounds = sr end
+			if fdTotal > 0 then s.fdMe, s.fdAlly, s.fdEnemy, s.fdTotal = fdMe, fdAlly, fdEnemy, fdTotal end
+			for n in pairs(seenAlly) do s.allies[#s.allies + 1] = n end
+		end
 	end
 	local specs = {}
 	for i, v in ipairs(s.enemySpecs) do specs[i] = v end
@@ -209,6 +329,21 @@ local GROUPS = {
 }
 D.BRACKET_GROUPS = GROUPS
 
+local SHUFFLE_ROUND_GROUPS = { teammate = true, opponent = true, enemySpec = true, comp = true, allyComp = true }
+
+local function RoundKeys(r, by)
+	if by == "teammate" then return r.allies
+	elseif by == "opponent" then return r.enemies
+	elseif by == "enemySpec" then
+		local seen, out = {}, {}
+		for _, id in ipairs(r.enemySpecs or {}) do if id ~= 0 and not seen[id] then seen[id] = true; out[#out + 1] = id end end
+		return out
+	elseif by == "comp" then return r.enemyComp ~= "" and { r.enemyComp } or {}
+	elseif by == "allyComp" then return r.allyComp ~= "" and { r.allyComp } or {}
+	end
+	return {}
+end
+
 function D.Match(s, f)
 	-- single imported Shuffle rounds only show when picked, so they never count twice
 	if not f.bracket and s.bracket == "shuffle-round" then return false end
@@ -222,7 +357,32 @@ function D.Match(s, f)
 	if f.map and s.map ~= f.map then return false end
 	if f.season and s.season ~= f.season then return false end
 	if f.since and s.t < f.since then return false end
+	if f.tMin and s.t < f.tMin then return false end
+	if f.tMax and s.t > f.tMax then return false end
 	if f.result and s.result ~= f.result then return false end
+	if f.starred and not D.IsStarred(s) then return false end
+	if f.drillBy and f.drillKey ~= nil then
+		local hit = false
+		if SHUFFLE_ROUND_GROUPS[f.drillBy] and s.shuffleRounds then
+			for _, r in ipairs(s.shuffleRounds) do
+				for _, kk in ipairs(RoundKeys(r, f.drillBy)) do
+					if kk == f.drillKey then hit = true break end
+				end
+				if hit then break end
+			end
+		else
+			local fn = D.GROUP_BY[f.drillBy]
+			if fn then
+				local k = fn(s)
+				if type(k) == "table" then
+					for _, kk in ipairs(k) do if kk == f.drillKey then hit = true break end end
+				else
+					hit = (k == f.drillKey)
+				end
+			end
+		end
+		if not hit then return false end
+	end
 	if f.search and f.search ~= "" then
 		-- every word must match something: map, a player, a spec / class, bracket, result, comp
 		local text = D.SearchText(s)
@@ -237,7 +397,7 @@ end
 local RESULT_WORDS = { W = "win won victory", L = "loss lost defeat", D = "draw" }
 function D.SearchText(s)
 	if s.searchText then return s.searchText end
-	local parts = { s.map or "", s.bracket or "", RESULT_WORDS[s.result or ""] or "", s.char or "" }
+	local parts = { s.map or "", s.bracket or "", RESULT_WORDS[s.result or ""] or "", s.char or "", D.GetNote(s) or "" }
 	local SH = StinkieUI_Shared
 	local labels = SH and SH.MatchRecorder and SH.MatchRecorder.BRACKET_LABEL
 	local label = labels and labels[s.bracket or ""]
@@ -325,7 +485,11 @@ D.GROUP_BY = {
 		return out
 	end,
 	mySpec = function(s) return s.spec end,
-	hero = function(s) return s.hero end,
+	-- separate shared hero trees by spec (e.g. Hellcaller Destruction vs Hellcaller Affliction)
+	hero = function(s)
+		if not s.hero then return nil end
+		return s.spec and (s.spec .. ":" .. s.hero) or tostring(s.hero)
+	end,
 	teammate = function(s) return #s.allies > 0 and s.allies or nil end,
 	opponent = function(s) return #s.enemies > 0 and s.enemies or nil end,
 	faction = function(s) return s.side end,
@@ -359,16 +523,31 @@ D.GROUP_BY = {
 function D.Group(list, by)
 	local fn = D.GROUP_BY[by]
 	local buckets = {}
+	local roundMode = SHUFFLE_ROUND_GROUPS[by]
 	for _, s in ipairs(list) do
-		local k = fn(s)
-		if type(k) == "table" then
-			for _, kk in ipairs(k) do
-				buckets[kk] = buckets[kk] or {}
-				table.insert(buckets[kk], s)
+		if roundMode and s.shuffleRounds then
+			-- Count each Shuffle round separately under its actual round teammates / opponents / comps
+			for _, r in ipairs(s.shuffleRounds) do
+				local synth = {
+					result = r.won == true and "W" or r.won == false and "L" or "D",
+					bracket = "shuffle-round", dur = s.dur and math.floor(s.dur / math.max(1, #s.shuffleRounds)) or nil,
+				}
+				for _, kk in ipairs(RoundKeys(r, by)) do
+					buckets[kk] = buckets[kk] or {}
+					table.insert(buckets[kk], synth)
+				end
 			end
-		elseif k ~= nil then
-			buckets[k] = buckets[k] or {}
-			table.insert(buckets[k], s)
+		else
+			local k = fn(s)
+			if type(k) == "table" then
+				for _, kk in ipairs(k) do
+					buckets[kk] = buckets[kk] or {}
+					table.insert(buckets[kk], s)
+				end
+			elseif k ~= nil then
+				buckets[k] = buckets[k] or {}
+				table.insert(buckets[k], s)
+			end
 		end
 	end
 	local rows = {}
@@ -392,6 +571,231 @@ function D.RatingSeries(list)
 		if s.ratingAfter then out[#out + 1] = s.ratingAfter end
 	end
 	return out
+end
+
+-- Detailed oldest-first rating & MMR points linked back to each match summary (for interactive charts).
+function D.RatingPoints(list)
+	local out = {}
+	for i = #list, 1, -1 do
+		local s = list[i]
+		local mmr = (s.mmrAfter and s.mmrAfter > 0) and s.mmrAfter or ((s.mmr and s.mmr > 0) and s.mmr or nil)
+		if s.ratingAfter or mmr then
+			out[#out + 1] = {
+				summary = s, t = s.t, map = s.map, result = s.result, rounds = s.rounds, bracket = s.bracket,
+				rating = s.ratingAfter, delta = (s.rating and s.ratingAfter) and (s.ratingAfter - s.rating) or nil,
+				mmr = mmr,
+			}
+		end
+	end
+	return out
+end
+
+-- Sliding-window win rate over oldest-first matches (default 10-game window).
+function D.RollingWinRate(list, window)
+	window = window or 10
+	local ordered = {}
+	for i = #list, 1, -1 do
+		local s = list[i]
+		if (IsShuffle(s) and s.rounds) or s.result == "W" or s.result == "L" then
+			ordered[#ordered + 1] = s
+		end
+	end
+	local out = {}
+	local rw, rn = 0, 0
+	local qW, qN = {}, {}
+	for idx, s in ipairs(ordered) do
+		local w, n
+		if IsShuffle(s) and s.rounds then w, n = s.rounds, 6
+		elseif s.result == "W" then w, n = 1, 1
+		else w, n = 0, 1 end
+		qW[idx], qN[idx] = w, n
+		rw, rn = rw + w, rn + n
+		if idx > window then
+			rw = rw - qW[idx - window]
+			rn = rn - qN[idx - window]
+		end
+		if rn > 0 then
+			out[#out + 1] = { summary = s, rate = rw / rn, wins = rw, total = rn, idx = idx }
+		end
+	end
+	return out
+end
+
+-- 7 days (0=Sun..6=Sat) x 6 four-hour blocks (1=00-04 .. 6=20-24) win-rate grid.
+function D.Heatmap(list)
+	local grid = {}
+	for d = 0, 6 do
+		grid[d] = {}
+		for b = 1, 6 do grid[d][b] = { games = 0, rw = 0, rn = 0, w = 0, l = 0 } end
+	end
+	for _, s in ipairs(list) do
+		if s.t and s.t > 0 then
+			local day = tonumber(date("%w", s.t)) or 0
+			local hour = tonumber(date("%H", s.t)) or 0
+			local block = math.min(6, math.floor(hour / 4) + 1)
+			local cell = grid[day][block]
+			cell.games = cell.games + 1
+			if s.result == "W" then cell.w = cell.w + 1 elseif s.result == "L" then cell.l = cell.l + 1 end
+			if IsShuffle(s) and s.rounds then
+				cell.rw, cell.rn = cell.rw + s.rounds, cell.rn + 6
+			elseif s.result == "W" then
+				cell.rw, cell.rn = cell.rw + 1, cell.rn + 1
+			elseif s.result == "L" then
+				cell.rn = cell.rn + 1
+			end
+		end
+	end
+	for d = 0, 6 do
+		for b = 1, 6 do
+			local cell = grid[d][b]
+			cell.winRate = cell.rn > 0 and (cell.rw / cell.rn) or nil
+		end
+	end
+	return grid
+end
+
+-- Groups matches separated by > gapSec (default 45 min) into play sessions, newest first.
+function D.Sessions(list, gapSec)
+	gapSec = gapSec or 2700
+	if #list == 0 then return {} end
+	local ordered = {}
+	for i = #list, 1, -1 do ordered[#ordered + 1] = list[i] end
+	local sessions, cur = {}, nil
+	for _, s in ipairs(ordered) do
+		if not cur or (s.t - cur.endT) > gapSec then
+			cur = { startT = s.t, endT = s.t, matches = {} }
+			sessions[#sessions + 1] = cur
+		end
+		cur.endT = math.max(cur.endT, s.t)
+		cur.matches[#cur.matches + 1] = s
+	end
+	local out = {}
+	for i = #sessions, 1, -1 do
+		local raw = sessions[i]
+		local agg = D.Aggregate(raw.matches)
+		agg.startT = raw.startT
+		agg.endT = raw.endT
+		agg.span = math.max(agg.dur or 0, raw.endT - raw.startT)
+		agg.matches = raw.matches
+		out[#out + 1] = agg
+	end
+	return out
+end
+
+-- Momentum / tilt detector: win rate on first game of session, after a win, after a loss,
+-- after 2+ wins, and after 2+ losses.
+function D.Momentum(list, gapSec)
+	gapSec = gapSec or 2700
+	local buckets = {
+		first = { rw = 0, rn = 0, games = 0 },
+		afterWin = { rw = 0, rn = 0, games = 0 },
+		afterLoss = { rw = 0, rn = 0, games = 0 },
+		after2Wins = { rw = 0, rn = 0, games = 0 },
+		after2Losses = { rw = 0, rn = 0, games = 0 },
+	}
+	local function add(b, s)
+		b.games = b.games + 1
+		if IsShuffle(s) and s.rounds then b.rw, b.rn = b.rw + s.rounds, b.rn + 6
+		elseif s.result == "W" then b.rw, b.rn = b.rw + 1, b.rn + 1
+		elseif s.result == "L" then b.rn = b.rn + 1 end
+	end
+	local prevT, streakType, streakLen = nil, nil, 0
+	for i = #list, 1, -1 do
+		local s = list[i]
+		if not prevT or (s.t - prevT) > gapSec then
+			add(buckets.first, s)
+			streakType, streakLen = nil, 0
+		else
+			if streakType == "W" then
+				add(buckets.afterWin, s)
+				if streakLen >= 2 then add(buckets.after2Wins, s) end
+			elseif streakType == "L" then
+				add(buckets.afterLoss, s)
+				if streakLen >= 2 then add(buckets.after2Losses, s) end
+			end
+		end
+		prevT = s.t
+		if s.result == "W" or s.result == "L" then
+			if s.result == streakType then streakLen = streakLen + 1 else streakType, streakLen = s.result, 1 end
+		else
+			streakType, streakLen = nil, 0
+		end
+	end
+	for _, b in pairs(buckets) do b.winRate = b.rn > 0 and (b.rw / b.rn) or nil end
+	return buckets
+end
+
+-- Solo Shuffle 0-6..6-0 finish distribution + first-death breakdown.
+function D.ShuffleDist(list)
+	local counts = { [0] = 0, [1] = 0, [2] = 0, [3] = 0, [4] = 0, [5] = 0, [6] = 0 }
+	local total, fdMe, fdAlly, fdEnemy, fdTotal = 0, 0, 0, 0, 0
+	for _, s in ipairs(list) do
+		if IsShuffle(s) and s.rounds ~= nil and counts[s.rounds] ~= nil then
+			counts[s.rounds] = counts[s.rounds] + 1
+			total = total + 1
+		end
+		if s.fdTotal and s.fdTotal > 0 then
+			fdMe = fdMe + (s.fdMe or 0)
+			fdAlly = fdAlly + (s.fdAlly or 0)
+			fdEnemy = fdEnemy + (s.fdEnemy or 0)
+			fdTotal = fdTotal + s.fdTotal
+		end
+	end
+	return { counts = counts, total = total, fdMe = fdMe, fdAlly = fdAlly, fdEnemy = fdEnemy, fdTotal = fdTotal }
+end
+
+-- Plain-text Discord-friendly summary of one match scoreboard.
+function D.MatchSummaryText(m, specName, heroName)
+	specName = specName or tostring
+	heroName = heroName or tostring
+	local SH = StinkieUI_Shared
+	local labels = SH and SH.MatchRecorder and SH.MatchRecorder.BRACKET_LABEL or {}
+	local function shortNum(n)
+		if not n then return "0" end
+		if n >= 1e6 then return string.format("%.1fM", n / 1e6) end
+		if n >= 1e3 then return string.format("%.0fk", n / 1e3) end
+		return tostring(n)
+	end
+	local res = (m.rounds and (m.bracket == "shuffle" or m.bracket == "shuffle-u")) and (m.rounds .. "-" .. (6 - m.rounds))
+		or (m.result == "W" and "Win" or m.result == "L" and "Loss" or m.result == "D" and "Draw" or "-")
+	local dur = m.dur and string.format("%d:%02d", math.floor(m.dur / 60), m.dur % 60) or "?"
+	local head = string.format("%s | %s | %s | %s", labels[m.bracket] or m.bracket or "?", D.NormalizeMap(m.map) or "?", res, dur)
+	if m.rating and m.ratingAfter then
+		local d = m.ratingAfter - m.rating
+		head = head .. string.format(" | Rating %d -> %d (%s%d)", m.rating, m.ratingAfter, d >= 0 and "+" or "", d)
+	end
+	local lines = { head }
+	local build = specName(m.spec)
+	if m.hero then build = build .. " (" .. heroName(m.hero) .. ")" end
+	lines[#lines + 1] = "Build: " .. build
+	local note = D.GetNote(m)
+	if note and note ~= "" then lines[#lines + 1] = "Note: " .. note end
+	lines[#lines + 1] = ""
+	local me = m.players[m.me or 0]
+	local shuffle = m.bracket == "shuffle" or m.bracket == "shuffle-u"
+	local function addGroup(title, group)
+		if #group == 0 then return end
+		if title then lines[#lines + 1] = title end
+		for _, p in ipairs(group) do
+			local mark = (p == me) and "> " or "  "
+			local extras = ""
+			if p.int and p.int > 0 then extras = extras .. " Int:" .. p.int end
+			if p.disp and p.disp > 0 then extras = extras .. " Disp:" .. p.disp end
+			lines[#lines + 1] = string.format("%s%-20s %-14s Dmg:%-7s Heal:%-7s KB:%-2d D:%-2d%s",
+				mark, (p.name or "?"):match("^([^-]+)"), specName(p.spec), shortNum(p.dmg), shortNum(p.heal), p.kb or 0, p.deaths or 0, extras)
+		end
+	end
+	if shuffle or not me then
+		addGroup("Players:", m.players)
+	else
+		local allies, foes = {}, {}
+		for _, p in ipairs(m.players) do
+			if p.team == me.team then allies[#allies + 1] = p else foes[#foes + 1] = p end
+		end
+		addGroup("My Team:", allies)
+		addGroup("Enemy Team:", foes)
+	end
+	return table.concat(lines, "\n")
 end
 
 -- longest win and loss streaks, and the current streak (list newest first)

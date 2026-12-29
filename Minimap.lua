@@ -230,6 +230,7 @@ local function ApplyShape()
 	end
 	MM.ApplyHeaderArt()
 	MM.PinSquare()
+	if ns.MinimapButton and ns.MinimapButton.Place then ns.MinimapButton.Place() end
 end
 
 local function ApplyFonts()

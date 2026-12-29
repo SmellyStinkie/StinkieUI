@@ -35,7 +35,7 @@ C.TOP = { "t", "char", "bracket", "map", "mapID", "dur", "result", "rating", "ra
 	"queue", "srounds", "src", "scoreA", "scoreH", "rstats" }
 C.TOP_STRING = { char = true, bracket = true, map = true, loadout = true, pvpTalents = true, result = true, srounds = true, src = true, rstats = true }
 C.NO_INTERN = { srounds = true, pvpTalents = true, rstats = true } -- unique per match: kept inline
-C.PLAYER = { "name", "class", "spec", "race", "team", "role", "dmg", "heal", "kb", "deaths", "hk", "rating", "rchg", "mmr", "mmrchg", "stats" }
+C.PLAYER = { "name", "class", "spec", "race", "team", "role", "dmg", "heal", "kb", "deaths", "hk", "rating", "rchg", "mmr", "mmrchg", "stats", "int", "disp", "dtak" }
 C.PLAYER_STRING = { name = true, race = true, stats = true }
 
 local function clean(s)
@@ -359,7 +359,7 @@ function R.DebugScore()
 end
 
 -- Reads the scoreboard. Returns the match table, or nil + reason if it isn't readable yet.
-function R.Read(statNames)
+function R.Read(statNames, heroNames)
 	local bracket = R.Bracket()
 	if not bracket then return nil, "not a PvP match" end
 	local n = GetNumBattlefieldScores() or 0
@@ -456,7 +456,13 @@ function R.Read(statNames)
 		mySpec = idx and getInfo(idx) or nil
 	end)
 	local hero
-	pcall(function() hero = C_ClassTalents.GetActiveHeroTalentSpec() end)
+	pcall(function()
+		hero = C_ClassTalents.GetActiveHeroTalentSpec()
+		if hero and heroNames and C_Traits and C_Traits.GetSubTreeInfo then
+			local info = C_Traits.GetSubTreeInfo(C_ClassTalents.GetActiveConfigID(), hero)
+			if info and readable(info.name) and info.name ~= "" then heroNames[hero] = info.name end
+		end
+	end)
 	local m = {
 		t = time(),
 		char = MyName() .. "-" .. MyRealm(),
@@ -486,6 +492,7 @@ function R.Read(statNames)
 	if isShuffle then
 		pcall(R.AttachShuffleRounds, m, guidToIdx, victoryStat)
 	end
+	pcall(R.AttachDamageMeterStats, m, guidToIdx)
 	return m
 end
 
@@ -1019,6 +1026,65 @@ function R.AttachShuffleRounds(m, guidToIdx, victoryStat)
 	if rstats and rstats ~= "" then m.rstats = rstats end
 end
 
+-- Pulls match-wide Interrupts, Dispels and Damage Taken from Blizzard's Damage Meter once the
+-- match ends (out of combat). Sums every combat session created during this match so combat
+-- drops or multi-round shuffles don't lose earlier segments.
+function R.AttachDamageMeterStats(m, guidToIdx)
+	local dm = C_DamageMeter
+	local T = Enum and Enum.DamageMeterType
+	if not (m and m.players and dm and T) then return end
+	local sids = R.state and R.state.matchDmBefore and NewDamageMeterSessions(R.state.matchDmBefore)
+	local useCurrent = not (sids and #sids > 0)
+	if useCurrent and not (dm.GetCombatSessionFromType and Enum.DamageMeterSessionType) then return end
+	if not useCurrent and not dm.GetCombatSessionFromID then return end
+	local byFull, byBase = {}, {}
+	for i, p in ipairs(m.players) do
+		if p.name then
+			byFull[p.name] = i
+			local base = p.name:match("^([^-]+)")
+			if base and not byBase[base] then byBase[base] = i end
+		end
+	end
+	local function resolve(guid, name)
+		if guid and guidToIdx and guidToIdx[guid] then return guidToIdx[guid] end
+		if name then
+			if byFull[name] then return byFull[name] end
+			local base = name:match("^([^-]+)")
+			if base and byBase[base] then return byBase[base] end
+		end
+		return nil
+	end
+	local function collect(sess, field)
+		if type(sess) ~= "table" or type(sess.combatSources) ~= "table" then return end
+		for _, src in ipairs(sess.combatSources) do
+			if src and readable(src.totalAmount) then
+				local guid = readable(src.sourceGUID) and src.sourceGUID or nil
+				local name = readable(src.name) and src.name or nil
+				local idx = resolve(guid, name)
+				if idx then
+					local p = m.players[idx]
+					p[field] = (p[field] or 0) + math.floor(src.totalAmount + 0.5)
+				end
+			end
+		end
+	end
+	local metrics = { { T.Interrupts, "int" }, { T.Dispels, "disp" }, { T.DamageTaken, "dtak" } }
+	for _, pair in ipairs(metrics) do
+		local metric, field = pair[1], pair[2]
+		if metric ~= nil then
+			if useCurrent then
+				local ok, sess = pcall(dm.GetCombatSessionFromType, Enum.DamageMeterSessionType.Current, metric)
+				if ok then collect(sess, field) end
+			else
+				for _, sid in ipairs(sids) do
+					local ok, sess = pcall(dm.GetCombatSessionFromID, sid, metric)
+					if ok then collect(sess, field) end
+				end
+			end
+		end
+	end
+end
+
 ---------------------------------------------------------------------------
 -- Saving
 ---------------------------------------------------------------------------
@@ -1027,6 +1093,7 @@ local function Inbox()
 	local box = StinkieUIMatchInbox
 	box.records = box.records or {}
 	box.statNames = box.statNames or {}
+	box.heroNames = box.heroNames or {}
 	return box
 end
 R.Inbox = Inbox
@@ -1088,7 +1155,7 @@ function R.Save(m)
 	local line = C.Encode(m)
 	if R.receiver then
 		-- the history window is loaded: hand it over directly
-		local ok, err = pcall(R.receiver, line, box.statNames)
+		local ok, err = pcall(R.receiver, line, box.statNames, box.heroNames)
 		if not ok then ns.Error(err); table.insert(box.records, line) end
 	else
 		table.insert(box.records, line)
@@ -1121,7 +1188,7 @@ R.MAX_TRIES = 45
 local function Reset() state.done, state.pending, state.tries, state.candidate = false, false, 0, nil end
 
 local function Finish(m)
-	state.done, state.pending, state.candidate = true, false, nil
+	state.done, state.pending, state.candidate, state.matchDmBefore = true, false, nil, nil
 	R.ResetShuffle()
 	local key = R.BRACKET_SETTING[m.bracket]
 	-- queue time (waiting outside other matches only), taken even if this bracket isn't saved
@@ -1137,7 +1204,7 @@ local function TryRecord()
 	if state.done or not state.pending then return end
 	state.tries = state.tries + 1
 	local box = Inbox()
-	local ok, m, why = pcall(R.Read, box.statNames)
+	local ok, m, why = pcall(R.Read, box.statNames, box.heroNames)
 	-- rated: the game fills in rating and MMR changes a moment after the scoreboard appears.
 	-- Saved too early, a win or loss looked like +0. Wait for them (up to ~8 s), then save anyway.
 	-- What was read so far is kept, so leaving the match during the wait still saves it.
@@ -1167,6 +1234,7 @@ function R:Init()
 	MyName(); MyRealm()
 	ns:On("PVP_MATCH_ACTIVE", function()
 		Reset()
+		if not state.matchDmBefore then state.matchDmBefore = DamageMeterSessionSet() end
 		if IsShuffleMatch() then R.OnShuffleState() end
 	end)
 	ns:On("PVP_MATCH_STATE_CHANGED", function() R.OnShuffleState() end)
@@ -1190,6 +1258,7 @@ function R:Init()
 			R.Note("left before the scoreboard could be read", nil, R.lastFailure)
 		end
 		Reset()
+		state.matchDmBefore = R.Bracket() and DamageMeterSessionSet() or nil
 		if not IsShuffleMatch() then R.ResetShuffle() else R.OnShuffleState() end
 	end)
 	ns:On("PVP_MATCH_COMPLETE", function()
@@ -1244,7 +1313,7 @@ SLASH_STINKIEMH2 = "/matchhistory"
 SlashCmdList.STINKIEMH = function(msg)
 	msg = strlower(strtrim(msg or ""))
 	if msg == "import" then R.Import() return end
-	R.Open((msg == "stats") and "stats" or nil)
+	R.Open((msg == "stats" or msg == "charts") and msg or nil)
 end
 
 ns:RegisterModule("MatchRecorder", R)

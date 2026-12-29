@@ -961,6 +961,16 @@ local function BuildMinimapPage(page)
 	page:Slider("X offset", -100, 100, 1, Getter(cfg, "coordX"), Setter(cfg, "coordX"))
 	page:Slider("Y offset", -100, 100, 1, Getter(cfg, "coordY"), Setter(cfg, "coordY"))
 	page:TextStyle("Coordinates", function() return cfg().coordStyle end)
+	page:Header("Stinkie UI button")
+	local function mbcfg() return ns.db.minimapButton end
+	page:Check("Show Stinkie UI minimap button", Getter(mbcfg, "enabled"), Setter(mbcfg, "enabled"))
+	page:Check("Lock button position", Getter(mbcfg, "locked"), Setter(mbcfg, "locked"))
+	page:Slider("Button size", 20, 44, 1, Getter(mbcfg, "size"), Setter(mbcfg, "size"))
+	page:Button("Reset button position", function()
+		mbcfg().angle = 225
+		if ns.MinimapButton then ns.MinimapButton:Refresh() end
+	end)
+	page:Note("Left-click: options. Right-click: Match History (/mh). Middle-click: Match Stats. Drag around the minimap to move.", 36)
 end
 
 local function BuildPlateGeneralPage(page)
@@ -2453,6 +2463,7 @@ local function BuildCombatLogPage(page)
 			match and ns.CombatLog.labels[match] or "none"))
 	end
 	page:Note("The log is written to World of Warcraft\\_retail_\\Logs\\WoWCombatLog-*.txt for Warcraft Logs, wowarenalogs and similar tools.", 48)
+	page:Note("WoW addons can't delete files from your Logs folder; prune old logs manually or with an uploader's auto-archive setting.", 36)
 end
 
 local function BuildCooldownPage(page)
@@ -2693,6 +2704,16 @@ local function BuildGeneralPage(page)
 	page:Header("Layout")
 	page:Button("Unlock / lock frames", function() ns:SetLocked(ns.unlocked) end)
 	page:Note("While unlocked: drag a box, or click it and use the arrow keys (Shift = 10). Every page also has exact X/Y fields.", 48)
+	page:Header("Minimap button")
+	local function mbcfg() return ns.db.minimapButton end
+	page:Check("Show Stinkie UI minimap button", Getter(mbcfg, "enabled"), Setter(mbcfg, "enabled"))
+	page:Check("Lock minimap button position", Getter(mbcfg, "locked"), Setter(mbcfg, "locked"))
+	page:Slider("Minimap button size", 20, 44, 1, Getter(mbcfg, "size"), Setter(mbcfg, "size"))
+	page:Button("Reset minimap button position", function()
+		mbcfg().angle = 225
+		if ns.MinimapButton then ns.MinimapButton:Refresh() end
+	end)
+	page:Note("Left-click: options. Right-click: Match History (/mh). Middle-click: Match Stats. Drag around the minimap to move.", 36)
 	page:Column(2)
 	page:Header("Community")
 	page:Note("Questions or ideas? Ask in #stinkie-ui on Discord, or drop by the stream.", 36)
