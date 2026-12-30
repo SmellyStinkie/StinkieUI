@@ -4,14 +4,17 @@ def cross():
     return [[(a,0),(a,a),(0,a),(0,b),(a,b),(a,1000),(b,1000),(b,b),(1000,b),(1000,a),(b,a),(b,0)]]
 
 def shield():
-    # heater shield: flat top with rounded shoulders, straight sides, curved to a point
-    import math
-    pts = [(500,1000),(860,960),(900,900),(900,560)]
-    # right curve down to the point
-    for i in range(1, 9):
-        t = i / 9
-        x = 900 - 400 * (t ** 1.6)
-        y = 560 - 560 * (1 - (1 - t) ** 1.8)
+    # heater shield: flat top with rounded shoulders, straight sides, curving cleanly to a pointed tip
+    pts = [(500,1000),(860,960),(900,900),(900,600)]
+    # quadratic Bezier from (900,600) with control (890,360) to pointed tip (500,0)
+    p0x, p0y = 900, 600
+    p1x, p1y = 890, 360
+    p2x, p2y = 500, 0
+    for i in range(1, 10):
+        t = i / 10
+        u = 1 - t
+        x = u * u * p0x + 2 * u * t * p1x + t * t * p2x
+        y = u * u * p0y + 2 * u * t * p1y + t * t * p2y
         pts.append((round(x), round(y)))
     pts.append((500,0))
     left = [(1000 - x, y) for (x, y) in reversed(pts[1:-1])]

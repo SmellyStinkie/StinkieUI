@@ -139,7 +139,10 @@ local function UpdateHealth(f, immediate)
 	local u = f.unit
 	ns.UpdateHealthBar(f, u, immediate)
 	if f.HealthText:IsShown() then
-		f.HealthText:SetText(ns.FormatHealth(u, "percent"))
+		local cfg = ns.db.nameplates
+		local mode = f.friendly and (cfg.friendlyHealthTextMode or "percent") or (cfg.healthTextMode or "percent")
+		local prec = f.friendly and (cfg.friendlyHealthPrecision or "short") or (cfg.healthPrecision or "short")
+		f.HealthText:SetText(ns.FormatHealth(u, mode, prec))
 	end
 end
 
@@ -171,10 +174,25 @@ end
 local Utf8Head = ns.Utf8Head
 NP.Utf8Head = Utf8Head
 
+function NP.ShouldShowLevel(f, unit)
+	local cfg = ns.db.nameplates
+	if f.friendly then return cfg.friendlyShowLevel and true or false end
+	if not cfg.showLevel then return false end
+	if not cfg.showLevelNPCOnly then return true end
+	local u = unit or f.unit
+	if not u then return true end
+	local isPlayer = UnitIsPlayer(u)
+	if issecret(isPlayer) then
+		local _, itype = IsInInstance()
+		return not (itype == "arena" or itype == "pvp")
+	end
+	return not isPlayer
+end
+
 local function UpdateName(f)
 	local u = f.unit
 	local cfg = ns.db.nameplates
-	if (f.friendly and cfg.friendlyShowLevel) or (not f.friendly and cfg.showLevel) then
+	if NP.ShouldShowLevel(f, u) then
 		local level = UnitLevel(u)
 		local text
 		if level and level > 0 then
@@ -186,6 +204,7 @@ local function UpdateName(f)
 		f.Level:SetText(text)
 		f.Level:Show()
 	else
+		f.Level:SetText("")
 		f.Level:Hide()
 	end
 	local name = ns.UnitDisplayName(u, f.friendly and cfg.friendlyNameFormat or cfg.nameFormat)
@@ -829,8 +848,7 @@ local function LayoutPlate(f)
 
 	f.Name:ClearAllPoints()
 	f.Level:ClearAllPoints()
-	local showLevel = cfg.showLevel
-	if friendly then showLevel = cfg.friendlyShowLevel end
+	local showLevel = NP.ShouldShowLevel(f, f.unit)
 	local nameInBar = not friendly and cfg.nameInBar
 	if friendly then
 		f.Name:SetJustifyH("CENTER")

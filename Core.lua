@@ -416,9 +416,11 @@ local function unit(t)
 	t.showName = t.showName ~= false
 	t.nameFormat = "full" -- full | first | last
 	t.showLevel = false
+	t.showLevelNPCOnly = false
 	t.leaderIcon = false -- crown on the group leader
 	t.nameAbove = false
 	t.healthText = "percent"
+	t.healthPrecision = "short" -- short (1M) | decimal (1.2M) | thousands (1045K) | exact (990,231)
 	t.shields = true -- absorb shield and overshield on the health bar
 	t.nameStyle = text(t.textSize or 12)
 	t.healthStyle = text(t.textSize or 12)
@@ -524,7 +526,7 @@ ns.defaults = {
 		buffs = true, buffFilter = "all", -- mine | all
 		buffPosition = "ON", -- ON (the frame's bottom right corner) | BELOW (the row under the frame)
 		buffSize = 16, buffMax = 3,
-		healthText = "percent",
+		healthText = "percent", healthPrecision = "short",
 		nameFormat = "full", showLevel = false,
 		marker = false, markerSize = 16, -- raid icon (target marker): on the frame's top edge unless moved
 		markerAnchor = "TOP", markerX = 0, markerY = 0, -- TOP | BOTTOM | LEFT | RIGHT | CENTER, then moved by X / Y
@@ -621,7 +623,8 @@ ns.defaults = {
 	nameplates = {
 		enabled = true,
 		width = 130, height = 12, castHeight = 10,
-		showLevel = true, showHealthText = false,
+		showLevel = true, showLevelNPCOnly = false, showHealthText = false,
+		healthTextMode = "percent", healthPrecision = "short",
 		nameInBar = false,
 		minionScale = 1, -- width of pet / guardian / totem plates relative to normal
 		shrinkMinions = false, -- let the game scale those plates down ("simplified" nameplates)
@@ -688,6 +691,7 @@ ns.defaults = {
 		friendlyMarker = true, friendlyMarkerSize = 28,
 		friendlyHealerSize = 20,
 		friendlyShowLevel = false, friendlyHealthText = false,
+		friendlyHealthTextMode = "percent", friendlyHealthPrecision = "short",
 		-- threat % just above your target's health bar: LEFT | CENTER | RIGHT
 		threatText = false, threatSide = "RIGHT", threatStyle = text(14),
 		threatYellow = 30, threatOrange = 70, -- % where the color steps up
@@ -720,7 +724,7 @@ ns.defaults = {
 		growth = "DOWN",
 		power = "healer", -- all | healer | none
 		powerHeight = 5,
-		healthText = "percent",
+		healthText = "percent", healthPrecision = "short",
 		nameFormat = "full", showLevel = false,
 		nameStyle = text(12),
 		healthStyle = text(12),
@@ -848,6 +852,7 @@ ns.defaults = {
 		copyButton = true, dragCopy = false,
 		-- text
 		fontSize = 0, -- 0: each window keeps its size from Blizzard's chat settings
+		tabFontSizes = {}, -- chat window ID -> font size override (0 / nil = use fontSize)
 		outline = "NONE", spacing = 1, indent = true,
 		timestamps = "hm", -- none | hm | hms
 		clock24 = true,
@@ -1031,7 +1036,7 @@ ns.defaults = {
 		power = "healer", powerHeight = 4, -- all | healer | none
 		showName = true, nameFormat = "full", namePosition = "TOPLEFT", -- TOPLEFT | TOP
 		nameMaxChars = 0,     -- 0 = whole names
-		healthText = "none", healthPosition = "CENTER", -- CENTER | BOTTOM | TOPRIGHT ("Dead" and "Offline" always show)
+		healthText = "none", healthPrecision = "short", healthPosition = "CENTER", -- CENTER | BOTTOM | TOPRIGHT ("Dead" and "Offline" always show)
 		nameStyle = text(11), healthStyle = text(11),
 		roleIcon = "all", roleSize = 11, -- all | tankHealer | none
 		marker = true, markerSize = 14, leaderIcon = false,
@@ -1062,7 +1067,7 @@ ns.defaults = {
 		growth = "DOWN",
 		showPower = true, powerHeight = 4,
 		shields = true,
-		healthText = "percent",
+		healthText = "percent", healthPrecision = "short",
 		showName = true, nameFormat = "full", showLevel = false,
 		nameStyle = text(12),
 		healthStyle = text(12),
@@ -1073,7 +1078,7 @@ ns.defaults = {
 	partyTargets = {
 		enabled = false,
 		width = 90, height = 18, showPower = false, powerHeight = 3,
-		showName = true, nameAbove = false, healthText = "percent", shields = false,
+		showName = true, nameAbove = false, healthText = "percent", healthPrecision = "short", shields = false,
 		nameFormat = "full", showLevel = false,
 		nameStyle = text(10, true), healthStyle = text(10),
 		hideInPvP = true,
@@ -1222,10 +1227,12 @@ ns.defaults = {
 		mplusRuns = true, -- best run for every current-season dungeon on player tooltips
 		mplusShift = false, -- hold Shift to expand dungeon runs
 		mplusLFG = true, -- Mythic+ score & best key in Premade Groups (listings & applicants)
+		mplusLFGSelf = true, -- side tooltip with your own M+ score & dungeon keys when hovering Premade Groups > Dungeons
 		pvpRatings = true, -- current-season PvP ratings on player tooltips
 		pvpWLShift = true, -- only show PvP win-loss record while holding Shift
 		pvpLFG = true, -- PvP rating in Premade Groups (listings & applicants)
 		lfgBadges = true, -- inline M+ / PvP rating badge on Premade Group rows
+		ahPrice = true, -- passively remember Auction House prices (with bait filtering) on item tooltips
 		ids = false, -- spell and item IDs
 	},
 	-- Buff frame: Blizzard's buff / debuff icons, flat look and auto hide (layout stays in Edit Mode)
@@ -2260,8 +2267,8 @@ ns.MOVER_PAGE = {
 	raid = "Unit Frames > Raid Frames",
 	bossFrames = "Unit Frames > Boss Frames",
 	classPower = "Unit Frames > Class Resource",
-	combatIcon = "Unit Frames > Combat Indicator",
-	combatText = "Unit Frames > Combat Indicator",
+	combatIcon = "Quality of Life > Combat Indicator",
+	combatText = "Quality of Life > Combat Indicator",
 	arena = "PvP > Arena Frames",
 	healerCC = "PvP > PvP Assist",
 	precog = "PvP > PvP Assist",
@@ -2285,7 +2292,7 @@ ns.MOVER_PAGE = {
 	questText = "Interface > Objectives",
 	gcdHistory = "Quality of Life > GCD History & APM",
 	apm = "Quality of Life > GCD History & APM",
-	mplusTeleport = "Quality of Life > Automation",
+	mplusTeleport = "PvE > Mythic+",
 	missingPet = "Quality of Life > Reminders",
 	missingBuffs = "Quality of Life > Reminders",
 	soulstoneRaid = "Quality of Life > Reminders",
@@ -2968,6 +2975,10 @@ SlashCmdList.STINKIEUI = function(msg)
 		ns.Tooltip.Debug()
 	elseif msg == "lfg" then
 		if ns.Tooltip and ns.Tooltip.DebugLFG then ns.Tooltip.DebugLFG() end
+	elseif msg == "tp" then
+		if ns.MPlusTeleport and ns.MPlusTeleport.Debug then ns.MPlusTeleport.Debug() end
+	elseif msg == "combatlog" then
+		if ns.CombatLog and ns.CombatLog.Debug then ns.CombatLog.Debug() end
 	elseif msg == "taint" then
 		ns.PrintTaint()
 	elseif msg == "dmg" then
@@ -2978,6 +2989,9 @@ SlashCmdList.STINKIEUI = function(msg)
 		if ns.Nameplates and ns.Nameplates.PrintStacking then ns.Nameplates.PrintStacking() end
 	elseif msg == "auras" then
 		if ns.Nameplates and ns.Nameplates.DebugTarget then ns.Nameplates.DebugTarget() end
+		if ns.DebugDispel then ns.DebugDispel() end
+	elseif msg == "dispel" then
+		if ns.DebugDispel then ns.DebugDispel() end
 	elseif msg == "flags" then
 		if ns.FlagCap then ns.FlagCap.Debug() end
 	elseif msg == "flags reset" then

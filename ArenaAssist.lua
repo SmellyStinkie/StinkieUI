@@ -304,6 +304,7 @@ local function RemoveKick(f)
 		end
 	end
 	AA:LayoutKicks()
+	if AA.SyncTicker then AA.SyncTicker() end
 end
 
 -- name / class may be hidden values: they go straight to SetText / SetAtlas, never compared.
@@ -337,6 +338,7 @@ function AA:AddKick(name, class, test)
 	table.insert(AA.kicks, f)
 	f:Show()
 	AA:LayoutKicks()
+	if AA.SyncTicker then AA.SyncTicker() end
 end
 
 -- drop kicks whose cooldown has run out
@@ -658,13 +660,37 @@ function AA:Init()
 		AA:Refresh()
 	end)
 	ns:On("PVP_MATCH_ACTIVE", function() wipe(kbArenaDead) end)
-	ns:On("UNIT_HEALTH", function(_, u) if u then AA.CheckArenaKill(u) end end)
-	ns:On("UNIT_FLAGS", function(_, u) if u then AA.CheckArenaKill(u) end end)
-	ns:On("ARENA_OPPONENT_UPDATE", function(_, u) if u then AA.CheckArenaKill(u) end end)
+	-- Only listen to UNIT_HEALTH / UNIT_FLAGS while in an arena with Arena Kill enabled,
+	-- avoiding hundreds of wasted event calls/sec in raids and Mythic+.
+	local kbEv = CreateFrame("Frame")
+	kbEv:SetScript("OnEvent", function(_, _, u)
+		if u then AA.CheckArenaKill(u) end
+	end)
+	AA.kbEv = kbEv
+	function AA.SyncKBEvents()
+		local want = cfg().killingBlow and InstanceType() == "arena"
+		if want and not kbEv.listening then
+			kbEv.listening = true
+			kbEv:RegisterEvent("UNIT_HEALTH")
+			kbEv:RegisterEvent("UNIT_FLAGS")
+			kbEv:RegisterEvent("ARENA_OPPONENT_UPDATE")
+		elseif not want and kbEv.listening then
+			kbEv.listening = nil
+			kbEv:UnregisterAllEvents()
+		end
+	end
 	ns:On("PLAYER_LOGOUT", AA.RestoreKBVolume)
 	AA.RestoreKBVolume()
+	-- Dedicated 0.5s ticker frame sleeps whenever neither raid healer gating nor kick expiry is needed.
+	local ticker = CreateFrame("Frame")
+	ticker:Hide()
+	AA.ticker = ticker
+	function AA.SyncTicker()
+		local want = (IsInRaid() and not AA.testMode and cfg().healerCC) or (#AA.kicks > 0)
+		ticker:SetShown(want and true or false)
+	end
 	local elapsed = 0
-	ev:SetScript("OnUpdate", ns.Timed("PvP Assist", function(_, dt)
+	ticker:SetScript("OnUpdate", ns.Timed("PvP Assist", function(_, dt)
 		elapsed = elapsed + dt
 		if elapsed < 0.5 then return end
 		elapsed = 0
@@ -727,7 +753,7 @@ end
 
 local function ScanSeasonTitleIDs()
 	if seasonAchCache then return seasonAchCache end
-	if not (GetCategoryList and GetCategoryInfo and GetCategoryNumAchievements and GetAchievementInfo) then
+	if not (GetCategoryNumAchievements and GetAchievementInfo) then
 		return {}
 	end
 	local phrase = CurrentSeasonPhrase()
@@ -737,46 +763,63 @@ local function ScanSeasonTitleIDs()
 		if ok and type(s) == "number" and s > 0 then dispSeason = s end
 	end
 	local seasonNeedle = dispSeason and ("Season " .. dispSeason) or nil
-	-- PvP (95) + its subcategories, plus Feats of Strength (81) -> PvP (15270)
-	local cats = {}
-	local okC, list = pcall(GetCategoryList)
-	if okC and type(list) == "table" then
-		for _, catID in ipairs(list) do
-			local okI, cname, parentID = pcall(GetCategoryInfo, catID)
-			if okI and (catID == 95 or parentID == 95 or catID == 15270 or parentID == 81
-				or (type(cname) == "string" and (cname:find("Player vs. Player", 1, true) or cname:find("Arena", 1, true) or cname:find("Battleground", 1, true)))) then
-				cats[#cats + 1] = catID
-			end
-		end
-	end
 	local best = {} -- key -> { id, tier } (tier 3 = exact phrase, 2 = Season N, 1 = any highest ID)
-	for _, catID in ipairs(cats) do
+	local tier3Count, scanned = 0, 0
+	local MAX_SCAN = 1200
+
+	local function ScanCat(catID)
+		if tier3Count >= #TITLE_DEFS or scanned >= MAX_SCAN then return end
 		local okN, num = pcall(GetCategoryNumAchievements, catID)
-		if okN and type(num) == "number" and num > 0 then
-			for idx = 1, num do
-				local okA, achID, name = pcall(GetAchievementInfo, catID, idx)
-				if okA and type(achID) == "number" and type(name) == "string" then
-					for _, def in ipairs(TITLE_DEFS) do
-						if name:find(def.prefix) then
-							local tier = 1
-							if phrase and name:find(phrase, 1, true) then
-								tier = 3
-							elseif seasonNeedle and name:find(seasonNeedle, 1, true) then
-								tier = 2
-							end
-							local cur = best[def.key]
-							if not cur or tier > cur.tier or (tier == cur.tier and achID > cur.id) then
-								best[def.key] = { id = achID, tier = tier }
-							end
+		if not (okN and type(num) == "number" and num > 0) then return end
+		for idx = 1, num do
+			scanned = scanned + 1
+			if scanned > MAX_SCAN then return end
+			local achID, name = GetAchievementInfo(catID, idx)
+			if type(achID) == "number" and type(name) == "string" then
+				for i = 1, #TITLE_DEFS do
+					local def = TITLE_DEFS[i]
+					if name:find(def.prefix) then
+						local tier = 1
+						if phrase and name:find(phrase, 1, true) then
+							tier = 3
+						elseif seasonNeedle and name:find(seasonNeedle, 1, true) then
+							tier = 2
+						end
+						local cur = best[def.key]
+						if not cur or tier > cur.tier or (tier == cur.tier and achID > cur.id) then
+							if tier == 3 and (not cur or cur.tier < 3) then tier3Count = tier3Count + 1 end
+							best[def.key] = { id = achID, tier = tier }
+							if tier3Count >= #TITLE_DEFS then return end
 						end
 					end
 				end
 			end
 		end
 	end
+
+	-- Fast path: Feats of Strength -> Player vs. Player (15270) holds Legend / Strategist / Gladiator.
+	ScanCat(15270)
+	-- Fallback only if all 3 weren't found at exact season match in 15270: check PvP (95) and its subcategories.
+	-- Never scan all of Feats of Strength (81), which contains thousands of unrelated achievements.
+	if tier3Count < #TITLE_DEFS and scanned < MAX_SCAN and GetCategoryList and GetCategoryInfo then
+		local okC, list = pcall(GetCategoryList)
+		if okC and type(list) == "table" then
+			for _, catID in ipairs(list) do
+				if catID ~= 15270 then
+					local okI, cname, parentID = pcall(GetCategoryInfo, catID)
+					if okI and (catID == 95 or parentID == 95
+						or (parentID == 81 and type(cname) == "string" and cname:find("Player vs. Player", 1, true))) then
+						ScanCat(catID)
+						if tier3Count >= #TITLE_DEFS or scanned >= MAX_SCAN then break end
+					end
+				end
+			end
+		end
+	end
+
 	local ids = {}
 	for k, v in pairs(best) do ids[k] = v.id end
-	if next(ids) then seasonAchCache = ids end
+	seasonAchCache = ids
 	return ids
 end
 
@@ -827,6 +870,8 @@ function AA.UpdateConquestProgress()
 	local cf = _G.ConquestFrame
 	if ns.IS_FOREVER or not cf then return end
 	local on = ns.db and ns.db.arenaAssist and ns.db.arenaAssist.conquestProgress ~= false
+	-- Never scan achievements while the PvP Rated tab isn't open (avoids freezes on zone/roster events)
+	if on and cf.IsShown and not cf:IsShown() then return end
 	local prog = on and AA.FindSeasonPvPTitleProgress() or nil
 	for _, def in ipairs(TITLE_DEFS) do
 		local btn = FindConquestButton(cf, def)
@@ -891,9 +936,11 @@ function AA:Refresh()
 		if h then h:SetScale(ns.db.scale) end
 	end
 	-- each part on its own, so a failure in one can't switch off the others
-	for _, fn in ipairs({ AA.UpdateHealers, AA.UpdatePrecog, AA.UpdateKickEvents, AA.LayoutKicks, AA.UpdateKB, AA.UpdateConquestProgress }) do
-		local ok, err = pcall(fn, AA)
-		if not ok then ns.Error(err) end
+	for _, fn in ipairs({ AA.UpdateHealers, AA.UpdatePrecog, AA.UpdateKickEvents, AA.LayoutKicks, AA.UpdateKB, AA.UpdateConquestProgress, AA.SyncKBEvents, AA.SyncTicker }) do
+		if fn then
+			local ok, err = pcall(fn, AA)
+			if not ok then ns.Error(err) end
+		end
 	end
 end
 

@@ -119,35 +119,48 @@ local function Queue()
 	end)
 end
 
+-- Lightweight pass for the Premade Groups category buttons only (skips scanning all ~700 font objects).
+local function ApplyStringsOnly()
+	if not ns.db.globalFont or CJK[GetLocale()] then return end
+	local path = ns.GetFontPath()
+	if not ns.FontLoads(path) then return end
+	EachString(function(s)
+		local p, size, flags = s:GetFont()
+		if not size or size <= 0 then return end
+		if not stringOriginal[s] then stringOriginal[s] = { p, size, flags } end
+		if p ~= path then s:SetFont(path, size, flags or "") end
+	end)
+end
+
 local hooked = {}
-local function HookShow(name)
+local function HookShow(name, fn)
 	local frame = _G[name]
 	if frame and not hooked[name] and frame.HookScript then
 		hooked[name] = true
-		frame:HookScript("OnShow", Queue)
+		frame:HookScript("OnShow", fn)
 	end
 end
 
 function GF:Init()
 	GF.ApplyWorldNameSize()
 	Queue()
-	ns:On("ADDON_LOADED", function()
-		Queue()
-		HookShow("CharacterFrame")
-		HookShow("InspectFrame")
-		HookShow("PVEFrame")
+	ns:On("ADDON_LOADED", function(_, name)
+		-- only Blizzard UI addons introduce new Blizzard font objects; skip third-party addons once applied
+		if not applied or (type(name) == "string" and name:find("^Blizzard_") ~= nil) then
+			Queue()
+		end
+		HookShow("PVEFrame", ApplyStringsOnly)
 	end)
 	-- a cold login can refuse the font file for a few seconds; retry only until applied
 	ns:On("PLAYER_ENTERING_WORLD", function()
-		Queue()
 		if not applied then
+			Queue()
 			C_Timer.After(2, function() if not applied then Queue() end end)
 			C_Timer.After(6, function() if not applied then Queue() end end)
 			C_Timer.After(15, function() if not applied then Queue() end end)
 		end
 	end)
-	HookShow("CharacterFrame")
-	HookShow("PVEFrame")
+	HookShow("PVEFrame", ApplyStringsOnly)
 end
 
 function GF:Refresh()

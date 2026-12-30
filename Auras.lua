@@ -1,5 +1,6 @@
 -- StinkieUI: aura icons via Blizzard's AuraContainer (works in restricted PvP/combat contexts).
 local _, ns = ...
+local issecret = ns.issecret
 
 -- Filter presets. "!" negates a component, which keeps groups from showing duplicates.
 ns.AuraFilters = {
@@ -10,6 +11,161 @@ ns.AuraFilters = {
 	externalDefensive = "HELPFUL|EXTERNAL_DEFENSIVE|!BIG_DEFENSIVE",
 	dispellable = "HARMFUL|RAID_PLAYER_DISPELLABLE|!CROWD_CONTROL",
 }
+
+-- Warlock Grimoire: Imp Lord lets all 3 specs dispel Magic via Singe Magic even when another
+-- demon is active (and keeps Singe Magic available after the Imp Lord expires), which Blizzard's
+-- RAID_PLAYER_DISPELLABLE filter misses. When talented or when Singe Magic is known, friendly
+-- dispel containers (Party, Raid, BG Allies, Player) switch to HARMFUL +
+-- includeDispelTypes = { Magic = true } inside Blizzard's secure AuraContainer (100% secret-safe
+-- in Arena, Blitz/BGs, M+, Raid, and open world).
+ns.GRIMOIRE_IMP_LORD_SPELL = 1276452
+local GRIMOIRE_IMP_LORD_NAME = "Grimoire: Imp Lord"
+local SINGE_MAGIC_SPELLS = { 119905, 132411, 89808 } -- Command Demon / Sacrifice / Pet Singe Magic
+local SINGE_MAGIC_NAME = "Singe Magic"
+local MAGIC_ONLY = { includeDispelTypes = { Magic = true } }
+local EXCLUDE_MAGIC = { excludeDispelTypes = { Magic = true } }
+
+local function SpellKnown(id)
+	if not id then return false end
+	local sb = C_SpellBook
+	if sb then
+		if sb.IsSpellKnownOrInSpellBook then
+			local ok, known = pcall(sb.IsSpellKnownOrInSpellBook, id)
+			if ok and known then return true end
+		end
+		if sb.IsSpellKnown then
+			local ok, known = pcall(sb.IsSpellKnown, id)
+			if ok and known then return true end
+		end
+	end
+	return false
+end
+
+local function SpellKnownByName(name)
+	if not (C_Spell and C_Spell.GetSpellInfo) then return false end
+	local ok, info = pcall(C_Spell.GetSpellInfo, name)
+	return ok and type(info) == "table" and info.spellID ~= nil and SpellKnown(info.spellID)
+end
+
+local function HasImpLordTalent()
+	if not (C_ClassTalents and C_ClassTalents.GetActiveConfigID and C_Traits
+		and C_Traits.GetConfigInfo and C_Traits.GetTreeNodes and C_Traits.GetNodeInfo
+		and C_Traits.GetEntryInfo and C_Traits.GetDefinitionInfo) then
+		return false
+	end
+	local okCfg, configID = pcall(C_ClassTalents.GetActiveConfigID)
+	if not (okCfg and configID) then return false end
+	local okInfo, configInfo = pcall(C_Traits.GetConfigInfo, configID)
+	if not (okInfo and configInfo and configInfo.treeIDs) then return false end
+	for _, treeID in ipairs(configInfo.treeIDs) do
+		local okNodes, nodeIDs = pcall(C_Traits.GetTreeNodes, treeID)
+		if okNodes and nodeIDs then
+			for _, nodeID in ipairs(nodeIDs) do
+				local okN, ni = pcall(C_Traits.GetNodeInfo, configID, nodeID)
+				if okN and ni and (ni.ranksPurchased or 0) > 0 and ni.activeEntry and ni.activeEntry.entryID then
+					local okE, ei = pcall(C_Traits.GetEntryInfo, configID, ni.activeEntry.entryID)
+					if okE and ei and ei.definitionID then
+						local okD, def = pcall(C_Traits.GetDefinitionInfo, ei.definitionID)
+						if okD and def and def.spellID then
+							if def.spellID == ns.GRIMOIRE_IMP_LORD_SPELL then return true end
+							if C_Spell and C_Spell.GetSpellName then
+								local okName, name = pcall(C_Spell.GetSpellName, def.spellID)
+								if okName and not issecret(name) and name == GRIMOIRE_IMP_LORD_NAME then return true end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return false
+end
+
+local impLordTalentCache
+
+function ns.HasImpLord(skipTalentScan)
+	local _, cls = UnitClass("player")
+	if issecret(cls) or cls ~= "WARLOCK" then return false end
+	-- Grimoire: Imp Lord base spell, or its active override (Singe Magic after Imp Lord expires)
+	if SpellKnown(ns.GRIMOIRE_IMP_LORD_SPELL) then return true end
+	if C_Spell and C_Spell.GetOverrideSpell then
+		local ok, ov = pcall(C_Spell.GetOverrideSpell, ns.GRIMOIRE_IMP_LORD_SPELL)
+		if ok and ov and ov ~= ns.GRIMOIRE_IMP_LORD_SPELL and SpellKnown(ov) then return true end
+	end
+	if SpellKnownByName(GRIMOIRE_IMP_LORD_NAME) then return true end
+	-- Singe Magic (left behind by Grimoire: Imp Lord, or granted via Command Demon / Sacrifice)
+	for i = 1, #SINGE_MAGIC_SPELLS do
+		if SpellKnown(SINGE_MAGIC_SPELLS[i]) then return true end
+	end
+	if SpellKnownByName(SINGE_MAGIC_NAME) then return true end
+	-- Active talent tree check (persists regardless of cooldown / spell override)
+	if skipTalentScan and impLordTalentCache ~= nil then return impLordTalentCache end
+	impLordTalentCache = HasImpLordTalent()
+	return impLordTalentCache
+end
+
+function ns.DispelFilterSpec(excludeCC)
+	if ns.HasImpLord() then
+		return excludeCC and "HARMFUL|!CROWD_CONTROL" or "HARMFUL", MAGIC_ONLY
+	end
+	return excludeCC and "HARMFUL|RAID_PLAYER_DISPELLABLE|!CROWD_CONTROL" or "HARMFUL|RAID_PLAYER_DISPELLABLE", nil
+end
+
+function ns.OtherDebuffFilterSpec()
+	if ns.HasImpLord() then
+		return "HARMFUL|!CROWD_CONTROL", EXCLUDE_MAGIC
+	end
+	return "HARMFUL|!RAID_PLAYER_DISPELLABLE|!CROWD_CONTROL", nil
+end
+
+local dispelContainers = setmetatable({}, { __mode = "k" })
+local lastImpLord
+
+local function ApplyOneDispelContainer(container, info)
+	local filter, cand = ns.DispelFilterSpec(info.excludeCC)
+	ns.SetAuraGroupFilter(container, info.group, filter)
+	ns.SetAuraGroupCandidates(container, info.group, cand)
+	if info.otherGroup then
+		local of, oc = ns.OtherDebuffFilterSpec()
+		ns.SetAuraGroupFilter(container, info.otherGroup, of)
+		ns.SetAuraGroupCandidates(container, info.otherGroup, oc)
+	end
+end
+
+function ns.RegisterDispelContainer(container, groupIndex, excludeCC, otherGroupIndex)
+	if not container then return end
+	dispelContainers[container] = { group = groupIndex or 1, excludeCC = excludeCC and true or false, otherGroup = otherGroupIndex }
+	if lastImpLord == nil then lastImpLord = ns.HasImpLord() end
+end
+
+function ns.RefreshDispelFilters(force, skipTalentScan)
+	if not skipTalentScan then impLordTalentCache = nil end
+	local has = ns.HasImpLord(skipTalentScan)
+	if not force and lastImpLord == has then return end
+	lastImpLord = has
+	ns:RunOOC(function()
+		for container, info in pairs(dispelContainers) do
+			ApplyOneDispelContainer(container, info)
+		end
+	end)
+end
+
+function ns.DebugDispel()
+	local _, cls = UnitClass("player")
+	impLordTalentCache = nil
+	local has = ns.HasImpLord()
+	local filter, cand = ns.DispelFilterSpec(false)
+	local n = 0
+	for _ in pairs(dispelContainers) do n = n + 1 end
+	ns:Print(string.format("Dispel: class=%s impLord=%s filter=%s magicOnly=%s tracked=%d",
+		tostring(cls), tostring(has), tostring(filter), tostring(cand ~= nil), n))
+end
+
+for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "PLAYER_TALENT_UPDATE", "TRAIT_CONFIG_UPDATED",
+	"PLAYER_SPECIALIZATION_CHANGED" }) do
+	ns:On(e, function() ns.RefreshDispelFilters(false, false) end)
+end
+ns:On("SPELLS_CHANGED", function() ns.RefreshDispelFilters(false, true) end)
 
 -- Midnight: Blizzard locks every aura button against addon code right after this initializer
 -- runs (DenyTaintedAccessWhenAurasAreSecret). While auras are secret (live PvP match, M+, boss
@@ -236,6 +392,7 @@ function ns.CreateAuraContainer(parent, groups, opts)
 			maxFrameCount = g.max or 4,
 			sortMethod = AuraContainerSortMethod.ExpirationOnly,
 			sortDirection = AuraContainerSortDirection.Normal,
+			candidateFilters = g.candidateFilters,
 			initializeFrame = GenerateClosure(StyleButton, g.size or size, groupOpts),
 			layout = {
 				elementSpacing = spacing,
@@ -245,6 +402,8 @@ function ns.CreateAuraContainer(parent, groups, opts)
 			},
 		})
 		container.SUIGroupKeys[i] = key
+		container.SUIFilter = container.SUIFilter or {}
+		container.SUIFilter[i] = g.filter
 	end
 	return container
 end
@@ -385,9 +544,16 @@ function ns.ApplyTargetBorder(hl, frame, color, thickness, alpha, glow, outset)
 end
 
 -- Full-bar dispel color overlay over a health bar (Magic/Curse/Disease/Poison).
--- includeHelpful: also match purgeable/stealable enemy buffs (target / focus).
+-- includeHelpful: also match purgeable/stealable enemy buffs (target / focus); kept on
+-- RAID_PLAYER_DISPELLABLE because target/focus can be enemies (where Imp Lord doesn't dispel).
 function ns.CreateDispelTint(parent, healthBar, width, height, alpha, includeHelpful)
-	local groups = { { filter = "HARMFUL|RAID_PLAYER_DISPELLABLE", max = 1 } }
+	local filter, cand
+	if includeHelpful then
+		filter = "HARMFUL|RAID_PLAYER_DISPELLABLE"
+	else
+		filter, cand = ns.DispelFilterSpec(false)
+	end
+	local groups = { { filter = filter, max = 1, candidateFilters = cand } }
 	if includeHelpful then
 		groups[2] = { filter = "HELPFUL|RAID_PLAYER_DISPELLABLE", max = 1 }
 	end
@@ -401,12 +567,19 @@ function ns.CreateDispelTint(parent, healthBar, width, height, alpha, includeHel
 	container.SUIOpts = opts
 	container:SetFrameLevel(healthBar:GetFrameLevel() + 2)
 	container:SetPoint("TOPLEFT", healthBar, "TOPLEFT", 0, 0)
+	if not includeHelpful then ns.RegisterDispelContainer(container, 1, false) end
 	return container
 end
 
 -- Dispel-colored outline border around a unit frame.
 function ns.CreateDispelBorder(parent, anchorFrame, width, height, includeHelpful, thickness, glow)
-	local groups = { { filter = "HARMFUL|RAID_PLAYER_DISPELLABLE", max = 1 } }
+	local filter, cand
+	if includeHelpful then
+		filter = "HARMFUL|RAID_PLAYER_DISPELLABLE"
+	else
+		filter, cand = ns.DispelFilterSpec(false)
+	end
+	local groups = { { filter = filter, max = 1, candidateFilters = cand } }
 	if includeHelpful then
 		groups[2] = { filter = "HELPFUL|RAID_PLAYER_DISPELLABLE", max = 1 }
 	end
@@ -422,6 +595,7 @@ function ns.CreateDispelBorder(parent, anchorFrame, width, height, includeHelpfu
 	container:SetFrameLevel(anchorFrame:GetFrameLevel() + 6)
 	container:SetPoint("TOPLEFT", anchorFrame, "TOPLEFT", 0, 0)
 	if glow and glow ~= "none" then ns.ApplyBorderGlow(container, glow, 1) end
+	if not includeHelpful then ns.RegisterDispelContainer(container, 1, false) end
 	return container
 end
 

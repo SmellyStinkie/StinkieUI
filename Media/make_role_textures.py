@@ -1,5 +1,5 @@
 # Role textures (64x64, white with a black outline, tinted in game) from the same outlines.
-import sys, os
+import sys, os, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from PIL import Image, ImageDraw
 from shapes import cross, shield, sword
@@ -14,6 +14,6 @@ def draw(shape, name, out):
         d.polygon(p, fill=(255, 255, 255, 255))
     img = img.resize((64, 64), Image.LANCZOS)
     img.save(os.path.join(out, name + ".tga"))
-    img.resize((192, 192), Image.NEAREST).save("/tmp/" + name + ".png")
+    img.resize((192, 192), Image.NEAREST).save(os.path.join(tempfile.gettempdir(), name + ".png"))
 out = sys.argv[1]
 draw(cross, "role_healer", out); draw(shield, "role_tank", out); draw(sword, "role_damage", out)

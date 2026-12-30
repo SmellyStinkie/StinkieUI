@@ -34,8 +34,13 @@ function CL.MatchType()
 		return "battleground"
 	elseif instanceType == "party" then
 		local difficultyID = select(3, GetInstanceInfo())
-		local keystone = C_ChallengeMode and C_ChallengeMode.IsChallengeModeActive and C_ChallengeMode.IsChallengeModeActive()
-		if keystone or difficultyID == MYTHIC_KEYSTONE or difficultyID == MYTHIC_DUNGEON then
+		if (not difficultyID or difficultyID == 0) and GetDungeonDifficultyID then
+			difficultyID = GetDungeonDifficultyID()
+		end
+		local CM = C_ChallengeMode
+		local keystone = CM and CM.IsChallengeModeActive and CM.IsChallengeModeActive()
+		local slotted = CM and CM.HasSlottedKeystone and CM.HasSlottedKeystone()
+		if keystone or slotted or difficultyID == MYTHIC_KEYSTONE or difficultyID == MYTHIC_DUNGEON then
 			return "mplus"
 		end
 		return "dungeon"
@@ -109,10 +114,23 @@ local function Schedule(delay)
 	end)
 end
 
+function CL.Debug()
+	local cfg = ns.db.combatLog
+	local inInst, instType = IsInInstance()
+	local _, _, diffID, diffName = GetInstanceInfo()
+	local dDiff = GetDungeonDifficultyID and GetDungeonDifficultyID() or nil
+	ns:Print(string.format("CombatLog: enabled=%s mplus=%s dungeon=%s raid=%s logging=%s ours=%s seen=%s",
+		tostring(cfg.enabled), tostring(cfg.mplus), tostring(cfg.dungeon), tostring(cfg.raid),
+		tostring(LoggingCombat()), tostring(ours), tostring(seen)))
+	ns:Print(string.format("  instance=%s type=%s diff=%s (%s) dungeonDiff=%s match=%s",
+		tostring(inInst), tostring(instType), tostring(diffID), tostring(diffName or ""), tostring(dDiff), tostring(CL.MatchType())))
+end
+
 function CL:Init()
 	local f = CreateFrame("Frame")
 	for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "PVP_MATCH_ACTIVE", "PVP_MATCH_STATE_CHANGED",
-		"CHALLENGE_MODE_START", "PLAYER_DIFFICULTY_CHANGED" }) do
+		"CHALLENGE_MODE_START", "CHALLENGE_MODE_KEYSTONE_SLOTTED", "CHALLENGE_MODE_KEYSTONE_RECEPTABLE_OPEN",
+		"PLAYER_DIFFICULTY_CHANGED", "UPDATE_INSTANCE_INFO" }) do
 		f:RegisterEvent(e)
 	end
 	f:SetScript("OnEvent", function(_, event)

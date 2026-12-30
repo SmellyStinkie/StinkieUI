@@ -349,6 +349,26 @@ local function OnTick()
 	UpdateHotkeyHover()
 end
 
+local function NeedsTicker()
+	local cfg = ns.db.actionBars
+	if not cfg.hotkeys and cfg.hotkeysHover then return true end
+	for _, def in ipairs(AB.BARS) do
+		if AB.BarMode(def[1], cfg) ~= "show" then return true end
+	end
+	return false
+end
+
+local function SyncTicker()
+	if NeedsTicker() then
+		if not AB.ticker then
+			AB.ticker = C_Timer.NewTicker(0.1, ns.Timed("Action bar fade", OnTick))
+		end
+	elseif AB.ticker then
+		AB.ticker:Cancel()
+		AB.ticker = nil
+	end
+end
+
 AB.CONFLICTS = { "Bartender4", "Dominos", "ElvUI" } -- also shown in the module list
 
 function AB:Init()
@@ -384,9 +404,14 @@ function AB:Init()
 			if skinned[b] then pcall(SyncHotkeyAlpha, b) end
 		end)
 	end
-	ns:On("PLAYER_ENTERING_WORLD", function() C_Timer.After(0, function() ns:RunOOC(SkinAll) end) end)
+	ns:On("PLAYER_ENTERING_WORLD", function()
+		if not AB.worldSkinned then
+			AB.worldSkinned = true
+			C_Timer.After(0, function() ns:RunOOC(SkinAll) end)
+		end
+	end)
 	ns:On("UPDATE_BINDINGS", function() C_Timer.After(0, function() ns:RunOOC(SkinAll) end) end)
-	AB.ticker = C_Timer.NewTicker(0.1, ns.Timed("Action bar fade", OnTick))
+	SyncTicker()
 	AB.KeepVehicleExit()
 end
 
@@ -416,6 +441,7 @@ function AB:Refresh()
 	SkinAll()
 	ApplyScales()
 	UpdateFade()
+	SyncTicker()
 end
 
 ns:RegisterModule("ActionBars", AB)

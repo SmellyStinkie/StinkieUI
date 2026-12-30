@@ -511,6 +511,7 @@ function MM:Init()
 		"CHALLENGE_MODE_RESET", "ADDON_LOADED" }) do
 		ev:RegisterEvent(e)
 	end
+	local didFirstWorld = false
 	ev:SetScript("OnEvent", function(_, event, name)
 		if event == "ADDON_LOADED" then
 			if name == "Blizzard_TimeManager" or name == "Blizzard_HybridMinimap" then MM:Refresh() end
@@ -518,7 +519,8 @@ function MM:Init()
 			return
 		end
 		MM:UpdateVisibility()
-		if event == "PLAYER_ENTERING_WORLD" then
+		if event == "PLAYER_ENTERING_WORLD" and not didFirstWorld then
+			didFirstWorld = true
 			C_Timer.After(0, function() MM:Refresh() end)
 			C_Timer.After(2, function() MM:Refresh() end)
 		end

@@ -1426,13 +1426,16 @@ function TS.CopyFrom(charKey, overwrite, onDone)
 	return true
 end
 
-local snapQueued
+local snapQueued, snapDone
 local function QueueSnapshot()
 	if snapQueued or copyJob then return end
 	snapQueued = true
 	C_Timer.After(0.5, function()
 		snapQueued = false
-		if not copyJob then TS.Snapshot() end
+		if not copyJob then
+			local ok = TS.Snapshot()
+			if ok then snapDone = true end
+		end
 	end)
 end
 
@@ -1444,7 +1447,10 @@ local function InitTalents()
 	ns:On("TRAIT_CONFIG_UPDATED", QueueSnapshot)
 	ns:On("TRAIT_CONFIG_DELETED", QueueSnapshot)
 	ns:On("TRAIT_CONFIG_LIST_UPDATED", QueueSnapshot)
-	ns:On("PLAYER_ENTERING_WORLD", QueueSnapshot)
+	-- Only snapshot once after login (subsequent zone loads don't change saved loadouts)
+	ns:On("PLAYER_ENTERING_WORLD", function()
+		if not snapDone then QueueSnapshot() end
+	end)
 	QueueSnapshot()
 end
 
@@ -1540,9 +1546,19 @@ TP.MAP_TELEPORT = {
 
 function TP.IsLearned(spellID)
 	if not spellID then return false end
-	if C_SpellBook and C_SpellBook.IsSpellKnown then
-		local ok, known = pcall(C_SpellBook.IsSpellKnown, spellID)
-		if ok and known then return true end
+	if C_SpellBook then
+		if C_SpellBook.IsSpellKnownOrInSpellBook then
+			local ok, known = pcall(C_SpellBook.IsSpellKnownOrInSpellBook, spellID)
+			if ok and known then return true end
+		end
+		if C_SpellBook.IsSpellKnown then
+			local ok, known = pcall(C_SpellBook.IsSpellKnown, spellID)
+			if ok and known then return true end
+		end
+		if C_SpellBook.IsSpellInSpellBook then
+			local ok, known = pcall(C_SpellBook.IsSpellInSpellBook, spellID)
+			if ok and known then return true end
+		end
 	end
 	if IsSpellKnown then
 		local ok, known = pcall(IsSpellKnown, spellID)
@@ -1561,55 +1577,118 @@ local function CleanDungeonName(name)
 	return strtrim(name)
 end
 
--- Future-proof fallback: scans learned Hero's Path flyout spells whose description mentions
--- the dungeon name, so new M+ seasons work even before their spell IDs are added to MAP_TELEPORT.
-local function FindInFlyouts(dungeonName)
-	local clean = CleanDungeonName(dungeonName):lower()
-	if #clean < 4 then return nil end
-	local SB = C_SpellBook
+local function NormDungeonName(name)
+	local s = CleanDungeonName(name):lower()
+	s = s:gsub("['’`:.,%-]", " ")
+	s = s:gsub("%s+", " ")
+	s = strtrim(s)
+	s = s:gsub("^the%s+", "")
+	return s
+end
+
+-- Enumerates every spell inside every known flyout (both C_Flyout global list and the
+-- player's spellbook skill lines) so Warband / Hero's Path portals are always found.
+function TP.ForEachFlyoutSpell(fn)
 	local getFlyoutInfo = (C_Flyout and C_Flyout.GetFlyoutInfo) or GetFlyoutInfo
 	local getSlotInfo = (C_Flyout and C_Flyout.GetFlyoutSlotInfo) or GetFlyoutSlotInfo
-	if not (SB and SB.GetNumSpellBookSkillLines and SB.GetSpellBookSkillLineInfo and SB.GetSpellBookItemInfo
-		and getFlyoutInfo and getSlotInfo and C_Spell and C_Spell.GetSpellDescription) then return nil end
-	local bank = Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player or 0
-	local flyoutType = Enum and Enum.SpellBookItemType and Enum.SpellBookItemType.Flyout or 3
-	local lines = SB.GetNumSpellBookSkillLines() or 0
-	for li = 1, lines do
-		local info = SB.GetSpellBookSkillLineInfo(li)
-		if info and info.itemIndexOffset and info.numSpellBookItems then
-			for slot = info.itemIndexOffset + 1, info.itemIndexOffset + info.numSpellBookItems do
-				local item = SB.GetSpellBookItemInfo(slot, bank)
-				if item and item.itemType == flyoutType and item.actionID then
-					local _, _, numSlots, isKnown = getFlyoutInfo(item.actionID)
-					if isKnown and numSlots and numSlots > 0 then
-						for j = 1, numSlots do
-							local sid, _, slotKnown = getSlotInfo(item.actionID, j)
-							if sid and slotKnown and TP.IsLearned(sid) then
-								local ok, desc = pcall(C_Spell.GetSpellDescription, sid)
-								if ok and type(desc) == "string" and not issecret(desc) and desc:lower():find(clean, 1, true) then
-									return sid
-								end
-							end
-						end
+	if not (getFlyoutInfo and getSlotInfo) then return end
+	local seenFlyouts, seenSpells = {}, {}
+	local function scanFlyout(fid)
+		if not fid or seenFlyouts[fid] then return end
+		seenFlyouts[fid] = true
+		local okF, fname, _, numSlots, isKnown = pcall(getFlyoutInfo, fid)
+		if not (okF and isKnown and type(numSlots) == "number" and numSlots > 0) then return end
+		for j = 1, numSlots do
+			local okS, sid, overrideID, slotKnown, slotName = pcall(getSlotInfo, fid, j)
+			if okS and sid then
+				local useID = (overrideID and overrideID ~= 0) and overrideID or sid
+				if not seenSpells[useID] then
+					seenSpells[useID] = true
+					if fn(useID, slotKnown and true or false, slotName, fname) then return true end
+				end
+			end
+		end
+	end
+	if C_Flyout and C_Flyout.GetNumFlyouts and C_Flyout.GetFlyoutID then
+		local okN, n = pcall(C_Flyout.GetNumFlyouts)
+		if okN and type(n) == "number" then
+			for i = 1, n do
+				local okID, fid = pcall(C_Flyout.GetFlyoutID, i)
+				if okID and fid and scanFlyout(fid) then return end
+			end
+		end
+	end
+	local SB = C_SpellBook
+	if SB and SB.GetNumSpellBookSkillLines and SB.GetSpellBookSkillLineInfo and SB.GetSpellBookItemInfo then
+		local bank = Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player or 0
+		local flyoutType = Enum and Enum.SpellBookItemType and Enum.SpellBookItemType.Flyout or 3
+		local lines = SB.GetNumSpellBookSkillLines() or 0
+		for li = 1, lines do
+			local info = SB.GetSpellBookSkillLineInfo(li)
+			if info and info.itemIndexOffset and info.numSpellBookItems then
+				for slot = info.itemIndexOffset + 1, info.itemIndexOffset + info.numSpellBookItems do
+					local item = SB.GetSpellBookItemInfo(slot, bank)
+					if item and item.itemType == flyoutType and item.actionID then
+						if scanFlyout(item.actionID) then return end
 					end
 				end
 			end
 		end
 	end
-	return nil
+end
+
+-- Pre-request spell descriptions for learned flyout teleports so they're cached before joining a group.
+function TP.WarmFlyouts()
+	if not (C_Spell and C_Spell.RequestLoadSpellData) then return end
+	TP.ForEachFlyoutSpell(function(sid, slotKnown)
+		if slotKnown or TP.IsLearned(sid) then
+			pcall(C_Spell.RequestLoadSpellData, sid)
+		end
+	end)
+end
+
+-- Future-proof fallback: scans learned Hero's Path flyout spells whose description or name
+-- mentions the dungeon name, so new M+ seasons work even before their spell IDs are in MAP_TELEPORT.
+-- Returns spellID, needRetry (true if any learned flyout spell description wasn't loaded yet).
+local function FindInFlyouts(dungeonName)
+	local clean = NormDungeonName(dungeonName)
+	if #clean < 4 then return nil, false end
+	local found, needRetry = nil, false
+	TP.ForEachFlyoutSpell(function(sid, slotKnown, slotName)
+		if not (slotKnown or TP.IsLearned(sid)) then return end
+		local sname = (type(slotName) == "string" and not issecret(slotName) and slotName ~= "" and slotName)
+			or (C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(sid))
+		if type(sname) == "string" and not issecret(sname) and NormDungeonName(sname):find(clean, 1, true) then
+			found = sid
+			return true
+		end
+		if C_Spell and C_Spell.GetSpellDescription then
+			local ok, desc = pcall(C_Spell.GetSpellDescription, sid)
+			if ok and type(desc) == "string" and not issecret(desc) and desc ~= "" then
+				if NormDungeonName(desc):find(clean, 1, true) then
+					found = sid
+					return true
+				end
+			else
+				needRetry = true
+				if C_Spell.RequestLoadSpellData then pcall(C_Spell.RequestLoadSpellData, sid) end
+			end
+		end
+	end)
+	return found, needRetry
 end
 
 function TP.FindTeleport(mapID, dungeonName)
 	local list = mapID and TP.MAP_TELEPORT[mapID]
 	if list then
 		for _, sid in ipairs(list) do
-			if TP.IsLearned(sid) then return sid end
+			if TP.IsLearned(sid) then return sid, false end
 		end
 	end
 	if dungeonName and dungeonName ~= "" then
 		return FindInFlyouts(dungeonName)
 	end
-	return nil
+	return nil, false
 end
 
 -- Returns remaining seconds (0 when ready), startTime, duration.
@@ -1826,37 +1905,81 @@ function TP.Test()
 end
 
 local lastHandledID, lastHandledAt = nil, 0
+local appliedCache = {} -- searchResultID -> { mapID, name, isDungeon }
 
-function TP.OnJoinedGroup(searchResultID)
+local function ReadResultDungeon(searchResultID)
+	if not (searchResultID and C_LFGList and C_LFGList.GetSearchResultInfo and C_LFGList.GetActivityInfoTable) then
+		return nil
+	end
+	local okR, info = pcall(C_LFGList.GetSearchResultInfo, searchResultID)
+	if not (okR and ns.istable(info)) then return nil end
+	local actID = (ns.istable(info.activityIDs) and info.activityIDs[1]) or info.activityID
+	if not (actID and not issecret(actID)) then return nil end
+	local okA, act = pcall(C_LFGList.GetActivityInfoTable, actID)
+	if not (okA and ns.istable(act)) then return nil end
+	local mapID = not issecret(act.mapID) and act.mapID or nil
+	local isDungeon = (act.categoryID == 2 or act.isMythicPlusActivity or act.isMythicActivity or (mapID and TP.MAP_TELEPORT[mapID])) and true or false
+	local name = (not issecret(act.fullName) and act.fullName) or (not issecret(act.shortName) and act.shortName) or ""
+	return { mapID = mapID, name = name, isDungeon = isDungeon }
+end
+
+function TP.CacheApplication(searchResultID)
+	if not searchResultID or issecret(searchResultID) then return end
+	local rec = ReadResultDungeon(searchResultID)
+	if rec then appliedCache[searchResultID] = rec end
+end
+
+function TP.OnJoinedGroup(searchResultID, isRetry)
 	if ns.IS_FOREVER or not tpcfg().enabled then return end
-	if not searchResultID or not (C_LFGList and C_LFGList.GetSearchResultInfo and C_LFGList.GetActivityInfoTable) then return end
+	if not searchResultID or issecret(searchResultID) then return end
 	local now = GetTime()
-	if searchResultID == lastHandledID and (now - lastHandledAt) < 10 then return end
-	local info = C_LFGList.GetSearchResultInfo(searchResultID)
-	if type(info) ~= "table" then return end
-	local actID = (type(info.activityIDs) == "table" and info.activityIDs[1]) or info.activityID
-	if not actID then return end
-	local act = C_LFGList.GetActivityInfoTable(actID)
-	if type(act) ~= "table" then return end
-	-- Only dungeon activities (categoryID 2 = Dungeons, or M+/Mythic dungeon flags, or known dungeon mapID)
-	if not (act.categoryID == 2 or act.isMythicPlusActivity or act.isMythicActivity or (act.mapID and TP.MAP_TELEPORT[act.mapID])) then return end
-	local mapID = act.mapID
+	if not isRetry and searchResultID == lastHandledID and (now - lastHandledAt) < 10 then return end
+	local rec = ReadResultDungeon(searchResultID) or appliedCache[searchResultID]
+	if not (rec and rec.isDungeon) then return end
+	appliedCache[searchResultID] = rec
+	local mapID = rec.mapID
 	local _, _, _, _, _, _, _, curInst = GetInstanceInfo()
 	if mapID and not issecret(curInst) and curInst == mapID then return end
-	local dName = act.fullName or act.shortName or ""
-	local spellID = TP.FindTeleport(mapID, dName)
-	if not spellID then return end
+	local dName = rec.name or ""
+	local spellID, needRetry = TP.FindTeleport(mapID, dName)
+	if not spellID then
+		if needRetry and not isRetry and C_Timer and C_Timer.After then
+			C_Timer.After(0.5, function() pcall(TP.OnJoinedGroup, searchResultID, true) end)
+		end
+		return
+	end
 	lastHandledID, lastHandledAt = searchResultID, now
 	TP.Show(spellID, dName, mapID, false)
 end
 
+function TP.Debug()
+	ns:Print("M+ Teleporter enabled: " .. tostring(tpcfg().enabled))
+	local n = 0
+	TP.ForEachFlyoutSpell(function(sid, slotKnown, slotName, fname)
+		if slotKnown or TP.IsLearned(sid) then
+			n = n + 1
+			local desc = C_Spell and C_Spell.GetSpellDescription and C_Spell.GetSpellDescription(sid) or ""
+			if issecret(desc) then desc = "<secret>" end
+			if #desc > 70 then desc = desc:sub(1, 70) .. "..." end
+			ns:Print(string.format("  [%d] %s (%s): %s", sid, tostring(slotName or "?"), tostring(fname or ""), desc))
+		end
+	end)
+	ns:Print("Learned flyout spells found: " .. n)
+end
+
 local function InitMPlusTeleport()
 	if ns.IS_FOREVER then return end
+	local warmed = false
 	ns:On("LFG_LIST_JOINED_GROUP", function(_, searchResultID)
 		pcall(TP.OnJoinedGroup, searchResultID)
 	end)
 	ns:On("LFG_LIST_APPLICATION_STATUS_UPDATED", function(_, searchResultID, newStatus)
-		if newStatus == "inviteaccepted" then pcall(TP.OnJoinedGroup, searchResultID) end
+		if newStatus == "applied" or newStatus == "invited" then
+			pcall(TP.CacheApplication, searchResultID)
+		elseif newStatus == "inviteaccepted" then
+			pcall(TP.CacheApplication, searchResultID)
+			pcall(TP.OnJoinedGroup, searchResultID)
+		end
 	end)
 	ns:On("UNIT_SPELLCAST_SUCCEEDED", function(_, unit, _, spellID)
 		if unit == "player" and TP.spellID and not issecret(spellID) and spellID == TP.spellID then
@@ -1864,6 +1987,10 @@ local function InitMPlusTeleport()
 		end
 	end)
 	ns:On("PLAYER_ENTERING_WORLD", function()
+		if not warmed and tpcfg().enabled then
+			warmed = true
+			if C_Timer and C_Timer.After then C_Timer.After(2, function() pcall(TP.WarmFlyouts) end) end
+		end
 		if not (TP.frame and TP.frame:IsShown() and not TP.isTest) then return end
 		local _, _, _, _, _, _, _, curInst = GetInstanceInfo()
 		if TP.mapID and not issecret(curInst) and curInst == TP.mapID then TP.Hide() end

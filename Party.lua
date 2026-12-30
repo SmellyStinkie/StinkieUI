@@ -325,13 +325,15 @@ local function CreatePartyFrame(unit, index)
 	do
 		local s = Party.DispelSize(cfg)
 		local below, onBar = cfg.dispelPosition ~= "SIDE", cfg.dispelPosition == "HEALTH"
-		f.DispelIcons = ns.CreateAuraContainer(f, { { filter = F.dispellable, max = 3 } }, {
+		local df, dc = ns.DispelFilterSpec(true)
+		f.DispelIcons = ns.CreateAuraContainer(f, { { filter = df, max = 3, candidateFilters = dc } }, {
 			size = s, spacing = 2, dispelBorder = true,
 			anchor = onBar and "BOTTOMLEFT" or below and "TOPLEFT" or anchorFor(other),
 			growthX = below and "RIGHT" or grow(other), growthY = onBar and "UP" or "DOWN",
 			maxWidth = (s + 2) * 3,
 			disableMouse = onBar, -- on the health bar they'd take the clicks meant for the player
 		})
+		ns.RegisterDispelContainer(f.DispelIcons, 1, true)
 	end
 	do
 		-- buffs: on the frame's bottom right corner, or right-aligned in the row under it

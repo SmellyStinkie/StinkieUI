@@ -646,6 +646,7 @@ end
 -- Page builders
 ---------------------------------------------------------------------------
 local healthTextChoices = { { "none", "None" }, { "percent", "%" }, { "current", "HP" }, { "both", "Both" } }
+local healthPrecisionChoices = { { "short", "1M" }, { "decimal", "1.2M" }, { "thousands", "1045K" }, { "exact", "990,231" } }
 
 local function Getter(t, k) return function() return t()[k] end end
 local function Setter(t, k) return function(v) t()[k] = v end end
@@ -734,11 +735,26 @@ local function BuildUnitPage(page, unit)
 	page:Check("Show name", Getter(cfg, "showName"), Setter(cfg, "showName"))
 	page:Choice("Name shows", nameChoices, Getter(cfg, "nameFormat"), Setter(cfg, "nameFormat"))
 	page:Check("Name above frame", Getter(cfg, "nameAbove"), Setter(cfg, "nameAbove"))
-	page:Check("Show level", Getter(cfg, "showLevel"), Setter(cfg, "showLevel"))
+	if unit == "target" then
+		page:Choice("Show level", { { "off", "Off" }, { "npc", "NPCs only" }, { "all", "All" } },
+			function()
+				local c = cfg()
+				if not c.showLevel then return "off" end
+				return c.showLevelNPCOnly and "npc" or "all"
+			end,
+			function(v)
+				local c = cfg()
+				c.showLevel = (v ~= "off")
+				c.showLevelNPCOnly = (v == "npc")
+			end)
+	else
+		page:Check("Show level", Getter(cfg, "showLevel"), Setter(cfg, "showLevel"))
+	end
 	if unit == "player" or unit == "target" or unit == "focus" then
 		page:Check("Group leader icon", Getter(cfg, "leaderIcon"), Setter(cfg, "leaderIcon"))
 	end
 	page:Choice("Health text", healthTextChoices, Getter(cfg, "healthText"), Setter(cfg, "healthText"))
+	page:Choice("Health number format", healthPrecisionChoices, Getter(cfg, "healthPrecision"), Setter(cfg, "healthPrecision"))
 	page:TextStyle("Name text", function() return cfg().nameStyle end, { classColor = true })
 	page:TextStyle("Health text", function() return cfg().healthStyle end)
 end
@@ -813,7 +829,7 @@ local function BuildPartyPage(page)
 	page:Check("Color health bar when dispellable", Getter(cfg, "dispelColor"), Setter(cfg, "dispelColor"))
 	page:Check("Dispel border when dispellable", Getter(cfg, "dispelBorder"), Setter(cfg, "dispelBorder"))
 	DispelStyleOptions(page, cfg)
-	page:Note("Turning debuffs off keeps the crowd control icons.", 22)
+	page:Note("Turning debuffs off keeps the crowd control icons. Warlocks with Grimoire: Imp Lord automatically see Magic debuffs.", 34)
 	page:Choice("Dispellable debuffs go", { { "BELOW", "Below" }, { "SIDE", "After CC" }, { "HEALTH", "Health bar" } }, Getter(cfg, "dispelPosition"), Setter(cfg, "dispelPosition"), true)
 	page:Slider("Dispellable debuff size (0 = auto)", 0, 80, 1, Getter(cfg, "dispelSize"), Setter(cfg, "dispelSize"), true)
 	page:Slider("Dispellable debuffs X", -1000, 1000, 1, Getter(cfg, "dispelX"), Setter(cfg, "dispelX"))
@@ -858,6 +874,7 @@ local function BuildPartyPage(page)
 	page:Choice("Name shows", nameChoices, Getter(cfg, "nameFormat"), Setter(cfg, "nameFormat"))
 	page:Check("Show level", Getter(cfg, "showLevel"), Setter(cfg, "showLevel"))
 	page:Choice("Health text", healthTextChoices, Getter(cfg, "healthText"), Setter(cfg, "healthText"))
+	page:Choice("Health number format", healthPrecisionChoices, Getter(cfg, "healthPrecision"), Setter(cfg, "healthPrecision"))
 	page:TextStyle("Name text", function() return cfg().nameStyle end, { classColor = true })
 	page:TextStyle("Health text", function() return cfg().healthStyle end)
 	page:TextStyle("Castbar text", function() return ccfg().textStyle end)
@@ -1071,8 +1088,33 @@ local function BuildPlateEnemyPage(page)
 	page:Slider("Width", 40, 300, 1, Getter(cfg, "width"), Setter(cfg, "width"))
 	page:Slider("Health height", 2, 40, 1, Getter(cfg, "height"), Setter(cfg, "height"))
 	page:Slider("Castbar height", 4, 30, 1, Getter(cfg, "castHeight"), Setter(cfg, "castHeight"))
-	page:Check("Show level", Getter(cfg, "showLevel"), Setter(cfg, "showLevel"))
-	page:Check("Health percent", Getter(cfg, "showHealthText"), Setter(cfg, "showHealthText"))
+	page:Choice("Show level", { { "off", "Off" }, { "npc", "NPCs only" }, { "all", "All" } },
+		function()
+			local c = cfg()
+			if not c.showLevel then return "off" end
+			return c.showLevelNPCOnly and "npc" or "all"
+		end,
+		function(v)
+			local c = cfg()
+			c.showLevel = (v ~= "off")
+			c.showLevelNPCOnly = (v == "npc")
+		end)
+	page:Choice("Health text", healthTextChoices,
+		function()
+			local c = cfg()
+			if not c.showHealthText then return "none" end
+			return c.healthTextMode or "percent"
+		end,
+		function(v)
+			local c = cfg()
+			if v == "none" then
+				c.showHealthText = false
+			else
+				c.showHealthText = true
+				c.healthTextMode = v
+			end
+		end)
+	page:Choice("Health number format", healthPrecisionChoices, Getter(cfg, "healthPrecision"), Setter(cfg, "healthPrecision"))
 	page:Check("Name inside the bar", Getter(cfg, "nameInBar"), Setter(cfg, "nameInBar"))
 	page:Choice("Name shows", nameChoices, Getter(cfg, "nameFormat"), Setter(cfg, "nameFormat"))
 	page:Note("Stormwind Guard: First is Stormwind, Last is Guard. Names the game hides in PvP stay whole.", 36)
@@ -1093,7 +1135,22 @@ local function BuildPlateFriendlyPage(page)
 	page:Slider("Width", 10, 300, 1, Getter(cfg, "friendlyWidth"), Setter(cfg, "friendlyWidth"))
 	page:Slider("Health height", 1, 40, 1, Getter(cfg, "friendlyHeight"), Setter(cfg, "friendlyHeight"))
 	page:Check("Show level", Getter(cfg, "friendlyShowLevel"), Setter(cfg, "friendlyShowLevel"))
-	page:Check("Health percent", Getter(cfg, "friendlyHealthText"), Setter(cfg, "friendlyHealthText"))
+	page:Choice("Health text", healthTextChoices,
+		function()
+			local c = cfg()
+			if not c.friendlyHealthText then return "none" end
+			return c.friendlyHealthTextMode or "percent"
+		end,
+		function(v)
+			local c = cfg()
+			if v == "none" then
+				c.friendlyHealthText = false
+			else
+				c.friendlyHealthText = true
+				c.friendlyHealthTextMode = v
+			end
+		end)
+	page:Choice("Health number format", healthPrecisionChoices, Getter(cfg, "friendlyHealthPrecision"), Setter(cfg, "friendlyHealthPrecision"))
 	page:Check("Name on the health bar", Getter(cfg, "friendlyNameInBar"), Setter(cfg, "friendlyNameInBar"))
 	page:Choice("Name shows", nameChoices, Getter(cfg, "friendlyNameFormat"), Setter(cfg, "friendlyNameFormat"))
 	page:Slider("Max name length (0 = full)", 0, 40, 1, Getter(cfg, "friendlyNameMaxChars"), Setter(cfg, "friendlyNameMaxChars"))
@@ -1366,7 +1423,44 @@ local function BuildChatPage(page)
 
 	page:Column(2)
 	page:Header("Text")
-	page:Slider("Font size (0 = each window's own)", 0, 24, 1, Getter(cfg, "fontSize"), Setter(cfg, "fontSize"))
+	local tabDrop
+	local selectedTab = 1
+	local function TabChoices()
+		local tabs = CH and CH.OpenTabs and CH.OpenTabs() or {}
+		local c = cfg()
+		local def = c.fontSize or 0
+		local defLabel = def > 0 and ("default: " .. def) or "game's own"
+		local items = {}
+		local found = false
+		for _, t in ipairs(tabs) do
+			local own = CH.GetTabFontSize(t.id)
+			local label = own > 0 and (t.name .. " (" .. own .. ")") or (t.name .. " (" .. defLabel .. ")")
+			items[#items + 1] = { t.id, label }
+			if t.id == selectedTab then found = true end
+		end
+		if #items == 0 then
+			items[1] = { 1, "General (" .. defLabel .. ")" }
+			selectedTab = 1
+		elseif not found then
+			selectedTab = items[1][1]
+		end
+		return items
+	end
+	page:Slider("Default font size (0 = game's own)", 0, 27, 1, Getter(cfg, "fontSize"), function(v)
+		cfg().fontSize = v
+		if tabDrop and tabDrop.Sync then tabDrop.Sync() end
+	end)
+	tabDrop = page:Dropdown("Chat tab", TabChoices, function() return selectedTab end, function(v)
+		selectedTab = v
+		page:SyncAll()
+	end)
+	page:Slider("Tab font size (0 = default)", 0, 27, 1,
+		function() return CH and CH.GetTabFontSize and CH.GetTabFontSize(selectedTab) or 0 end,
+		function(v)
+			if CH and CH.SetTabFontSize then CH.SetTabFontSize(selectedTab, v) end
+			if tabDrop and tabDrop.Sync then tabDrop.Sync() end
+		end)
+	page:Note("0 uses the default font size above. Right-clicking a chat tab and picking Font Size updates that tab here too.", 42)
 	page:Choice("Outline", { { "NONE", "None" }, { "OUTLINE", "Thin" }, { "THICKOUTLINE", "Thick" } }, Getter(cfg, "outline"), Setter(cfg, "outline"))
 	page:Slider("Message spacing", 0, 10, 1, Getter(cfg, "spacing"), Setter(cfg, "spacing"))
 	page:Check("Indent wrapped lines", Getter(cfg, "indent"), Setter(cfg, "indent"))
@@ -1455,15 +1549,6 @@ local function BuildAutomationPage(page)
 	page:Header("Error messages")
 	page:Check("Hide error messages", Getter(auto, "hideErrors"), Setter(auto, "hideErrors"))
 	page:Note("Hides the red text like Not enough mana, and its voice line. Yellow quest progress text stays.", 36)
-	if not ns.IS_FOREVER then
-		local function tp() return ns.db.misc.mplusTeleport end
-		page:Header("Mythic+")
-		page:Check("Dungeon teleport popup when joining a group", Getter(tp, "enabled"), Setter(tp, "enabled"))
-		page:Button("Test teleport popup", function() if ns.MPlusTeleport and ns.MPlusTeleport.Test then ns.MPlusTeleport.Test() end end)
-		page:Note("When you join a Group Finder dungeon group for a dungeon whose teleport you have learned, shows a clickable button to cast it (or its remaining cooldown). Press Esc or X to dismiss.", 54)
-		page:Check("Auto-insert Mythic+ keystone at the Font of Power", Getter(auto, "autoKeystone"), Setter(auto, "autoKeystone"))
-		page:Check("Reply to !keys in party and guild chat with my keystone", Getter(auto, "keysResponder"), Setter(auto, "keysResponder"))
-	end
 	page:Column(2)
 	page:Header("Quests")
 	page:Check("Accept quests", Getter(auto, "questAccept"), Setter(auto, "questAccept"))
@@ -1762,6 +1847,7 @@ local function BuildArenaPage(page)
 	page:Choice("Name shows", nameChoices, Getter(cfg, "nameFormat"), Setter(cfg, "nameFormat"))
 	page:Check("Show level", Getter(cfg, "showLevel"), Setter(cfg, "showLevel"))
 	page:Choice("Health text", healthTextChoices, Getter(cfg, "healthText"), Setter(cfg, "healthText"))
+	page:Choice("Health number format", healthPrecisionChoices, Getter(cfg, "healthPrecision"), Setter(cfg, "healthPrecision"))
 	page:TextStyle("Name text", function() return cfg().nameStyle end, { classColor = true })
 	page:TextStyle("Health text", function() return cfg().healthStyle end)
 	page:TextStyle("Castbar text", function() return ccfg().textStyle end)
@@ -2280,6 +2366,27 @@ local function BuildDamageTextPage(page)
 	page:Note("These use the game's own settings, so they also change what other addons see. Height is measured from the target's nameplate, as a share of your screen's height (0.05 = 5% of the screen). /stinkie dmg shows which settings this game version has and their values.", 62)
 end
 
+local function BuildMythicPlusPage(page)
+	local function tp() return ns.db.misc.mplusTeleport end
+	local function auto() return ns.db.misc.auto end
+	page:Column(1)
+	page:Header("Dungeon Teleporter")
+	if ns.IS_FOREVER then
+		page:Note("Mythic+ features are not available in this game version.", 22)
+		return
+	end
+	page:Check("Dungeon teleport popup when joining a group", Getter(tp, "enabled"), Setter(tp, "enabled"))
+	page:Button("Test teleport popup", function() if ns.MPlusTeleport and ns.MPlusTeleport.Test then ns.MPlusTeleport.Test() end end)
+	page:Note("When you join a Group Finder dungeon group for a dungeon whose teleport you have learned, shows a clickable button to cast it (or its remaining cooldown). Press Esc or X to dismiss.", 60)
+	page:Position("Popup position", function() return "mplusTeleport" end)
+
+	page:Column(2)
+	page:Header("Keystone")
+	page:Check("Auto-insert Mythic+ keystone at the Font of Power", Getter(auto, "autoKeystone"), Setter(auto, "autoKeystone"))
+	page:Check("Reply to !keys in party and guild chat with my keystone", Getter(auto, "keysResponder"), Setter(auto, "keysResponder"))
+	page:Note("Auto-insert slots your keystone as soon as you open the Font of Power. The !keys responder replies in party or guild chat with a clickable link to your current keystone.", 54)
+end
+
 local function BuildBossWarningsPage(page)
 	local BW = ns.BossWarnings
 	local fallback = {}
@@ -2372,12 +2479,29 @@ local function BuildTooltipPage(page)
 	page:Check("Best run for every dungeon (this season)", Getter(cfg, "mplusRuns"), Setter(cfg, "mplusRuns"))
 	page:Check("Only show dungeon runs while holding Shift", Getter(cfg, "mplusShift"), Setter(cfg, "mplusShift"))
 	page:Check("M+ info in Premade Groups (listings & applicants)", Getter(cfg, "mplusLFG"), Setter(cfg, "mplusLFG"))
+	page:Check("My M+ score & keys side tooltip (Premade Dungeons)", Getter(cfg, "mplusLFGSelf"), Setter(cfg, "mplusLFGSelf"))
 	page:Check("PvP ratings on player tooltips", Getter(cfg, "pvpRatings"), Setter(cfg, "pvpRatings"))
 	page:Check("Only show PvP win-loss record while holding Shift", Getter(cfg, "pvpWLShift"), Setter(cfg, "pvpWLShift"))
 	page:Check("PvP rating in Premade Groups (listings & applicants)", Getter(cfg, "pvpLFG"), Setter(cfg, "pvpLFG"))
 	page:Check("Inline M+ / PvP rating badge on Premade Group rows", Getter(cfg, "lfgBadges"), Setter(cfg, "lfgBadges"))
 	page:Note("Reads Blizzard's built-in Mythic+ and PvP data with no external addon required. Other players' PvP ratings load out of combat via inspect and are cached.", 56)
-	page:Header("Extra")
+	page:Header("Items & Extra")
+	page:Check("Last seen Auction House price", Getter(cfg, "ahPrice"), Setter(cfg, "ahPrice"))
+	page:Note("Passively remembers prices of items you view at the Auction House, or use Scan Auction House while the AH is open. Skips thin bait listings posted far below market price, and auto-prunes entries older than 60 days.", 66)
+	local ahNote = page:Note("", 18)
+	ahNote.Sync = function()
+		local n = ns.Tooltip and ns.Tooltip.CountAHPrices and ns.Tooltip.CountAHPrices() or 0
+		ahNote:SetText("Remembered Auction House items: " .. n)
+	end
+	page:Add(ahNote)
+	page:Button("Scan Auction House", function()
+		if ns.Tooltip and ns.Tooltip.StartAHScan then ns.Tooltip.StartAHScan() end
+	end)
+	page:Button("Clear saved AH prices", function()
+		local n = ns.Tooltip and ns.Tooltip.ClearAHPrices and ns.Tooltip.ClearAHPrices() or 0
+		ns:Print("Cleared " .. n .. " saved Auction House prices.")
+		ahNote.Sync()
+	end)
 	page:Check("Spell and item IDs", Getter(cfg, "ids"), Setter(cfg, "ids"))
 end
 
@@ -2460,6 +2584,7 @@ local function BuildPartyTargetsPage(page)
 	page:Choice("Name shows", nameChoices, Getter(cfg, "nameFormat"), Setter(cfg, "nameFormat"))
 	page:Check("Show level", Getter(cfg, "showLevel"), Setter(cfg, "showLevel"))
 	page:Choice("Health text", healthTextChoices, Getter(cfg, "healthText"), Setter(cfg, "healthText"))
+	page:Choice("Health number format", healthPrecisionChoices, Getter(cfg, "healthPrecision"), Setter(cfg, "healthPrecision"))
 	page:TextStyle("Name text", function() return cfg().nameStyle end, { classColor = true })
 	page:TextStyle("Health text", function() return cfg().healthStyle end)
 end
@@ -2522,6 +2647,7 @@ local function BuildRaidPage(page)
 	page:Slider("Max name length (0 = full)", 0, 20, 1, Getter(cfg, "nameMaxChars"), Setter(cfg, "nameMaxChars"))
 	page:Choice("Name goes", { { "TOPLEFT", "Top left" }, { "TOP", "Top middle" } }, Getter(cfg, "namePosition"), Setter(cfg, "namePosition"))
 	page:Choice("Health text", healthTextChoices, Getter(cfg, "healthText"), Setter(cfg, "healthText"))
+	page:Choice("Health number format", healthPrecisionChoices, Getter(cfg, "healthPrecision"), Setter(cfg, "healthPrecision"))
 	page:Choice("Health text goes", { { "CENTER", "Middle" }, { "BOTTOM", "Bottom" }, { "TOPRIGHT", "Top right" } }, Getter(cfg, "healthPosition"), Setter(cfg, "healthPosition"))
 	page:Note("\"Dead\" and \"Offline\" show even with the health text off.", 22)
 	page:TextStyle("Name text", function() return cfg().nameStyle end, { classColor = true })
@@ -2593,6 +2719,7 @@ local function BuildBossPage(page)
 	page:Choice("Name shows", nameChoices, Getter(cfg, "nameFormat"), Setter(cfg, "nameFormat"))
 	page:Check("Show level", Getter(cfg, "showLevel"), Setter(cfg, "showLevel"))
 	page:Choice("Health text", healthTextChoices, Getter(cfg, "healthText"), Setter(cfg, "healthText"))
+	page:Choice("Health number format", healthPrecisionChoices, Getter(cfg, "healthPrecision"), Setter(cfg, "healthPrecision"))
 	page:TextStyle("Name text", function() return cfg().nameStyle end)
 	page:TextStyle("Health text", function() return cfg().healthStyle end)
 end
@@ -2646,13 +2773,19 @@ local function BuildCombatLogPage(page)
 	page:Note("Logging stays on until you log out, so a session's matches share one file.", 36)
 	page:Column(2)
 	page:Header("Status")
-	local status = page:Note("", 66)
+	local status = page:Note("", 84)
 	function page:OnShowPage()
 		local match = ns.CombatLog.MatchType()
-		status:SetText(string.format("Logging: %s\nAdvanced logging: %s\nCurrent match: %s",
+		local _, instType = IsInInstance()
+		local _, _, diffID, diffName = GetInstanceInfo()
+		local instText = instType and instType ~= "none"
+			and (instType .. " (diff " .. tostring(diffID or 0) .. (diffName and diffName ~= "" and (", " .. diffName) or "") .. ")")
+			or "world"
+		status:SetText(string.format("Logging: %s\nAdvanced logging: %s\nCurrent match: %s\nInstance: %s",
 			LoggingCombat() and "|cff55ff55on|r" or "|cffaaaaaaoff|r",
 			GetCVar("advancedCombatLogging") == "1" and "|cff55ff55on|r" or "|cffaaaaaaoff|r",
-			match and ns.CombatLog.labels[match] or "none"))
+			match and ns.CombatLog.labels[match] or "none",
+			instText))
 	end
 	page:Note("The log is written to World of Warcraft\\_retail_\\Logs\\WoWCombatLog-*.txt for Warcraft Logs, wowarenalogs and similar tools.", 48)
 	page:Note("WoW addons can't delete files from your Logs folder; prune old logs manually or with an uploader's auto-archive setting.", 36)
@@ -3179,7 +3312,6 @@ local pages = {
 		{ "Boss Frames", BuildBossPage },
 		{ "Castbars", BuildCastbarPage },
 		{ "Class Resource", BuildClassPowerPage },
-		{ "Combat Indicator", BuildCombatPage },
 	} },
 	{ "Nameplates", children = {
 		{ "General", BuildPlateGeneralPage },
@@ -3198,6 +3330,10 @@ local pages = {
 		{ "Blitz Map", BuildBlitzMapPage },
 		{ "Queue Time & MMR", BuildQueueInfoPage },
 	} },
+	{ "PvE", children = {
+		{ "Mythic+", BuildMythicPlusPage },
+		{ "Boss Warnings", BuildBossWarningsPage },
+	} },
 	{ "History", BuildMatchHistoryPage },
 	{ "Interface", children = {
 		{ "Action Bars", BuildActionBarPage },
@@ -3210,10 +3346,10 @@ local pages = {
 		{ "Character Sheet", BuildCharacterPage },
 		{ "Damage Meter", BuildDamageMeterPage },
 		{ "Damage Numbers", BuildDamageTextPage },
-		{ "Boss Warnings", BuildBossWarningsPage },
 		{ "Window Skins", BuildSkinsPage },
 	} },
 	{ "Quality of Life", children = {
+		{ "Combat Indicator", BuildCombatPage },
 		{ "GCD History & APM", BuildMiscPage },
 		{ "Automation", BuildAutomationPage },
 		{ "Reminders", BuildRemindersPage },
@@ -3494,7 +3630,6 @@ local function CreateWindow()
 		["Unit Frames > Boss Frames"] = { "bossFrames" },
 		["Unit Frames > Castbars"] = { { "units", "player", "castbar" }, { "units", "target", "castbar" }, { "units", "focus", "castbar" }, { "swingTimers" } },
 		["Unit Frames > Class Resource"] = { "classPower" },
-		["Unit Frames > Combat Indicator"] = { "combat" },
 		["Nameplates > General"] = { "nameplates" },
 		["Nameplates > Enemy"] = { "nameplates" },
 		["Nameplates > Friendly"] = { "nameplates" },
@@ -3508,6 +3643,8 @@ local function CreateWindow()
 		["PvP > BG Timers"] = { "bgTimers" },
 		["PvP > Blitz Map"] = { "blitzMap" },
 		["PvP > Queue Time & MMR"] = { "queueInfo" },
+		["PvE > Mythic+"] = { { "misc", "mplusTeleport" }, { "misc", "auto", "autoKeystone" }, { "misc", "auto", "keysResponder" } },
+		["PvE > Boss Warnings"] = { "bossWarnings" },
 		["History"] = { "matchHistory" },
 		["Interface > Action Bars"] = { "actionBars" },
 		["Interface > Cooldowns"] = { "cooldowns" },
@@ -3519,10 +3656,10 @@ local function CreateWindow()
 		["Interface > Character Sheet"] = { "character" },
 		["Interface > Damage Meter"] = { "damageMeter" },
 		["Interface > Damage Numbers"] = { "damageText" },
-		["Interface > Boss Warnings"] = { "bossWarnings" },
 		["Interface > Window Skins"] = { "skins" },
+		["Quality of Life > Combat Indicator"] = { "combat" },
 		["Quality of Life > GCD History & APM"] = { { "misc", "gcd" }, { "misc", "apm" } },
-		["Quality of Life > Automation"] = { { "misc", "decor" }, { "misc", "quickBuy" }, { "misc", "autoQuest" }, { "misc", "autoRepair" }, { "misc", "autoSell" }, { "misc", "autoRelease" }, { "misc", "autoAssistBlitz" }, { "misc", "mplusTeleport" } },
+		["Quality of Life > Automation"] = { { "misc", "decor" }, { "misc", "quickBuy" }, { "misc", "autoQuest" }, { "misc", "autoRepair" }, { "misc", "autoSell" }, { "misc", "autoRelease" }, { "misc", "autoAssistBlitz" } },
 		["Quality of Life > Reminders"] = { { "misc", "reminders" } },
 		["Quality of Life > Quest Marker"] = { { "misc", "questArrow" } },
 		["Quality of Life > Cursor"] = { "cursor" },
@@ -3585,6 +3722,11 @@ local function CreateWindow()
 			end
 		end
 		return false
+	end
+	O.SyncCurrentPage = function()
+		if w and w:IsShown() and current and built[current] and built[current].SyncAll then
+			built[current]:SyncAll()
+		end
 	end
 	function Layout()
 		local y = -30 -- under the search box

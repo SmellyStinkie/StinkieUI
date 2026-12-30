@@ -45,7 +45,7 @@ function UF.UpdateHealth(f, immediate)
 	ns.UpdateHealthBar(f, u, immediate)
 	if f.SUIHealPredict then UF.UpdatePrediction(f) end
 	if f.HealthText:IsShown() then
-		f.HealthText:SetText(ns.FormatHealth(u, f.healthTextMode))
+		f.HealthText:SetText(ns.FormatHealth(u, f.healthTextMode, f.healthPrecision))
 	end
 end
 
@@ -176,27 +176,76 @@ function UF.UpdateName(f)
 end
 
 -- Level, in the name's color. Bosses report -1 and show as ??.
+function UF.ShouldShowLevel(f)
+	if not f.showLevel then return false end
+	if not f.showLevelNPCOnly then return true end
+	local u = f.unit
+	if not u then return true end
+	local isPlayer = UnitIsPlayer(u)
+	if ns.issecret(isPlayer) then
+		local _, itype = IsInInstance()
+		return not (itype == "arena" or itype == "pvp")
+	end
+	return not isPlayer
+end
+
+local function SyncLevelAnchor(f, show)
+	f.levelActive = show and true or false
+	f.Level:SetShown(f.levelActive)
+	if not f.levelActive then f.Level:SetText("") end
+	if not f.nameAbove then
+		f.Name:ClearAllPoints()
+		if f.levelActive then
+			f.Name:SetPoint("LEFT", f.Level, "RIGHT", 4, 0)
+		else
+			f.Name:SetPoint("LEFT", f.Health, "LEFT", 4, 0)
+		end
+		f.Name:SetPoint("RIGHT", f.Health, "RIGHT", -44, 0)
+	end
+end
+
 function UF.UpdateLevel(f)
 	local level = f.Level
-	if not level:IsShown() then return end
+	local show = UF.ShouldShowLevel(f)
+	if show ~= f.levelActive then SyncLevelAnchor(f, show) end
+	if not show then return end
 	local value = UnitLevel(f.unit)
-	if ns.issecret(value) or (value and value > 0) then
+	if ns.issecret(value) then
 		level:SetText(value)
+		local style = f.nameStyle
+		if style and style.color then
+			level:SetTextColor(style.color[1], style.color[2], style.color[3])
+		else
+			level:SetTextColor(1, 1, 1)
+		end
+	elseif value and value > 0 then
+		level:SetText(value)
+		local c = GetCreatureDifficultyColor and GetCreatureDifficultyColor(value)
+		if type(c) == "table" and c.r then
+			level:SetTextColor(c.r, c.g, c.b)
+		else
+			level:SetTextColor(1, 0.82, 0)
+		end
 	else
 		level:SetText("??")
-	end
-	local style = f.nameStyle
-	if style and style.classColor then
-		level:SetTextColor(ns.GetHealthColor(f.unit, true):GetRGB())
-	elseif style then
-		local c = style.color
-		level:SetTextColor(c[1], c[2], c[3])
+		level:SetTextColor(1, 0.2, 0.2)
 	end
 end
 
 -- Test mode and unlocked frames have no real unit to ask.
 function UF.PreviewLevel(f)
-	if f.Level:IsShown() then f.Level:SetText(UnitLevel("player")) end
+	if f.Level:IsShown() then
+		local lv = UnitLevel("player")
+		f.Level:SetText(lv)
+		if lv and not ns.issecret(lv) and lv > 0 then
+			local c = GetCreatureDifficultyColor and GetCreatureDifficultyColor(lv)
+			if type(c) == "table" and c.r then
+				f.Level:SetTextColor(c.r, c.g, c.b)
+			else
+				f.Level:SetTextColor(1, 0.82, 0)
+			end
+		end
+	end
 end
 
 -- Group leader crown. The answer can be secret, so it's never tested then: the game shows or hides
@@ -492,6 +541,7 @@ function UF.Layout(f, cfg)
 	f:SetSize(w, h + (showPower and (ph + px) or 0))
 	f.smooth = true
 	f.healthTextMode = cfg.healthText or "none"
+	f.healthPrecision = cfg.healthPrecision or "short"
 	ns.UpdateBackdrop(f)
 
 	f.Health:ClearAllPoints()
@@ -533,9 +583,14 @@ function UF.Layout(f, cfg)
 	ns.ApplyText(f.HealthText, cfg.healthStyle)
 
 	-- the level sits at the left of the bar; a name on the bar starts after it
-	local showLevel = cfg.showLevel == true
+	f.showLevel = cfg.showLevel == true
+	f.showLevelNPCOnly = cfg.showLevelNPCOnly == true
+	f.nameAbove = cfg.nameAbove == true
+	local showLevel = UF.ShouldShowLevel(f)
+	f.levelActive = showLevel
 	ns.ApplyText(f.Level, cfg.nameStyle)
 	f.Level:SetShown(showLevel)
+	if not showLevel then f.Level:SetText("") end
 	f.Level:ClearAllPoints()
 	f.Level:SetPoint("LEFT", f.Health, "LEFT", 4, 0)
 

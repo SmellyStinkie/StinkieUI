@@ -260,12 +260,15 @@ local function BuildAuras(f)
 	local c, F = cfg(), ns.AuraFilters
 	local noMouse = not c.auraTooltips -- icons that take the mouse would swallow clicks meant for the player
 	-- bottom left: crowd control, then debuffs you can dispel (colored border), then the rest
+	local df, dc = ns.DispelFilterSpec(true)
+	local of, oc = ns.OtherDebuffFilterSpec()
 	f.Debuffs = ns.CreateAuraContainer(f, {
 		{ filter = F.cc, max = 1 },
-		{ filter = F.dispellable, max = c.debuffMax, dispelBorder = true, size = Raid.DispelSize(c) },
-		{ filter = "HARMFUL|!RAID_PLAYER_DISPELLABLE|!CROWD_CONTROL", max = c.debuffMax },
+		{ filter = df, max = c.debuffMax, dispelBorder = true, size = Raid.DispelSize(c), candidateFilters = dc },
+		{ filter = of, max = c.debuffMax, candidateFilters = oc },
 	}, { size = c.debuffSize, spacing = 1, anchor = "BOTTOMLEFT", growthX = "RIGHT", growthY = "UP",
 		maxWidth = (math.max(c.debuffSize, Raid.DispelSize(c)) + 1) * (c.debuffMax + 1), disableMouse = noMouse })
+	ns.RegisterDispelContainer(f.Debuffs, 2, true, 3)
 	-- bottom right: buffs (all raid-relevant or your own heals over time)
 	local buffFilter = c.buffFilter == "mine" and "HELPFUL|PLAYER|RAID_IN_COMBAT" or "HELPFUL|RAID_IN_COMBAT"
 	f.Buffs = ns.CreateAuraContainer(f, { { filter = buffFilter, max = c.buffMax } },
@@ -277,10 +280,12 @@ local function BuildAuras(f)
 		{ filter = F.externalDefensive, max = 1 },
 	}, { size = c.defensiveSize, spacing = 1, anchor = "BOTTOMLEFT", growthX = "RIGHT", growthY = "UP",
 		maxWidth = (c.defensiveSize + 1) * 2, disableMouse = true })
-	-- the whole frame outlined in the color of a debuff you can dispel
-	f.DispelGlow = ns.CreateAuraContainer(f, { { filter = F.dispellable, max = 1 } },
+	-- the whole frame outlined in the color of a debuff you can dispel (including Magic CC)
+	local bf, bc = ns.DispelFilterSpec(false)
+	f.DispelGlow = ns.CreateAuraContainer(f, { { filter = bf, max = 1, candidateFilters = bc } },
 		{ outlineOnly = true, borderThickness = c.dispelBorderThickness or 2, outlineWidth = c.width, outlineHeight = f.SUIHeight or c.height,
 			size = c.height, spacing = 0, anchor = "TOPLEFT", growthX = "RIGHT", growthY = "DOWN", maxWidth = c.width + 1 })
+	ns.RegisterDispelContainer(f.DispelGlow, 1, false)
 	if c.dispelGlow and c.dispelGlow ~= "none" then ns.ApplyBorderGlow(f.DispelGlow, c.dispelGlow, 1) end
 	f.DispelTint = ns.CreateDispelTint(f, f.Health, c.width, f.SUIHeight or c.height, c.dispelAlpha)
 	Raid.PlaceAuras(f)
@@ -796,6 +801,13 @@ end
 ---------------------------------------------------------------------------
 -- Not in arenas by default: Solo Shuffle counts as a raid group, and the party frames are your
 -- team there.
+local function SyncRangeDriver()
+	if not Raid.rangeDriver then return end
+	local holder = Raid.holder
+	local active = holder and holder:IsShown() and (Raid.testMode or IsInRaid() or IsInGroup())
+	Raid.rangeDriver:SetShown(active and true or false)
+end
+
 function Raid:UpdateVisibility()
 	local holder = Raid.holder
 	if not holder then return end
@@ -805,6 +817,7 @@ function Raid:UpdateVisibility()
 		local hide = (c.hideInArena and t == "arena") or (c.hideInBattlegrounds and t == "pvp")
 		if ns.unlocked or Raid.testMode then hide = false end
 		holder:SetShown(not hide)
+		SyncRangeDriver()
 	end)
 end
 
@@ -849,6 +862,7 @@ local function OnRoster()
 		Raid.UpdateCenter(f)
 	end)
 	if not Raid.holder then return end
+	SyncRangeDriver()
 	ns:RunOOC(function()
 		-- buttons the header had to make in a fight get their look now
 		for i = 1, MAX_GROUPS do Raid.Adopt(Raid.headers[i]) end
@@ -897,6 +911,7 @@ function Raid:Init()
 	Raid.headers.pets = NewHeader("StinkieUI_RaidPets", "pet", "SecureGroupPetHeaderTemplate")
 
 	Raid.rangeDriver = CreateFrame("Frame")
+	Raid.rangeDriver:Hide()
 	local since = 0
 	Raid.rangeDriver:SetScript("OnUpdate", ns.Timed("Raid frames", function(_, elapsed)
 		since = since + elapsed
@@ -928,6 +943,7 @@ function Raid:Refresh()
 		Raid.Build()
 		-- a setting can change which header holds how many stand-ins (one list or groups, how many)
 		if Raid.testMode then Raid.ApplyPreview() end
+		SyncRangeDriver()
 		for i, f in ipairs(Raid.buttons) do
 			if f.preview then
 				local ok, err = pcall(Raid.FillPreview, f, f.previewIndex or i)

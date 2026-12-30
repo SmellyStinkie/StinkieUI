@@ -73,11 +73,18 @@ local function play()
 	MOCK.Fire("PLAYER_ENTERING_WORLD", false, false); MOCK.Fire("ZONE_CHANGED_NEW_AREA")
 	MOCK.Fire("UPDATE_BATTLEFIELD_SCORE"); MOCK.Fire("PVP_MATCH_STATE_CHANGED"); MOCK.Advance(1)
 	MOCK.Fire("PVP_MATCH_COMPLETE"); MOCK.Advance(1)
+	MOCK.instanceType, MOCK.instanceName, MOCK.instanceID, MOCK.mapID = "party", "Den of Nalorakk", 2999, 2999
+	MOCK.Fire("PLAYER_ENTERING_WORLD", false, false); MOCK.Fire("ZONE_CHANGED_NEW_AREA")
+	MOCK.Fire("CHALLENGE_MODE_START"); MOCK.Advance(0.5); MOCK.Fire("CHALLENGE_MODE_COMPLETED"); MOCK.Advance(0.5)
+	MOCK.instanceType, MOCK.instanceName, MOCK.instanceID, MOCK.mapID = "raid", "The Voidspire", 2950, 2950
+	MOCK.Fire("PLAYER_ENTERING_WORLD", false, false); MOCK.Fire("ZONE_CHANGED_NEW_AREA")
+	MOCK.Fire("ENCOUNTER_START", 3100, "Test Boss", 16, 20); MOCK.Advance(0.5); MOCK.Fire("ENCOUNTER_END", 3100, "Test Boss", 16, 20, 1); MOCK.Advance(0.5)
 	MOCK.instanceType, MOCK.instanceName, MOCK.instanceID, MOCK.mapID = "none", "Dornogal", 2552, 2339
 	MOCK.Fire("PLAYER_ENTERING_WORLD", false, false); MOCK.Fire("ZONE_CHANGED_NEW_AREA"); MOCK.Advance(1)
+	MOCK.Fire("AUCTION_HOUSE_SHOW"); MOCK.Fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED"); MOCK.Fire("AUCTION_HOUSE_CLOSED")
 	ns:Refresh(); MOCK.Advance(0.2)
 	flushErrors("play")
-	for _, cmd in ipairs({ "quest", "map", "tooltip", "dmg", "plates", "auras", "flags", "timers", "score", "fontcheck", "unlock", "lock" }) do
+	for _, cmd in ipairs({ "quest", "map", "tooltip", "lfg", "tp", "combatlog", "dmg", "plates", "auras", "flags", "timers", "score", "fontcheck", "unlock", "lock" }) do
 		SlashCmdList.STINKIEUI(cmd)
 		flushErrors("/stinkie " .. cmd)
 	end

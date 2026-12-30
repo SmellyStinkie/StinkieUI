@@ -193,6 +193,9 @@ function QA.Update(settle)
 	ShowBlizzardMarker(state == "none")
 	if state ~= "shown" then
 		h:Hide()
+		if state == "none" and QA.driver and not (C_Navigation and C_Navigation.GetFrame and C_Navigation.GetFrame()) then
+			QA.driver:Hide()
+		end
 		return
 	end
 	local clamped = C_Navigation.WasClampedToScreen() and true or false
@@ -464,6 +467,24 @@ local function OnUpdate(_, elapsed)
 	QA.Update(true)
 end
 
+function QA.SyncDriver()
+	if not QA.driver then return end
+	if not cfg().enabled then
+		QA.driver:SetScript("OnUpdate", nil)
+		QA.driver:Hide()
+		return
+	end
+	QA.driver:SetScript("OnUpdate", QA.onUpdate)
+	-- Only run the 20Hz / per-frame OnUpdate while a navigation target exists or is super-tracked.
+	local active = (C_Navigation and C_Navigation.GetFrame and C_Navigation.GetFrame() ~= nil)
+	if not active and C_SuperTrack and C_SuperTrack.GetHighestPrioritySuperTrackingType then
+		local kind = C_SuperTrack.GetHighestPrioritySuperTrackingType()
+		local none = Enum and Enum.SuperTrackingType and Enum.SuperTrackingType.None
+		if kind ~= nil and kind ~= none then active = true end
+	end
+	QA.driver:SetShown(active or (QA.holder and QA.holder:IsShown()) or false)
+end
+
 function QA:Init()
 	local h = CreateFrame("Frame", "StinkieUI_QuestMarker", UIParent)
 	QA.holder = h
@@ -481,7 +502,14 @@ function QA:Init()
 	h.TextLayer:SetFrameLevel(h.Plate:GetFrameLevel() + 2)
 	h.Distance = ns.CreateText(h.TextLayer, 13, "CENTER")
 	QA.driver = CreateFrame("Frame")
+	QA.driver:Hide()
 	QA.onUpdate = ns.Timed("Quest marker", OnUpdate)
+	local function Wake() QA.SyncDriver(); QA.Update() end
+	for _, ev in ipairs({ "NAVIGATION_FRAME_CREATED", "NAVIGATION_FRAME_DESTROYED", "SUPER_TRACKING_CHANGED",
+		"USER_WAYPOINT_UPDATED", "QUEST_WATCH_LIST_CHANGED", "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA",
+		"PLAYER_DEAD", "PLAYER_UNGHOST" }) do
+		ns:On(ev, Wake)
+	end
 	local hasTomTom = C_AddOns and C_AddOns.IsAddOnLoaded and C_AddOns.IsAddOnLoaded("TomTom")
 	if not hasTomTom and not SlashCmdList.TOMTOM_WAY then
 		SLASH_STINKIEWAY1 = "/way"
@@ -506,7 +534,7 @@ function QA:Refresh()
 	h.Name:SetWordWrap(false) -- a long name is cut off, not wrapped onto the distance
 	h.Distance:SetJustifyH("CENTER")
 	QA.clamped = nil -- lay it out again on the next update
-	QA.driver:SetScript("OnUpdate", c.enabled and QA.onUpdate or nil)
+	QA.SyncDriver()
 	QA.ApplyMapCoords()
 	QA.Update()
 end

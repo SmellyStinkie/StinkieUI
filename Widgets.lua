@@ -140,18 +140,98 @@ function ns.GetPowerColor(unit)
 end
 
 ---------------------------------------------------------------------------
--- Health text (secret-safe: only format/abbreviate, never compare)
+-- Health text (secret-safe: only format/abbreviate via C APIs, never compare)
 ---------------------------------------------------------------------------
-function ns.FormatHealth(unit, mode)
+local abbrevConfigs = {}
+local ABBREV_SPECS = {
+	-- 1.2M / 990K / 42.5K
+	decimal = {
+		{ breakpoint = 1e9, abbreviation = "B", significandDivisor = 1e8, fractionDivisor = 10, abbreviationIsGlobal = false },
+		{ breakpoint = 1e6, abbreviation = "M", significandDivisor = 1e5, fractionDivisor = 10, abbreviationIsGlobal = false },
+		{ breakpoint = 1e5, abbreviation = "K", significandDivisor = 1e3, fractionDivisor = 1,  abbreviationIsGlobal = false },
+		{ breakpoint = 1e3, abbreviation = "K", significandDivisor = 1e2, fractionDivisor = 10, abbreviationIsGlobal = false },
+		{ breakpoint = 1,   abbreviation = "",  significandDivisor = 1,   fractionDivisor = 1,  abbreviationIsGlobal = false },
+	},
+	-- 1045K / 990K (stays in K up to 10M, then 15.4M on bosses)
+	thousands = {
+		{ breakpoint = 1e9, abbreviation = "B", significandDivisor = 1e8, fractionDivisor = 10, abbreviationIsGlobal = false },
+		{ breakpoint = 1e7, abbreviation = "M", significandDivisor = 1e5, fractionDivisor = 10, abbreviationIsGlobal = false },
+		{ breakpoint = 1e3, abbreviation = "K", significandDivisor = 1e3, fractionDivisor = 1,  abbreviationIsGlobal = false },
+		{ breakpoint = 1,   abbreviation = "",  significandDivisor = 1,   fractionDivisor = 1,  abbreviationIsGlobal = false },
+	},
+}
+
+local function GetAbbrevConfig(precision)
+	if abbrevConfigs[precision] ~= nil then return abbrevConfigs[precision] or nil end
+	local spec = ABBREV_SPECS[precision]
+	if spec and type(CreateAbbreviateConfig) == "function" then
+		local ok, cfg = pcall(CreateAbbreviateConfig, spec)
+		if ok and cfg then
+			abbrevConfigs[precision] = cfg
+			return cfg
+		end
+	end
+	abbrevConfigs[precision] = false
+	return nil
+end
+
+local function FormatCommas(n)
+	local s = tostring(math.floor(n + 0.5))
+	while true do
+		local nextS, k = s:gsub("^(-?%d+)(%d%d%d)", "%1,%2")
+		s = nextS
+		if k == 0 then break end
+	end
+	return s
+end
+
+-- Formats a health number (including Midnight secret numbers) at the chosen precision:
+--   "short"     -> Blizzard default compact (1M, 990K)
+--   "decimal"   -> 1 decimal (1.2M, 990K, 42.5K)
+--   "thousands" -> thousands up to 10M (1045K, 990K, 15.4M)
+--   "exact"     -> exact with commas (990,231)
+function ns.FormatHealthNumber(hp, precision)
+	if precision == "exact" then
+		if type(BreakUpLargeNumbers) == "function" then
+			local ok, s = pcall(BreakUpLargeNumbers, hp)
+			if ok and s ~= nil then return s end
+		end
+		if type(hp) == "number" and not issecret(hp) then return FormatCommas(hp) end
+		return AbbreviateNumbers(hp)
+	end
+	if precision == "decimal" or precision == "thousands" then
+		local cfg = GetAbbrevConfig(precision)
+		if cfg then
+			local ok, s = pcall(AbbreviateNumbers, hp, cfg)
+			if ok and s ~= nil then return s end
+		end
+		-- Pure-Lua fallback when CreateAbbreviateConfig isn't present (e.g. mock)
+		if type(hp) == "number" and not issecret(hp) then
+			for _, b in ipairs(ABBREV_SPECS[precision]) do
+				if hp >= b.breakpoint then
+					local v = math.floor(hp / b.significandDivisor) / b.fractionDivisor
+					if b.fractionDivisor > 1 then
+						return string.format("%.1f%s", v, b.abbreviation)
+					end
+					return tostring(math.floor(v)) .. b.abbreviation
+				end
+			end
+			return tostring(math.floor(hp))
+		end
+	end
+	return AbbreviateNumbers(hp)
+end
+
+function ns.FormatHealth(unit, mode, precision)
 	if mode == "none" then return "" end
 	if UnitIsDeadOrGhost(unit) then return DEAD end
 	if not UnitIsConnected(unit) then return PLAYER_OFFLINE end
 	if mode == "percent" then
 		return string.format("%d%%", UnitHealthPercent(unit, true, CurveConstants.ScaleTo100))
 	elseif mode == "current" then
-		return AbbreviateNumbers(UnitHealth(unit))
+		return ns.FormatHealthNumber(UnitHealth(unit), precision)
 	elseif mode == "both" then
-		return string.format("%s  %d%%", AbbreviateNumbers(UnitHealth(unit)), UnitHealthPercent(unit, true, CurveConstants.ScaleTo100))
+		return string.format("%s  %d%%", ns.FormatHealthNumber(UnitHealth(unit), precision), UnitHealthPercent(unit, true, CurveConstants.ScaleTo100))
 	end
 	return ""
 end

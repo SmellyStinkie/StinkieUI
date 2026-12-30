@@ -112,6 +112,65 @@ end
 
 local function IsTemporary(f) return f.isTemporary == true end
 
+local tempFontSizes = setmetatable({}, { __mode = "k" }) -- session-only size overrides for temporary whisper tabs
+local lastTabMenuAt, lastTabMenuFrame = 0, nil
+
+function CH.TabKey(f)
+	if not IsFrame(f) or IsTemporary(f) then return nil end
+	local id = f.GetID and f:GetID()
+	if type(id) ~= "number" or issecret(id) or id < 1 then return nil end
+	return id
+end
+
+function CH.GetTabFontSize(id)
+	local c = cfg()
+	if type(id) ~= "number" or type(c.tabFontSizes) ~= "table" then return 0 end
+	local v = tonumber(c.tabFontSizes[id])
+	return (v and v > 0) and v or 0
+end
+
+function CH.FontSizeFor(f)
+	local c = cfg()
+	local id = CH.TabKey(f)
+	local perTab = id and CH.GetTabFontSize(id)
+	if perTab and perTab > 0 then return perTab end
+	local temp = f and tempFontSizes[f]
+	if type(temp) == "number" and temp > 0 then return temp end
+	if type(c.fontSize) == "number" and c.fontSize > 0 then return c.fontSize end
+	-- 0: the window's own size from Blizzard's chat settings (0 means its default, 14)
+	local cur = f and f.GetID and FCF_GetChatWindowInfo and select(2, FCF_GetChatWindowInfo(f:GetID()))
+	return type(cur) == "number" and not issecret(cur) and cur > 0 and cur or 14
+end
+
+-- Open permanent chat tabs: { { id = 1, name = "General", frame = ChatFrame1 }, ... }
+function CH.OpenTabs()
+	local out, seen = {}, {}
+	for _, f in ipairs(ChatFrames()) do
+		local id = CH.TabKey(f)
+		if id and not seen[id] then
+			local infoName, _, _, _, _, _, infoShown, _, infoDocked
+			if FCF_GetChatWindowInfo then
+				infoName, _, _, _, _, _, infoShown, _, infoDocked = FCF_GetChatWindowInfo(id)
+			end
+			local tab = Part(f, "Tab")
+			local tabShown = tab and tab.IsShown and Known(tab:IsShown(), false)
+			local frameShown = f.IsShown and Known(f:IsShown(), false)
+			local open = (id == 1) or infoShown or infoDocked or f.isDocked or tabShown or frameShown
+			if open then
+				seen[id] = true
+				local tabText = tab and tab.GetText and tab:GetText()
+				local label = (type(infoName) == "string" and not issecret(infoName) and infoName ~= "" and infoName)
+					or (type(f.name) == "string" and not issecret(f.name) and f.name ~= "" and f.name)
+					or (type(tabText) == "string" and not issecret(tabText) and tabText ~= "" and tabText)
+					or ("Chat " .. id)
+				out[#out + 1] = { id = id, name = label, frame = f }
+			end
+		end
+	end
+	table.sort(out, function(a, b) return a.id < b.id end)
+	return out
+end
+
 -- Where whispers show, as the game's own setting. It covers Battle.net whispers too.
 CH.WHISPER_MODES = { both = "popout_and_inline", main = "inline", tab = "popout" }
 
@@ -189,19 +248,21 @@ end
 ---------------------------------------------------------------------------
 local measure
 local widthCache = {}
-local function TextWidth(text)
-	local w = widthCache[text]
+local function TextWidth(text, size)
+	local sz = type(size) == "number" and size > 0 and size or CH.FontSizeFor(_G.ChatFrame1)
+	local key = sz .. ":" .. text
+	local w = widthCache[key]
 	if w then return w end
 	if not measure then
 		measure = UIParent:CreateFontString(nil, "BACKGROUND")
 		measure:SetAlpha(0)
 	end
 	local c = cfg()
-	pcall(measure.SetFont, measure, ns.GetFontPath(), c.fontSize > 0 and c.fontSize or 14, ns.OutlineFlags(c.outline) or "")
+	pcall(measure.SetFont, measure, ns.GetFontPath(), sz, ns.OutlineFlags(c.outline) or "")
 	measure:SetText(text)
 	w = measure:GetStringWidth() or 0
 	if type(w) ~= "number" or issecret(w) then w = 0 end
-	widthCache[text] = w
+	widthCache[key] = w
 	return w
 end
 function CH.ResetMeasure() wipe(widthCache) end
@@ -209,7 +270,7 @@ function CH.ResetMeasure() wipe(widthCache) end
 local function Hex(c) return string.format("%02x%02x%02x", (c[1] or 1) * 255, (c[2] or 1) * 255, (c[3] or 1) * 255) end
 
 -- Timestamp prefix for a line at time t (nil when timestamps are off).
-function CH.Stamp(t)
+function CH.Stamp(t, f)
 	local c = cfg()
 	if c.timestamps ~= "hm" and c.timestamps ~= "hms" then return nil end
 	local fmt
@@ -218,8 +279,9 @@ function CH.Stamp(t)
 	local text = "|cff" .. Hex(c.timestampColor) .. s .. "|r"
 	if c.timestampMode == "column" then
 		-- a fixed-width cell: pad with an empty inline texture so every message starts at the same x
-		local widest = TextWidth(c.timestamps == "hms" and "00:00:00" or "00:00")
-		local pad = math.floor(widest - TextWidth(s) + (c.columnGap or 8) + 0.5)
+		local sz = f and CH.FontSizeFor(f) or nil
+		local widest = TextWidth(c.timestamps == "hms" and "00:00:00" or "00:00", sz)
+		local pad = math.floor(widest - TextWidth(s, sz) + (c.columnGap or 8) + 0.5)
 		if pad < 1 then pad = 1 end
 		return text .. "|T" .. ns.MEDIA.blank .. ":1:" .. pad .. "|t"
 	end
@@ -353,10 +415,10 @@ end
 
 -- Final text for a line: reworded when readable, timestamp in front either way.
 local function Join(a, b) return a .. b end
-local function Compose(msg, chatType, t)
+local function Compose(msg, chatType, t, f)
 	local out = msg
 	if not issecret(msg) then out = CH.Reword(msg, chatType) end
-	local stamp = CH.Stamp(t)
+	local stamp = CH.Stamp(t, f)
 	if stamp then
 		local ok, joined = pcall(Join, stamp, out)
 		if ok then out = joined end
@@ -400,9 +462,9 @@ local function OnAddMessage(f, msg, r, g, b, id, accessID, typeID, event, eventA
 	if not secret then Record(f, msg, r, g, b, chatType) end
 
 	local now = time()
-	local newText = Compose(msg, chatType, now)
+	local newText = Compose(msg, chatType, now, f)
 	if not secret and newText == msg then return end
-	if secret and not CH.Stamp(now) then return end
+	if secret and not CH.Stamp(now, f) then return end
 	-- find this exact line: by Blizzard's per-message event table when there is one, otherwise by
 	-- its (readable) text. Secret entries are never compared.
 	local predicate
@@ -441,7 +503,7 @@ local function Restore()
 			for i = #list, 1, -1 do
 				local line = list[i]
 				if type(line.m) == "string" then
-					pcall(f.BackFillMessage, f, Compose(line.m, line.e, line.t), line.r, line.g, line.b)
+					pcall(f.BackFillMessage, f, Compose(line.m, line.e, line.t, f), line.r, line.g, line.b)
 				end
 			end
 			CH.busy = false
@@ -522,12 +584,25 @@ end
 CH.Plain = Plain
 
 function CH.CopyText(f)
+	if not IsFrame(f) then return "" end
 	local lines = {}
-	local n = f.GetNumMessages and f:GetNumMessages() or 0
-	if type(n) ~= "number" then n = 0 end
+	local okN, n = pcall(f.GetNumMessages, f)
+	if not okN or issecret(n) or type(n) ~= "number" then
+		-- When the game hides message count in restricted content, fall back to our recorded lines.
+		local id = CH.TabKey(f)
+		local saved = id and Store().lines[id]
+		if type(saved) == "table" and #saved > 0 then
+			for i = #saved, 1, -1 do
+				local m = saved[i] and saved[i].m
+				if type(m) == "string" and not issecret(m) then lines[#lines + 1] = Plain(m) end
+			end
+			return table.concat(lines, "\n")
+		end
+		return "(chat lines are hidden by the game during restricted content)"
+	end
 	for i = 1, n do
-		local msg = f:GetMessageInfo(i)
-		if issecret(msg) then
+		local okM, msg = pcall(f.GetMessageInfo, f, i)
+		if not okM or issecret(msg) then
 			lines[#lines + 1] = "(hidden: sent during restricted content)"
 		elseif type(msg) == "string" then
 			lines[#lines + 1] = Plain(msg)
@@ -631,14 +706,10 @@ end
 
 local function ApplyFont(f)
 	local c = cfg()
-	local size = c.fontSize
-	if not size or size <= 0 then
-		-- the window's own size from Blizzard's chat settings (0 means its default, 14)
-		local cur = FCF_GetChatWindowInfo and select(2, FCF_GetChatWindowInfo(f:GetID()))
-		size = type(cur) == "number" and cur > 0 and cur or 14
-	end
+	local size = CH.FontSizeFor(f)
 	local flags = ns.OutlineFlags(c.outline) or ""
-	pcall(f.SetFont, f, ns.GetFontPath(), size, flags)
+	local path = ns.GetFontPath()
+	pcall(f.SetFont, f, path, size, flags)
 	if flags == "" then
 		pcall(f.SetShadowOffset, f, 1, -1)
 		pcall(f.SetShadowColor, f, 0, 0, 0, 1)
@@ -647,6 +718,70 @@ local function ApplyFont(f)
 	end
 	pcall(f.SetSpacing, f, c.spacing or 0)
 	pcall(f.SetIndentedWordWrap, f, c.indent and true or false)
+	local o = objects[f]
+	if o and o.edit then
+		pcall(o.edit.SetFont, o.edit, path, size, flags)
+		if o.edit.header then pcall(o.edit.header.SetFont, o.edit.header, path, size, flags) end
+	end
+end
+
+function CH.SetTabFontSize(id, size)
+	if type(id) ~= "number" or id < 1 then return end
+	local c = cfg()
+	if type(c.tabFontSizes) ~= "table" then c.tabFontSizes = {} end
+	local v = tonumber(size)
+	if v and v > 0 then
+		c.tabFontSizes[id] = math.floor(v + 0.5)
+	else
+		c.tabFontSizes[id] = nil
+	end
+	CH.ResetMeasure()
+	local f = _G["ChatFrame" .. id]
+	if IsFrame(f) then ApplyFont(f) end
+end
+
+function CH.NoteTabMenu(owner)
+	lastTabMenuAt = GetTime()
+	lastTabMenuFrame = nil
+	if type(owner) == "table" and not issecret(owner) then
+		local id = owner.GetID and owner:GetID()
+		if type(id) == "number" and not issecret(id) and id >= 1 then
+			lastTabMenuFrame = _G["ChatFrame" .. id]
+		end
+	end
+end
+
+-- Post-hook for Blizzard's FCF_SetChatWindowFontSize: when picked from a tab's right-click
+-- Font Size menu, save that size for that tab so Stinkie UI stays in sync instead of snapping
+-- it back. System/startup calls still re-apply Stinkie UI's font and saved size.
+function CH.OnBlizzardFontSize(selfArg, chatFrame, fontSize)
+	if not CH.active then return end
+	local f = IsFrame(chatFrame) and chatFrame or (IsFrame(lastTabMenuFrame) and lastTabMenuFrame or nil)
+	if not f then return end
+	local raw = fontSize
+	if raw == nil and type(selfArg) == "table" and not issecret(selfArg) then raw = selfArg.value end
+	local size = (not issecret(raw)) and tonumber(raw) or nil
+	local fromMenu = sessionReady and lastTabMenuAt > 0 and (GetTime() - lastTabMenuAt) <= 60
+	if fromMenu and size and size >= 8 and size <= 40 then
+		size = math.floor(size + 0.5)
+		local id = CH.TabKey(f)
+		if id then
+			local c = cfg()
+			if type(c.tabFontSizes) ~= "table" then c.tabFontSizes = {} end
+			c.tabFontSizes[id] = size
+		else
+			tempFontSizes[f] = size
+		end
+		CH.ResetMeasure()
+		ApplyFont(f)
+		if ns.Options and ns.Options.SyncCurrentPage then ns.Options.SyncCurrentPage() end
+		return
+	end
+	local c = cfg()
+	local id = CH.TabKey(f)
+	if (id and CH.GetTabFontSize(id) > 0) or tempFontSizes[f] or (c.fontSize and c.fontSize > 0) then
+		ApplyFont(f)
+	end
 end
 
 local function Skin(f)
@@ -667,11 +802,13 @@ local function Skin(f)
 		o.bg = bg
 		for _, name in ipairs(CHAT_FRAME_TEXTURES or {}) do HideRegion(Part(f, name)) end
 
-		-- copy button, shown while the mouse is over the window
-		local copy = CreateFrame("Button", nil, bg)
+		-- copy button, shown while the mouse is over the window (parented to f and raised above
+		-- the message frame & scrollbar so clicks are never intercepted)
+		local copy = CreateFrame("Button", nil, f)
 		copy:SetSize(34, 16)
-		copy:SetPoint("TOPRIGHT", bg, "TOPRIGHT", -4, -4)
-		copy:SetFrameLevel((f:GetFrameLevel() or 1) + 6)
+		copy:SetPoint("TOPRIGHT", bg, "TOPRIGHT", -14, -4)
+		copy:SetFrameLevel((f:GetFrameLevel() or 1) + 20)
+		copy:RegisterForClicks("LeftButtonUp")
 		copy.tex = copy:CreateTexture(nil, "BACKGROUND")
 		copy.tex:SetAllPoints()
 		copy.tex:SetColorTexture(0.12, 0.11, 0.09, 0.9)
@@ -680,7 +817,10 @@ local function Skin(f)
 		ns.SetFont(copy.text, 11, "OUTLINE")
 		copy.text:SetPoint("CENTER")
 		copy.text:SetText("Copy")
-		copy:SetScript("OnClick", function() CH.ShowCopy(f) end)
+		copy:SetScript("OnClick", function()
+			local ok, err = pcall(CH.ShowCopy, f)
+			if not ok then ns.Error(err) end
+		end)
 		copy:SetScript("OnEnter", function(self) self.text:SetTextColor(ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3]) end)
 		copy:SetScript("OnLeave", function(self) self.text:SetTextColor(1, 1, 1) end)
 		copy:Hide()
@@ -711,6 +851,11 @@ local function Skin(f)
 			local fs = tab.GetFontString and tab:GetFontString()
 			if fs and fs.SetIgnoreParentAlpha then fs:SetIgnoreParentAlpha(true) end
 			o.tabText = fs
+			if tab.HookScript then
+				tab:HookScript("OnMouseUp", function(self, button)
+					if button == "RightButton" then CH.NoteTabMenu(self) end
+				end)
+			end
 		end
 
 		-- input box: flat, same font
@@ -742,9 +887,9 @@ local function Skin(f)
 	end
 	if o.editBg then
 		o.editBg.tex:SetColorTexture(bc[1], bc[2], bc[3], math.max(c.bgAlpha, 0.6))
-		local eb = o.edit
-		pcall(eb.SetFont, eb, ns.GetFontPath(), (c.fontSize > 0 and c.fontSize or 14), ns.OutlineFlags(c.outline) or "")
-		if eb.header then pcall(eb.header.SetFont, eb.header, ns.GetFontPath(), (c.fontSize > 0 and c.fontSize or 14), ns.OutlineFlags(c.outline) or "") end
+		local eb, ebSize = o.edit, CH.FontSizeFor(f)
+		pcall(eb.SetFont, eb, ns.GetFontPath(), ebSize, ns.OutlineFlags(c.outline) or "")
+		if eb.header then pcall(eb.header.SetFont, eb.header, ns.GetFontPath(), ebSize, ns.OutlineFlags(c.outline) or "") end
 	end
 	ApplyFont(f)
 	if not IsCombatLogFrame(f) then
@@ -896,9 +1041,13 @@ local function Focused(eb)
 end
 
 local function Hovered(f)
+	local o = objects[f]
+	-- Check our own bg/copy frames first: Blizzard's chat widgets can return secret IsMouseOver
+	-- values inside dungeons, raids and PvP matches.
+	if o and o.copy and Known(o.copy:IsMouseOver(), false) then return true end
+	if o and o.bg and Known(o.bg:IsMouseOver(30, -4, -4, 4), false) then return true end
 	local box = Part(f, "Background") or f
 	if Known(box:IsMouseOver(30, -4, -4, 4), false) then return true end
-	local o = objects[f]
 	if o and o.tab and Known(o.tab:IsMouseOver(), false) then return true end
 	local eb = f.editBox or Part(f, "EditBox")
 	if eb and eb.HasFocus and Focused(eb) then return true end
@@ -938,11 +1087,12 @@ local function Tick()
 		SetAlphaTo(f, a)
 		local o = objects[f]
 		if o then
-			o.copy:SetShown(c.copyButton and shown and Known(f:IsShown(), false) and Hovered(f) or false)
+			local selDefault = (not issecret(SELECTED_CHAT_FRAME) and f == SELECTED_CHAT_FRAME) or false
+			local selected = Known(f:IsShown(), selDefault)
+			o.copy:SetShown(c.copyButton and shown and selected and Hovered(f) or false)
 			if o.tabBg then
 				local tab = o.tab
 				local visible = Known(tab:IsShown(), true)
-				local selected = Known(f:IsShown(), false)
 				local hover = Known(tab:IsMouseOver(), false)
 				local base = selected and 1 or (hover and 1 or c.tabInactiveAlpha)
 				o.tabBg:SetAlpha(visible and a or 0)
@@ -1085,9 +1235,20 @@ function CH:Init()
 		CHAT_MSG_BN_WHISPER = "BN_WHISPER", CHAT_MSG_BN_WHISPER_INFORM = "BN_WHISPER" }) do
 		ns:On(event, function(_, _, who) CH.NoteWhisper(chatType, who) end)
 	end
+	if FCF_Tab_OnClick then
+		hooksecurefunc("FCF_Tab_OnClick", function(tab, button)
+			if button == "RightButton" then CH.NoteTabMenu(tab) end
+		end)
+	end
+	if FCF_Tab_SetupMenu then
+		hooksecurefunc("FCF_Tab_SetupMenu", function(owner)
+			CH.NoteTabMenu(owner)
+		end)
+	end
 	if FCF_SetChatWindowFontSize then
-		hooksecurefunc("FCF_SetChatWindowFontSize", function(_, chatFrame)
-			if cfg().fontSize > 0 and chatFrame then ApplyFont(chatFrame) end
+		hooksecurefunc("FCF_SetChatWindowFontSize", function(selfArg, chatFrame, fontSize)
+			local ok, err = pcall(CH.OnBlizzardFontSize, selfArg, chatFrame, fontSize)
+			if not ok then ns.Error(err) end
 		end)
 	end
 	ns:On("UPDATE_CHAT_WINDOWS", function() C_Timer.After(0, CH.SetupAll) end)

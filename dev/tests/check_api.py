@@ -37,7 +37,7 @@ strtrim strsplit strjoin strconcat strsplittable tostringall
 foreach foreachi getn sort tinsert tremove wipe tContains tInvert CopyTable Mixin CreateFromMixins
 bit string table math coroutine debugstack debugprofilestop debuglocals geterrorhandler seterrorhandler
 hooksecurefunc issecurevariable securecall securecallfunction issecure forceinsecure scrub
-issecret issecretvalue canaccessvalue canaccesstable""".split())
+issecret issecretvalue issecrettable canaccessvalue canaccesstable""".split())
 STRING_METHODS = set("byte char find format gmatch gsub len lower match rep reverse sub upper trim".split())
 
 EVENT_RE = re.compile(r"^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$")

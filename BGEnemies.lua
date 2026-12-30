@@ -1009,6 +1009,7 @@ end
 function BG:UpdateActive()
 	local was = BG.active
 	BG.active = InBattleground() and not BG.testMode
+	if BG.ticker then BG.ticker:SetShown(BG.active and true or false) end
 	if BG.active and not was then
 		wipe(specMemory)
 		RequestBattlefieldScoreData()
@@ -1191,8 +1192,12 @@ function BG:Init()
 
 	-- periodic: refresh scoreboard, drop stale target/focus/mouseover bindings, range, carriers.
 	-- Range is also pushed by UNIT_IN_RANGE_UPDATE; this 0.1 s pass catches anything it misses.
+	-- Dedicated ticker frame stays hidden outside battlegrounds (0 OnUpdate cost when idle).
+	local ticker = CreateFrame("Frame")
+	ticker:Hide()
+	BG.ticker = ticker
 	local rangeElapsed, elapsed, scoreElapsed = 0, 0, 0
-	f:SetScript("OnUpdate", ns.Timed("Battleground frames", function(_, dt)
+	ticker:SetScript("OnUpdate", ns.Timed("Battleground frames", function(_, dt)
 		if not BG.active then return end
 		rangeElapsed, elapsed, scoreElapsed = rangeElapsed + dt, elapsed + dt, scoreElapsed + dt
 		if scoreElapsed > 5 then

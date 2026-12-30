@@ -3382,6 +3382,104 @@ do
 end
 flushErrors("whispers")
 
+-- Per-tab chat font sizes and right-click Font Size menu sync
+do
+	local CH, c = ns.Chat, ns.db.chat
+	check("tabFontSizes defaults to empty table", type(ns.defaults.chat.tabFontSizes) == "table")
+	local oldSize, oldTabs = c.fontSize, c.tabFontSizes
+	local oldFrames, oldTextures, oldInfo = CHAT_FRAMES, CHAT_FRAME_TEXTURES, FCF_GetChatWindowInfo
+	local oldC1, oldC2, oldC3, oldC11 = rawget(_G, "ChatFrame1"), rawget(_G, "ChatFrame2"), rawget(_G, "ChatFrame3"), rawget(_G, "ChatFrame11")
+
+	local function makeChat(id, name, docked, temp)
+		local f = MOCK.NewObj("Frame", "ChatFrame" .. id, UIParent)
+		f.AddMessage = function() end
+		f.GetID = function() return id end
+		f.name = name
+		f.isDocked = docked and true or false
+		f.isTemporary = temp and true or false
+		f.lastFontSize = nil
+		f.SetFont = function(self, _, sz) self.lastFontSize = sz end
+		return f
+	end
+
+	local f1 = makeChat(1, "General", true, false)
+	local f2 = makeChat(2, "Log", true, false)
+	local f3 = makeChat(3, "Guild", true, false)
+	local f11 = makeChat(11, "Bob", false, true)
+	_G.ChatFrame1, _G.ChatFrame2, _G.ChatFrame3, _G.ChatFrame11 = f1, f2, f3, f11
+	CHAT_FRAMES, CHAT_FRAME_TEXTURES = { "ChatFrame1", "ChatFrame2", "ChatFrame3", "ChatFrame11" }, {}
+	FCF_GetChatWindowInfo = function(id)
+		if id == 1 then return "General", 14, 0, 0, 0, 0, true, false, 1
+		elseif id == 2 then return "Log", 14, 0, 0, 0, 0, true, false, 2
+		elseif id == 3 then return "Guild", 14, 0, 0, 0, 0, true, false, 3 end
+	end
+
+	c.fontSize = 19
+	c.tabFontSizes = {}
+	check("default font size applies to all tabs", CH.FontSizeFor(f1) == 19 and CH.FontSizeFor(f2) == 19 and CH.FontSizeFor(f3) == 19)
+
+	local open = CH.OpenTabs()
+	check("OpenTabs lists open permanent tabs in order and skips temporary ones",
+		#open == 3 and open[1].id == 1 and open[1].name == "General"
+		and open[2].id == 2 and open[2].name == "Log"
+		and open[3].id == 3 and open[3].name == "Guild")
+
+	CH.SetTabFontSize(2, 12)
+	check("per-tab override sets only that tab",
+		CH.GetTabFontSize(2) == 12 and CH.FontSizeFor(f2) == 12 and f2.lastFontSize == 12
+		and CH.FontSizeFor(f1) == 19 and CH.FontSizeFor(f3) == 19)
+
+	CH.SetTabFontSize(2, 0)
+	check("setting per-tab size to 0 falls back to default",
+		CH.GetTabFontSize(2) == 0 and CH.FontSizeFor(f2) == 19 and f2.lastFontSize == 19)
+
+	-- right-click menu selection updates that tab's saved size (Retail signature)
+	local synced = 0
+	local oldSync = ns.Options.SyncCurrentPage
+	ns.Options.SyncCurrentPage = function() synced = synced + 1 end
+	CH.NoteTabMenu({ GetID = function() return 1 end })
+	CH.OnBlizzardFontSize(nil, f1, 27)
+	check("right-click Font Size updates that tab and syncs options",
+		c.tabFontSizes[1] == 27 and CH.FontSizeFor(f1) == 27 and f1.lastFontSize == 27
+		and CH.FontSizeFor(f2) == 19 and synced == 1)
+
+	-- legacy dropdown signature (self.value, nil chatFrame -> uses right-clicked tab's frame)
+	CH.NoteTabMenu({ GetID = function() return 3 end })
+	CH.OnBlizzardFontSize({ value = 16 }, nil, nil)
+	check("legacy dropdown Font Size updates right-clicked tab",
+		c.tabFontSizes[3] == 16 and CH.FontSizeFor(f3) == 16 and f3.lastFontSize == 16
+		and c.tabFontSizes[1] == 27)
+
+	-- temporary whisper tab right-click resizes in-session without polluting tabFontSizes
+	CH.NoteTabMenu({ GetID = function() return 11 end })
+	CH.OnBlizzardFontSize(nil, f11, 14)
+	check("temporary whisper tab right-click applies size without saving an ID",
+		CH.FontSizeFor(f11) == 14 and f11.lastFontSize == 14 and c.tabFontSizes[11] == nil)
+
+	-- non-menu (system/startup) call after timeout does NOT overwrite saved size
+	MOCK.Advance(120)
+	f1.lastFontSize = nil
+	CH.OnBlizzardFontSize(nil, f1, 12)
+	check("system font size call does not overwrite Stinkie UI's saved size",
+		c.tabFontSizes[1] == 27 and f1.lastFontSize == 27)
+
+	-- CopyText stays safe when GetNumMessages or GetMessageInfo returns secret values (in dungeons/PvP)
+	f1.GetNumMessages = function() return MOCK.Secret(5) end
+	local okCopy, txt = pcall(CH.CopyText, f1)
+	check("CopyText handles secret GetNumMessages without error", okCopy and type(txt) == "string")
+	f1.GetNumMessages = function() return 2 end
+	f1.GetMessageInfo = function(_, i) return i == 1 and "hello world" or MOCK.Secret("secret") end
+	local txt2 = CH.CopyText(f1)
+	check("CopyText copies readable lines and marks secret lines",
+		txt2:find("hello world", 1, true) ~= nil and txt2:find("hidden", 1, true) ~= nil)
+
+	ns.Options.SyncCurrentPage = oldSync
+	c.fontSize, c.tabFontSizes = oldSize, oldTabs
+	CHAT_FRAMES, CHAT_FRAME_TEXTURES, FCF_GetChatWindowInfo = oldFrames, oldTextures, oldInfo
+	_G.ChatFrame1, _G.ChatFrame2, _G.ChatFrame3, _G.ChatFrame11 = oldC1, oldC2, oldC3, oldC11
+end
+flushErrors("chat tab font sizes")
+
 -- Tab in the chat box goes to the next chat type
 do
 	local CH, c = ns.Chat, ns.db.chat
@@ -8018,7 +8116,20 @@ do
 	cf.RatedBGBlitz = makeRatedBtn(9)
 	cf.Arena3v3 = makeRatedBtn(2)
 	_G.ConquestFrame = cf
+	-- When ConquestFrame is hidden, UpdateConquestProgress must skip scanning achievements completely
+	cf:Hide()
+	local scanCalls = 0
+	local realCatNum = _G.GetCategoryNumAchievements
+	_G.GetCategoryNumAchievements = function(...) scanCalls = scanCalls + 1; return realCatNum(...) end
 	AA.UpdateConquestProgress()
+	check("UpdateConquestProgress does not scan achievements while ConquestFrame is hidden", scanCalls == 0)
+	cf:Show()
+	AA.UpdateConquestProgress()
+	check("UpdateConquestProgress scans category 15270 once when ConquestFrame is shown", scanCalls == 1)
+	-- Second call hits cache (zero scans), and empty result also caches so it never loops
+	AA.UpdateConquestProgress()
+	check("Conquest progress scan result is cached", scanCalls == 1)
+	_G.GetCategoryNumAchievements = realCatNum
 	local lShuf = AA.conquestLabels[cf.RatedSoloShuffle]
 	local lBlitz = AA.conquestLabels[cf.RatedBGBlitz]
 	local l3v3 = AA.conquestLabels[cf.Arena3v3]
@@ -9135,6 +9246,57 @@ do
 		ns.RetryFonts(false, true)
 		check("RetryFonts skips already-matching FontStrings on load screens and reapplies when forced",
 			callsNonForce == 0 and setCalls == 1)
+
+		-- Premade Groups > Dungeons ONLY side tooltip showing your own M+ score & dungeon keys (no per-dungeon score)
+		local oldPI, oldCM, oldLFG2 = rawget(_G, "C_PlayerInfo"), rawget(_G, "C_ChallengeMode"), rawget(_G, "C_LFGList")
+		rawset(_G, "C_PlayerInfo", {
+			GetPlayerMythicPlusRatingSummary = function(u)
+				if u == "player" then
+					return {
+						currentSeasonScore = 3530,
+						runs = {
+							{ challengeModeID = 901, bestRunLevel = 18, finishedSuccess = true, mapScore = 445 },
+							{ challengeModeID = 902, bestRunLevel = 16, finishedSuccess = false, mapScore = 380 },
+						},
+					}
+				end
+			end,
+		})
+		rawset(_G, "C_ChallengeMode", {
+			GetMapUIInfo = function(id)
+				if id == 901 then return "The Blinding Vale" end
+				if id == 902 then return "Windrunner Spire" end
+				if id == 903 then return "Skyreach" end
+			end,
+			GetMapTable = function() return { 901, 902, 903 } end,
+		})
+		rawset(_G, "C_LFGList", {
+			GetSearchResultInfo = function(rid)
+				if rid == 1 then return { activityIDs = { 101 } } end -- Dungeons (cat 2)
+				if rid == 2 then return { activityIDs = { 102 } } end -- Raids (cat 3)
+			end,
+			GetActivityInfoTable = function(aid)
+				if aid == 101 then return { categoryID = 2, fullName = "The Blinding Vale (Mythic Keystone)" } end
+				if aid == 102 then return { categoryID = 3, fullName = "The Voidspire (Heroic)" } end
+			end,
+		})
+		local fakeTT = MOCK.NewObj("Frame", "FakeLFGTT", UIParent)
+		ns.Tooltip.AddLFGSearchLines(fakeTT, 1)
+		local side = ns.Tooltip.selfMPlusTip
+		check("Premade Dungeons listing shows self M+ side tooltip with score, +key only (no per-dungeon score), and highlights hovered dungeon",
+			side and side:IsShown()
+			and side.score:GetText() == "3530"
+			and side.rows[1].name:GetText() == "The Blinding Vale"
+			and side.rows[1].hl:IsShown()
+			and (side.rows[1].val:GetText() or ""):find("+18", 1, true) ~= nil
+			and (side.rows[1].val:GetText() or ""):find("445", 1, true) == nil
+			and side.rows[3].name:GetText() == "Skyreach" and side.rows[3].val:GetText():find("-", 1, true) ~= nil)
+		-- Non-Dungeons listing (Raid) hides the side tooltip
+		ns.Tooltip.AddLFGSearchLines(fakeTT, 2)
+		check("Premade Raids listing does not show self M+ side tooltip", not side:IsShown())
+		rawset(_G, "C_PlayerInfo", oldPI)
+		rawset(_G, "C_ChallengeMode", oldCM)
+		rawset(_G, "C_LFGList", oldLFG2)
 	end
 
 	-- BGTimers: predicted winner never shows on Capture the Flag maps (Warsong Gulch / Twin Peaks)
@@ -9160,6 +9322,518 @@ do
 	_G.GetNumSpecializations, _G.C_SpecializationInfo, _G.GetPersonalRatedInfo, _G.GetSpecializationInfoByID, MOCK.instanceType =
 		oldGetNumSpec, oldCSpec, oldGetPR, oldSpecByID, oldInst
 	flushErrors("Queue Time & MMR current ratings stream overlay")
+end
+
+-- Tooltip: passive Auction House price capture (anti-bait)
+do
+	local T = ns.Tooltip
+	local tc = ns.db.tooltip
+	local oldAH = tc.ahPrice
+	local oldStore = StinkieUIDB.ahPrices
+	local oldCAH = rawget(_G, "C_AuctionHouse")
+	local oldCItem = rawget(_G, "C_Item")
+	local oldCCont = rawget(_G, "C_Container")
+	StinkieUIDB.ahPrices = nil
+	tc.ahPrice = true
+
+	-- Anti-bait CleanAHPrice checks
+	check("CleanAHPrice skips single thin bait listing far below market wall",
+		T.CleanAHPrice({
+			{ price = 150000, qty = 2 },   -- 15g x2 bait
+			{ price = 349000, qty = 150 }, -- 34g 90s real wall
+			{ price = 350000, qty = 500 },
+		}) == 349000)
+
+	check("CleanAHPrice skips multiple staggered thin bait tiers",
+		T.CleanAHPrice({
+			{ price = 100000, qty = 1 },
+			{ price = 120000, qty = 2 },
+			{ price = 150000, qty = 1 },
+			{ price = 350000, qty = 120 },
+			{ price = 360000, qty = 300 },
+		}) == 350000)
+
+	check("CleanAHPrice keeps legitimate small undercut near market price",
+		T.CleanAHPrice({
+			{ price = 330000, qty = 5 },
+			{ price = 340000, qty = 200 },
+			{ price = 350000, qty = 500 },
+		}) == 330000)
+
+	check("CleanAHPrice captures real market drop when volume is substantial",
+		T.CleanAHPrice({
+			{ price = 180000, qty = 200 },
+			{ price = 350000, qty = 200 },
+		}) == 180000)
+
+	check("CleanAHPrice skips 1-unit bait on small-volume rare item",
+		T.CleanAHPrice({
+			{ price = 5000000, qty = 1 },
+			{ price = 25000000, qty = 3 },
+		}) == 25000000)
+
+	check("CleanAHPrice rejects solitary thin bait against recent saved price",
+		T.CleanAHPrice({ { price = 100000, qty = 1 } }, 350000, 2) == nil)
+
+	-- Commodity & Item search hooks + browse bait protection
+	local commRows = {
+		{ unitPrice = 100000, quantity = 1 },   -- bait
+		{ unitPrice = 345000, quantity = 180 }, -- real
+		{ unitPrice = 350000, quantity = 400 },
+	}
+	local itemRows = {
+		{ buyoutAmount = 2000000, quantity = 1 },  -- bait
+		{ buyoutAmount = 12000000, quantity = 1 }, -- real
+		{ buyoutAmount = 12500000, quantity = 1 },
+		{ buyoutAmount = 13000000, quantity = 1 },
+	}
+	rawset(_G, "C_AuctionHouse", {
+		GetNumCommoditySearchResults = function(id) return id == 210001 and #commRows or 0 end,
+		GetCommoditySearchResultInfo = function(id, i) return id == 210001 and commRows[i] or nil end,
+		GetNumItemSearchResults = function(key) return key and key.itemID == 210002 and #itemRows or 0 end,
+		GetItemSearchResultInfo = function(key, i) return key and key.itemID == 210002 and itemRows[i] or nil end,
+		GetBrowseResults = function()
+			return {
+				{ itemKey = { itemID = 210001 }, minPrice = 100000, totalQuantity = 581 }, -- bait minPrice!
+				{ itemKey = { itemID = 210003 }, minPrice = 800000, totalQuantity = 40 },
+			}
+		end,
+	})
+	rawset(_G, "C_Item", setmetatable({
+		GetItemInfo = function(id)
+			if id == 210001 then return "Herb", "item:210001", 2, 1, 1, "", "", 1000, "", 1, 5000 end
+			if id == 210002 then return "BoE Ring", "item:210002", 4, 1, 1, "", "", 1, "", 1, 125000 end
+			if id == 210003 then return "Flask", "item:210003", 3, 1, 1, "", "", 200, "", 1, 2500 end
+		end,
+	}, { __index = oldCItem }))
+
+	T.OnCommoditySearch(210001)
+	local p1 = T.GetAHPrice(210001)
+	check("commodity search stores anti-bait filtered price", p1 == 345000)
+
+	T.OnItemSearch({ itemID = 210002 })
+	local p2 = T.GetAHPrice(210002)
+	check("non-commodity item search stores anti-bait filtered price per realm", p2 == 12000000)
+
+	T.OnBrowseResults()
+	check("browse results do not overwrite fresh detailed commodity price with bait minPrice",
+		T.GetAHPrice(210001) == 345000)
+	check("browse results passively record unseen items", T.GetAHPrice(210003) == 800000)
+	check("CountAHPrices reports total remembered items", T.CountAHPrices() == 3)
+
+	-- Item tooltip line: stacked bag slot shows AH (today) without quantity prefix + stack total and unit price
+	local lines = {}
+	local fakeOwner = { GetBagID = function() return 0 end, GetID = function() return 1 end }
+	rawset(_G, "C_Container", {
+		GetContainerItemInfo = function() return { stackCount = 20 } end,
+	})
+	local fakeItemTT = {
+		GetName = function() return "StinkieFakeItemTT" end,
+		GetOwner = function() return fakeOwner end,
+		AddDoubleLine = function(_, l, r) lines[#lines + 1] = { l, r } end,
+	}
+	T.AddItemPriceLines(fakeItemTT, 210001)
+	check("stacked item tooltip shows AH (today) with stack total and unit price (no Vendor line, no x20)",
+		#lines == 1
+		and lines[1][1] == "AH (today)"
+		and lines[1][2]:find("690g", 1, true) ~= nil
+		and lines[1][2]:find("34g 50s ea", 1, true) ~= nil)
+
+	-- Packed-number storage: exact up to AH gold cap, zero strings, and migrates legacy strings on prune
+	local today = math.floor(time() / 86400)
+	local bigGold = 99999999999 -- 9,999,999g 99s 99c
+	local packed = T.PackAHEntry(bigGold, today, true)
+	local up, ud, udet = T.ParseAHEntry(packed)
+	check("packed AH entry stores numbers without strings and is exact up to gold cap",
+		type(StinkieUIDB.ahPrices.c[210001]) == "number"
+		and type(packed) == "number" and up == bigGold and ud == today and udet == true)
+	StinkieUIDB.ahPrices.c[210098] = "75000:" .. tostring(today - 2) .. ":1"
+	StinkieUIDB.ahPrices.c[210099] = "50000:" .. tostring(today - 65) .. ":1"
+	local dropped = T.PruneAHPrices(today)
+	local mp, md, mdet = T.GetAHPrice(210098)
+	check("PruneAHPrices removes >60d entries and migrates recent legacy strings to packed numbers",
+		dropped == 1 and T.GetAHPrice(210099) == nil
+		and type(StinkieUIDB.ahPrices.c[210098]) == "number" and mp == 75000 and md == today - 2 and mdet == true)
+
+	local cleared = T.ClearAHPrices()
+	check("ClearAHPrices wipes saved prices and returns count", cleared == 4 and T.CountAHPrices() == 0)
+
+	-- Current-expansion AH scan (multi-page + AH window button + closing AH stops cleanly)
+	do
+		local oldAHF = rawget(_G, "AuctionHouseFrame")
+		local oldEnum = Enum and Enum.AuctionHouseFilter
+		local oldSortEnum = Enum and Enum.AuctionHouseSortOrder
+		if Enum then
+			Enum.AuctionHouseFilter = {
+				CurrentExpansionOnly = 3, PoorQuality = 6, CommonQuality = 7, UncommonQuality = 8,
+				RareQuality = 9, EpicQuality = 10, LegendaryQuality = 11, ArtifactQuality = 12,
+			}
+			Enum.AuctionHouseSortOrder = { Price = 0 }
+		end
+		rawset(_G, "AuctionHouseFrame", nil)
+		check("StartAHScan refuses when Auction House is closed", T.StartAHScan() == false)
+
+		local fakeAH = MOCK.NewObj("Frame", "AuctionHouseFrame", UIParent)
+		fakeAH.CloseButton = MOCK.NewObj("Button", nil, fakeAH)
+		rawset(_G, "AuctionHouseFrame", fakeAH)
+		T.AttachAHScanButton()
+		check("AttachAHScanButton attaches Scan AH button to AuctionHouseFrame",
+			T.ahScanButton ~= nil and T.ahScanButton:IsShown() and T.ahScanButton.text:GetText() == "Scan AH")
+
+		local sentQuery, moreCount, full = nil, 0, false
+		rawset(_G, "C_AuctionHouse", {
+			IsThrottledMessageSystemReady = function() return true end,
+			SendBrowseQuery = function(q) sentQuery = q end,
+			RequestMoreBrowseResults = function() moreCount = moreCount + 1 end,
+			HasFullBrowseResults = function() return full end,
+			GetBrowseResults = function()
+				return { { itemKey = { itemID = 220001 }, minPrice = 420000, totalQuantity = 50 } }
+			end,
+		})
+		check("StartAHScan starts full AH scan with all quality filters and Price sort",
+			T.StartAHScan() == true and sentQuery ~= nil
+			and #sentQuery.filters == 7 and sentQuery.filters[1] == 6
+			and sentQuery.sorts[1] and sentQuery.sorts[1].sortOrder == 0
+			and sentQuery.itemClassFilters == nil)
+		T.OnBrowseResults()
+		check("first browse page records item and requests next page",
+			T.GetAHPrice(220001) == 420000 and moreCount == 1 and T.ahScanButton.text:GetText() == "Scan: 1")
+		full = true
+		T.OnBrowseResults({ { itemKey = { itemID = 220002 }, minPrice = 910000, totalQuantity = 12 } })
+		check("final browse page finishes scan and resets button",
+			T.GetAHPrice(220002) == 910000 and T.ahScanButton.text:GetText() == "Scan AH")
+
+		if Enum then
+			Enum.AuctionHouseFilter = oldEnum
+			Enum.AuctionHouseSortOrder = oldSortEnum
+		end
+		rawset(_G, "AuctionHouseFrame", oldAHF)
+		T.ClearAHPrices()
+	end
+
+	rawset(_G, "C_AuctionHouse", oldCAH)
+	rawset(_G, "C_Item", oldCItem)
+	rawset(_G, "C_Container", oldCCont)
+	StinkieUIDB.ahPrices = oldStore
+	tc.ahPrice = oldAH
+	flushErrors("tooltip passive AH prices")
+end
+
+-- Idle-loop and event-gating performance checks
+do
+	-- ArenaAssist: UNIT_HEALTH listener only active inside arena with Arena Kill enabled; ticker sleeps when solo with no kicks
+	local AA = ns.ArenaAssist
+	local oldKB, oldInst = ns.db.arenaAssist.killingBlow, MOCK.instanceType
+	ns.db.arenaAssist.killingBlow = true
+	MOCK.instanceType = "raid"
+	AA.SyncKBEvents()
+	check("ArenaAssist unregisters UNIT_HEALTH/UNIT_FLAGS outside arena (raids/M+)", not AA.kbEv.listening)
+	MOCK.instanceType = "arena"
+	AA.SyncKBEvents()
+	check("ArenaAssist registers UNIT_HEALTH/UNIT_FLAGS inside arena when Arena Kill is on", AA.kbEv.listening == true)
+	ns.db.arenaAssist.killingBlow = oldKB
+	MOCK.instanceType = oldInst
+	AA.SyncKBEvents()
+	AA.SyncTicker()
+	check("ArenaAssist ticker sleeps when solo with no active kicks", not AA.ticker:IsShown())
+
+	-- Arena, BGEnemies, Raid, ActionBars, QuestArrow sleep when idle
+	if ns.Arena and ns.Arena.ticker then
+		check("Arena ticker sleeps outside arena", not ns.Arena.ticker:IsShown())
+	end
+	if ns.BGEnemies and ns.BGEnemies.ticker then
+		check("BGEnemies ticker sleeps outside battlegrounds", not ns.BGEnemies.ticker:IsShown())
+	end
+	if ns.Raid and ns.Raid.rangeDriver then
+		check("Raid rangeDriver sleeps when solo", not ns.Raid.rangeDriver:IsShown())
+	end
+	if ns.QuestArrow and ns.QuestArrow.driver then
+		ns.QuestArrow.SyncDriver()
+		check("QuestArrow driver sleeps when nothing is super-tracked", not ns.QuestArrow.driver:IsShown())
+	end
+	flushErrors("idle-loop optimizations")
+end
+
+-- M+ Teleporter dynamic flyout discovery (Den of Nalorakk / Season 2), delayed description retry, LFG cache,
+-- and CombatLog early Mythic+ detection before keystone starts
+do
+	local TP = ns.MPlusTeleport
+	local oldTPOn = ns.db.misc.mplusTeleport.enabled
+	local oldFlyout = rawget(_G, "C_Flyout")
+	local oldCSpell = rawget(_G, "C_Spell")
+	local oldCLFG = rawget(_G, "C_LFGList")
+	ns.db.misc.mplusTeleport.enabled = true
+
+	local loaded = false
+	local requested = 0
+	rawset(_G, "C_Flyout", {
+		GetNumFlyouts = function() return 1 end,
+		GetFlyoutID = function(i) return i == 1 and 230 or nil end,
+		GetFlyoutInfo = function(id) return "Hero's Path: Midnight", "", 1, true end,
+		GetFlyoutSlotInfo = function(id, j) return 999888, 999888, true, "Path of the Worthy Aspirant", nil end,
+	})
+	rawset(_G, "C_Spell", setmetatable({
+		GetSpellName = function(sid) return sid == 999888 and "Path of the Worthy Aspirant" or nil end,
+		GetSpellTexture = function() return 134400 end,
+		GetSpellDescription = function(sid)
+			if sid == 999888 and loaded then return "Teleport to the entrance to Den of Nalorakk." end
+			return ""
+		end,
+		RequestLoadSpellData = function(sid) if sid == 999888 then requested = requested + 1; loaded = true end end,
+	}, { __index = oldCSpell }))
+
+	local resultAlive = true
+	rawset(_G, "C_LFGList", {
+		GetSearchResultInfo = function(rid)
+			if rid == 777 and resultAlive then return { activityIDs = { 555 } } end
+		end,
+		GetActivityInfoTable = function(aid)
+			if aid == 555 then return { categoryID = 2, isMythicPlusActivity = true, mapID = 2999, fullName = "Den of Nalorakk (Mythic Keystone)" } end
+		end,
+	})
+
+	-- Cache on application, then search result expires before inviteaccepted, AND spell desc wasn't cached yet
+	TP.CacheApplication(777)
+	resultAlive = false
+	TP.Hide()
+	TP.OnJoinedGroup(777)
+	check("M+ Teleporter requests uncached flyout spell description when joining Den of Nalorakk",
+		requested == 1 and not (TP.frame and TP.frame:IsShown()))
+	MOCK.Advance(0.6)
+	check("M+ Teleporter retries after spell data loads and pops using cached LFG application",
+		TP.frame ~= nil and TP.frame:IsShown() and TP.spellID == 999888)
+	TP.Hide()
+
+	rawset(_G, "C_Flyout", oldFlyout)
+	rawset(_G, "C_Spell", oldCSpell)
+	rawset(_G, "C_LFGList", oldCLFG)
+	ns.db.misc.mplusTeleport.enabled = oldTPOn
+
+	-- CombatLog early Mythic+ zone-in detection when GetInstanceInfo diff is still 0 but dungeon diff is Mythic (23)
+	local CL = ns.CombatLog
+	local oldInst, oldGetInst, oldGetDD, oldCM = MOCK.instanceType, GetInstanceInfo, rawget(_G, "GetDungeonDifficultyID"), rawget(_G, "C_ChallengeMode")
+	MOCK.instanceType = "party"
+	GetInstanceInfo = function() return "Den of Nalorakk", "party", 0, "", 5, 0, false, 2999 end
+	rawset(_G, "GetDungeonDifficultyID", function() return 23 end)
+	rawset(_G, "C_ChallengeMode", { IsChallengeModeActive = function() return false end, HasSlottedKeystone = function() return false end })
+	check("CombatLog detects Mythic+ on zone-in even before GetInstanceInfo settles difficultyID",
+		CL.MatchType() == "mplus")
+	GetInstanceInfo = function() return "Den of Nalorakk", "party", 2, "Heroic", 5, 0, false, 2999 end
+	check("CombatLog still treats Heroic dungeon (diff 2) as regular dungeon, not mplus",
+		CL.MatchType() == "dungeon")
+	check("PvE sidebar & Combat Indicator move update MOVER_PAGE and Modules.byPage",
+		ns.MOVER_PAGE.mplusTeleport == "PvE > Mythic+"
+		and ns.MOVER_PAGE.combatIcon == "Quality of Life > Combat Indicator"
+		and ns.MOVER_PAGE.combatText == "Quality of Life > Combat Indicator"
+		and ns.Modules.byPage["Mythic+"] == ns.Modules.byId.misc
+		and ns.Modules.byPage["Boss Warnings"] == ns.Modules.byId.bossWarnings)
+
+	-- Enemy nameplate Show level: Off / NPCs only / All
+	do
+		local NP = ns.Nameplates
+		local nc = ns.db.nameplates
+		local oldSL, oldNPC = nc.showLevel, nc.showLevelNPCOnly
+		local oldUIP = UnitIsPlayer
+		UnitIsPlayer = function(u) return u == "nameplate1" end
+		local enemyPlayer = { friendly = false, unit = "nameplate1" }
+		local enemyNPC = { friendly = false, unit = "nameplate2" }
+		nc.showLevel, nc.showLevelNPCOnly = true, false
+		check("Show level = All shows on both enemy players and NPCs",
+			NP.ShouldShowLevel(enemyPlayer) == true and NP.ShouldShowLevel(enemyNPC) == true)
+		nc.showLevel, nc.showLevelNPCOnly = true, true
+		check("Show level = NPCs only shows on NPCs and hides on enemy players",
+			NP.ShouldShowLevel(enemyPlayer) == false and NP.ShouldShowLevel(enemyNPC) == true)
+		nc.showLevel, nc.showLevelNPCOnly = false, false
+		check("Show level = Off hides on both",
+			NP.ShouldShowLevel(enemyPlayer) == false and NP.ShouldShowLevel(enemyNPC) == false)
+
+		-- Target frame Show level: Off / NPCs only / All (dynamically updates when switching targets)
+		local UF = ns.UF
+		local tf = UF.frames and UF.frames.target
+		if tf then
+			local tc = ns.db.units.target
+			local oldTSL, oldTNPC = tc.showLevel, tc.showLevelNPCOnly
+			tc.showLevel, tc.showLevelNPCOnly = true, true
+			UF.Layout(tf, tc)
+			UnitIsPlayer = function() return true end
+			UF.UpdateLevel(tf)
+			check("Target frame NPCs only hides level on player target", not tf.Level:IsShown())
+			UnitIsPlayer = function() return false end
+			local oldUL, oldGCDC = UnitLevel, GetCreatureDifficultyColor
+			local r, g, b
+			local oldSTC = tf.Level.SetTextColor
+			tf.Level.SetTextColor = function(self, cr, cg, cb) r, g, b = cr, cg, cb; oldSTC(self, cr, cg, cb) end
+			UnitLevel = function() return 80 end
+			GetCreatureDifficultyColor = function() return { r = 1, g = 0.82, b = 0 } end
+			UF.UpdateLevel(tf)
+			check("Target frame NPCs only shows level on NPC target with nameplate difficulty color",
+				tf.Level:IsShown() and r == 1 and g == 0.82 and b == 0)
+			UnitLevel = function() return -1 end
+			UF.UpdateLevel(tf)
+			check("Target frame ?? boss level uses nameplate red color",
+				tf.Level:GetText() == "??" and r == 1 and g == 0.2 and b == 0.2)
+			tf.Level.SetTextColor = oldSTC
+			UnitLevel, GetCreatureDifficultyColor = oldUL, oldGCDC
+			tc.showLevel, tc.showLevelNPCOnly = oldTSL, oldTNPC
+			UF.Layout(tf, tc)
+		end
+
+		UnitIsPlayer = oldUIP
+		nc.showLevel, nc.showLevelNPCOnly = oldSL, oldNPC
+	end
+
+	-- Health text number precision options (1M / 1.2M / 1045K / 990,231)
+	do
+		check("FormatHealthNumber decimal shows 1 decimal on M and small K, whole K above 100K",
+			ns.FormatHealthNumber(1250000, "decimal") == "1.2M"
+			and ns.FormatHealthNumber(990231, "decimal") == "990K"
+			and ns.FormatHealthNumber(42500, "decimal") == "42.5K")
+		check("FormatHealthNumber thousands keeps K up to 10M and uses 1-decimal M on bosses",
+			ns.FormatHealthNumber(1045231, "thousands") == "1045K"
+			and ns.FormatHealthNumber(990231, "thousands") == "990K"
+			and ns.FormatHealthNumber(15430000, "thousands") == "15.4M")
+		check("FormatHealthNumber exact formats full number with commas",
+			ns.FormatHealthNumber(990231, "exact") == "990,231"
+			and ns.FormatHealthNumber(1045231, "exact") == "1,045,231")
+		local oldUH = UnitHealth
+		UnitHealth = function() return 990231 end
+		check("FormatHealth passes precision through for current and both modes",
+			ns.FormatHealth("player", "current", "exact") == "990,231"
+			and ns.FormatHealth("player", "both", "thousands"):find("990K", 1, true) ~= nil)
+		UnitHealth = oldUH
+	end
+
+	-- Warlock Grimoire: Imp Lord magic dispel support (Party, Raid, Player, BG Allies)
+	do
+		local oldUC = UnitClass
+		local oldSB = rawget(_G, "C_SpellBook")
+		local oldSpell = rawget(_G, "C_Spell")
+		local oldCT = rawget(_G, "C_ClassTalents")
+		local oldTr = rawget(_G, "C_Traits")
+
+		-- Default mock Warlock without Imp Lord
+		rawset(_G, "C_SpellBook", { IsSpellKnownOrInSpellBook = function() return false end, IsSpellKnown = function() return false end })
+		rawset(_G, "C_Spell", { GetSpellInfo = function() return nil end, GetSpellName = function() return nil end })
+		rawset(_G, "C_ClassTalents", nil)
+		check("HasImpLord false when not talented", ns.HasImpLord() == false)
+		local f0, c0 = ns.DispelFilterSpec(false)
+		local f0cc, c0cc = ns.DispelFilterSpec(true)
+		check("DispelFilterSpec uses RAID_PLAYER_DISPELLABLE without Imp Lord",
+			f0 == "HARMFUL|RAID_PLAYER_DISPELLABLE" and c0 == nil
+			and f0cc == "HARMFUL|RAID_PLAYER_DISPELLABLE|!CROWD_CONTROL" and c0cc == nil)
+
+		-- Warlock WITH Grimoire: Imp Lord (1276452) known in spellbook
+		rawset(_G, "C_SpellBook", {
+			IsSpellKnownOrInSpellBook = function(id) return id == 1276452 end,
+			IsSpellKnown = function(id) return id == 1276452 end,
+		})
+		check("HasImpLord true on Warlock when 1276452 is known", ns.HasImpLord() == true)
+		local f1, c1 = ns.DispelFilterSpec(false)
+		local f1cc, c1cc = ns.DispelFilterSpec(true)
+		local of1, oc1 = ns.OtherDebuffFilterSpec()
+		check("DispelFilterSpec switches to HARMFUL + Magic candidate filter with Imp Lord",
+			f1 == "HARMFUL" and c1 and c1.includeDispelTypes and c1.includeDispelTypes.Magic == true
+			and f1cc == "HARMFUL|!CROWD_CONTROL" and c1cc and c1cc.includeDispelTypes and c1cc.includeDispelTypes.Magic == true)
+		check("OtherDebuffFilterSpec excludes Magic when Imp Lord is active",
+			of1 == "HARMFUL|!CROWD_CONTROL" and oc1 and oc1.excludeDispelTypes and oc1.excludeDispelTypes.Magic == true)
+
+		-- Non-Warlock never triggers Imp Lord even if spell check returned true
+		UnitClass = function() return "Priest", "PRIEST", 5 end
+		check("HasImpLord false for non-Warlock", ns.HasImpLord() == false)
+		UnitClass = oldUC
+
+		-- Fallback via active C_Traits talent tree node
+		rawset(_G, "C_SpellBook", { IsSpellKnownOrInSpellBook = function() return false end, IsSpellKnown = function() return false end })
+		rawset(_G, "C_ClassTalents", { GetActiveConfigID = function() return 42 end })
+		rawset(_G, "C_Traits", {
+			GetConfigInfo = function() return { treeIDs = { 1 } } end,
+			GetTreeNodes = function() return { 100 } end,
+			GetNodeInfo = function() return { ranksPurchased = 1, activeEntry = { entryID = 200 } } end,
+			GetEntryInfo = function() return { definitionID = 300 } end,
+			GetDefinitionInfo = function() return { spellID = 1276452 } end,
+		})
+		check("HasImpLord detects active Grimoire: Imp Lord talent via C_Traits fallback", ns.HasImpLord() == true)
+
+		-- Singe Magic left behind after Grimoire: Imp Lord expires (override or Command Demon spell)
+		rawset(_G, "C_ClassTalents", nil)
+		rawset(_G, "C_SpellBook", {
+			IsSpellKnownOrInSpellBook = function(id) return id == 119905 end,
+			IsSpellKnown = function(id) return id == 119905 end,
+		})
+		check("HasImpLord stays true when Singe Magic (119905) is available after Imp Lord expires", ns.HasImpLord() == true)
+		rawset(_G, "C_SpellBook", {
+			IsSpellKnownOrInSpellBook = function(id) return id == 999888 end,
+			IsSpellKnown = function(id) return id == 999888 end,
+		})
+		rawset(_G, "C_Spell", {
+			GetOverrideSpell = function(id) return id == 1276452 and 999888 or id end,
+			GetSpellInfo = function() return nil end,
+			GetSpellName = function() return nil end,
+		})
+		check("HasImpLord detects Singe Magic override of 1276452", ns.HasImpLord() == true)
+
+		-- Restore C_Traits for live toggle checks (Party + BG Allies + Target isolation)
+		rawset(_G, "C_SpellBook", { IsSpellKnownOrInSpellBook = function() return false end, IsSpellKnown = function() return false end })
+		rawset(_G, "C_Spell", { GetSpellInfo = function() return nil end, GetSpellName = function() return nil end })
+		rawset(_G, "C_ClassTalents", { GetActiveConfigID = function() return 42 end })
+
+		-- Live talent toggle updates Party & BG Ally dispel containers without /reload, leaves Target/Focus untouched
+		local pf = ns.Party and ns.Party.frames and ns.Party.frames[1]
+		local bga = ns.BGEnemies and ns.BGEnemies.allies and ns.BGEnemies.allies.rows and ns.BGEnemies.allies.rows[1]
+		local tf = ns.UF and ns.UF.frames and ns.UF.frames.target
+		if pf and pf.DispelBorder and pf.DispelIcons then
+			local bFilter, bCand, iFilter, iCand, bgFilter, bgCand, tFilter
+			local oldBF, oldBC = pf.DispelBorder.SetAuraGroupFilterString, pf.DispelBorder.SetAuraGroupCandidateFilters
+			local oldIF, oldIC = pf.DispelIcons.SetAuraGroupFilterString, pf.DispelIcons.SetAuraGroupCandidateFilters
+			local oldBGF, oldBGC = bga and bga.DispelBorder and bga.DispelBorder.SetAuraGroupFilterString, bga and bga.DispelBorder and bga.DispelBorder.SetAuraGroupCandidateFilters
+			local oldTF = tf and tf.DispelBorder and tf.DispelBorder.SetAuraGroupFilterString
+			pf.DispelBorder.SetAuraGroupFilterString = function(_, _, flt) bFilter = flt end
+			pf.DispelBorder.SetAuraGroupCandidateFilters = function(_, _, cnd) bCand = cnd end
+			pf.DispelIcons.SetAuraGroupFilterString = function(_, _, flt) iFilter = flt end
+			pf.DispelIcons.SetAuraGroupCandidateFilters = function(_, _, cnd) iCand = cnd end
+			if bga and bga.DispelBorder then
+				bga.DispelBorder.SetAuraGroupFilterString = function(_, _, flt) bgFilter = flt end
+				bga.DispelBorder.SetAuraGroupCandidateFilters = function(_, _, cnd) bgCand = cnd end
+			end
+			if tf and tf.DispelBorder then
+				tf.DispelBorder.SetAuraGroupFilterString = function(_, _, flt) tFilter = flt end
+			end
+			ns.RefreshDispelFilters(true)
+			check("RefreshDispelFilters updates Party & BG Ally border/icons to Magic when Imp Lord talented",
+				bFilter == "HARMFUL" and bCand and bCand.includeDispelTypes and bCand.includeDispelTypes.Magic == true
+				and iFilter == "HARMFUL|!CROWD_CONTROL" and iCand and iCand.includeDispelTypes and iCand.includeDispelTypes.Magic == true
+				and (not bga or (bgFilter == "HARMFUL" and bgCand and bgCand.includeDispelTypes and bgCand.includeDispelTypes.Magic == true)))
+			check("RefreshDispelFilters does not alter enemy-capable Target dispel border", tFilter == nil)
+
+			-- Untalent Imp Lord -> reverts cleanly to RAID_PLAYER_DISPELLABLE
+			rawset(_G, "C_ClassTalents", nil)
+			ns.RefreshDispelFilters()
+			check("RefreshDispelFilters reverts Party & BG Ally border/icons when Imp Lord is untalented",
+				bFilter == "HARMFUL|RAID_PLAYER_DISPELLABLE" and bCand == nil
+				and iFilter == "HARMFUL|RAID_PLAYER_DISPELLABLE|!CROWD_CONTROL" and iCand == nil
+				and (not bga or (bgFilter == "HARMFUL|RAID_PLAYER_DISPELLABLE" and bgCand == nil)))
+
+			pf.DispelBorder.SetAuraGroupFilterString, pf.DispelBorder.SetAuraGroupCandidateFilters = oldBF, oldBC
+			pf.DispelIcons.SetAuraGroupFilterString, pf.DispelIcons.SetAuraGroupCandidateFilters = oldIF, oldIC
+			if bga and bga.DispelBorder then
+				bga.DispelBorder.SetAuraGroupFilterString, bga.DispelBorder.SetAuraGroupCandidateFilters = oldBGF, oldBGC
+			end
+			if tf and tf.DispelBorder then tf.DispelBorder.SetAuraGroupFilterString = oldTF end
+		end
+
+		UnitClass = oldUC
+		rawset(_G, "C_SpellBook", oldSB)
+		rawset(_G, "C_Spell", oldSpell)
+		rawset(_G, "C_ClassTalents", oldCT)
+		rawset(_G, "C_Traits", oldTr)
+		ns.RefreshDispelFilters(true)
+		SlashCmdList.STINKIEUI("dispel")
+	end
+	MOCK.instanceType = oldInst
+	GetInstanceInfo = oldGetInst
+	rawset(_G, "GetDungeonDifficultyID", oldGetDD)
+	rawset(_G, "C_ChallengeMode", oldCM)
+	flushErrors("M+ teleporter & CombatLog fixes")
 end
 
 -- calls to names the mock doesn't know: any that match one of our own local functions means a

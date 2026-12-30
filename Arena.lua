@@ -527,6 +527,7 @@ function A:UpdateVisibility()
 				f:Hide()
 			end
 		end
+		if A.ticker then A.ticker:SetShown(n > 0) end
 	end)
 end
 
@@ -673,9 +674,12 @@ function A:Init()
 		A:AttachBlizzard()
 		A:UpdateVisibility()
 	end)
-	-- dim enemies you can't see (stealth), keep dots fresh
+	-- dim enemies you can't see (stealth), keep dots fresh (only active while arena frames are up)
+	local ticker = CreateFrame("Frame")
+	ticker:Hide()
+	A.ticker = ticker
 	local elapsed = 0
-	driver:SetScript("OnUpdate", ns.Timed("Arena frames", function(_, dt)
+	ticker:SetScript("OnUpdate", ns.Timed("Arena frames", function(_, dt)
 		elapsed = elapsed + dt
 		if elapsed < 0.2 then return end
 		elapsed = 0
