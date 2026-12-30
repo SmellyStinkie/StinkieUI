@@ -1,9 +1,12 @@
--- StinkieUI: Tooltip. Size, where it shows (at the mouse with offsets, a fixed spot you drag, or
--- Blizzard's), hiding in combat, the health bar, the unit's target ("YOU" in red when it's you),
--- guild ranks, class-colored names, Mythic+ score & season best dungeon runs, PvP ratings (units +
--- Premade Groups), passive Auction House item prices, and spell / item IDs.
+-- StinkieUI: Tooltip. Flat Stinkie styling (1px border without Blizzard's thick NineSlice border,
+-- flat health bar keeping original proportions), size, where it shows (at the mouse with offsets,
+-- a fixed spot you drag, or Blizzard's), hiding in combat, the health bar, the unit's target
+-- ("YOU" in red when it's you), guild ranks, class-colored names, Mythic+ score & season best
+-- dungeon runs, PvP ratings (units + Premade Groups), passive Auction House item prices, and
+-- spell / item IDs.
 -- Only touches the default-anchored tooltip (world units and frames that use Blizzard's default
--- spot); tooltips that other frames place themselves stay where they are. Lines are added through
+-- spot); tooltips that other frames place themselves stay where they are. Tooltip skins live in
+-- weak-keyed tables (zero fields written onto Blizzard tooltip frames). Lines are added through
 -- Blizzard's tooltip data hooks and post-hooks on LFG tooltip helpers. Anything the game hides from
 -- addons (names and classes in rated PvP) is skipped rather than guessed.
 local _, ns = ...
@@ -78,6 +81,203 @@ function T.ApplyScale()
 end
 
 ---------------------------------------------------------------------------
+-- Flat Stinkie skin (matches StinkieUI_LFGSelfMPlusTip: dark flat fill + 1px border,
+-- no thick Blizzard NineSlice border, flat health bar with original proportions)
+---------------------------------------------------------------------------
+local tipSkins = setmetatable({}, { __mode = "k" })
+local tipHooked = setmetatable({}, { __mode = "k" })
+local barSkins = setmetatable({}, { __mode = "k" })
+local TIP_INSET = 4
+local BAR_HEIGHT = 5
+
+local function TipBgAlpha()
+	local a = cfg().bgAlpha
+	if type(a) ~= "number" then return 0.96 end
+	return math.max(0, math.min(1, a))
+end
+
+local SKIN_TOOLTIPS = {
+	"GameTooltip",
+	"ItemRefTooltip",
+	"ItemRefShoppingTooltip1",
+	"ItemRefShoppingTooltip2",
+	"ShoppingTooltip1",
+	"ShoppingTooltip2",
+	"EmbeddedItemTooltip",
+	"WorldMapTooltip",
+	"FriendsTooltip",
+	"BattlePetTooltip",
+	"FloatingBattlePetTooltip",
+	"NamePlateTooltip",
+	"QuickKeybindTooltip",
+	"ReputationParagonTooltip",
+}
+
+local function IsEmbeddedTooltip(tt, embedded)
+	if embedded == true then return true end
+	if readable(tt.IsEmbedded) and tt.IsEmbedded then return true end
+	local p = tt.GetParent and tt:GetParent()
+	if p and (p.ItemTooltip == tt or p.Tooltip == tt) then return true end
+	return false
+end
+
+function T.GetTipSkin(tt)
+	return tt and tipSkins[tt] or nil
+end
+
+function T.GetBarSkin(bar)
+	local b = bar or _G.GameTooltipStatusBar
+	local entry = b and barSkins[b]
+	return entry and entry.frame or nil
+end
+
+function T.SkinTooltip(tt, embedded, forceLayout)
+	if not tt or type(tt) ~= "table" or issecret(tt) then return end
+	if tt.IsForbidden and tt:IsForbidden() then return end
+	local c = cfg()
+	local nsFrame = tt.NineSlice
+	local isEmb = IsEmbeddedTooltip(tt, embedded)
+	local want = c.enabled and c.skin and not isEmb
+	if not want then
+		local existing = tipSkins[tt]
+		if existing then existing:Hide() end
+		if nsFrame and nsFrame.SetAlpha and not isEmb then nsFrame:SetAlpha(1) end
+		return
+	end
+	if not nsFrame then return end
+	if nsFrame.SetAlpha then nsFrame:SetAlpha(0) end
+	local skin = tipSkins[tt]
+	local wantLevel = math.max(0, (tt:GetFrameLevel() or 1) - 1)
+	local alpha = TipBgAlpha()
+	if not skin then
+		skin = CreateFrame("Frame", nil, tt)
+		skin:SetPoint("TOPLEFT", tt, "TOPLEFT", TIP_INSET, -TIP_INSET)
+		skin:SetPoint("BOTTOMRIGHT", tt, "BOTTOMRIGHT", -TIP_INSET, TIP_INSET)
+		skin:SetFrameLevel(wantLevel)
+		skin.bg = skin:CreateTexture(nil, "BACKGROUND", nil, -8)
+		skin.bg:SetAllPoints()
+		ns.CreateBackdrop(skin, 0)
+		skin._level = wantLevel
+		skin._alpha = alpha
+		skin.bg:SetColorTexture(0.05, 0.05, 0.06, alpha)
+		tipSkins[tt] = skin
+	else
+		if skin._level ~= wantLevel then
+			skin:SetFrameLevel(wantLevel)
+			skin._level = wantLevel
+		end
+		if forceLayout then
+			ns.UpdateBackdrop(skin)
+		end
+		if skin._alpha ~= alpha then
+			skin._alpha = alpha
+			skin.bg:SetColorTexture(0.05, 0.05, 0.06, alpha)
+		end
+	end
+	skin:Show()
+end
+
+local function LayoutStatusBar(bar)
+	if not bar then return end
+	local tipSkin = GameTooltip and tipSkins[GameTooltip]
+	local px = ns.Pixel and ns.Pixel(bar) or 1
+	bar:ClearAllPoints()
+	if tipSkin then
+		bar:SetPoint("TOPLEFT", tipSkin, "BOTTOMLEFT", 0, -px)
+		bar:SetPoint("TOPRIGHT", tipSkin, "BOTTOMRIGHT", 0, -px)
+	elseif GameTooltip then
+		bar:SetPoint("TOPLEFT", GameTooltip, "BOTTOMLEFT", TIP_INSET, TIP_INSET - px)
+		bar:SetPoint("TOPRIGHT", GameTooltip, "BOTTOMRIGHT", -TIP_INSET, TIP_INSET - px)
+	end
+	bar:SetHeight(BAR_HEIGHT)
+end
+
+function T.SkinStatusBar()
+	local bar = _G.GameTooltipStatusBar
+	if not bar or (bar.IsForbidden and bar:IsForbidden()) then return end
+	local c = cfg()
+	local entry = barSkins[bar]
+	if c.enabled and c.skin then
+		if not entry then
+			entry = {}
+			barSkins[bar] = entry
+		end
+		if not entry.skinned then
+			local tex = bar.GetStatusBarTexture and bar:GetStatusBarTexture()
+			if tex and tex.GetTexture then
+				local orig = tex:GetTexture()
+				if readable(orig) then entry.origTex = orig end
+			end
+			if bar.GetHeight then
+				local h = bar:GetHeight()
+				if readable(h) and type(h) == "number" and h > 0 then entry.origHeight = h end
+			end
+			if bar.GetNumPoints and bar.GetPoint then
+				local pts = {}
+				local n = bar:GetNumPoints() or 0
+				for i = 1, n do
+					pts[i] = { bar:GetPoint(i) }
+				end
+				if #pts > 0 then entry.origPoints = pts end
+			end
+			if bar.SetStatusBarTexture then bar:SetStatusBarTexture(ns.TEXTURE) end
+			entry.skinned = true
+		end
+		LayoutStatusBar(bar)
+		local f = entry.frame
+		if not f then
+			f = CreateFrame("Frame", nil, bar)
+			f:SetAllPoints(bar)
+			f:SetFrameLevel(math.max(0, (bar:GetFrameLevel() or 1) - 1))
+			f.bg = f:CreateTexture(nil, "BACKGROUND", nil, -8)
+			f.bg:SetAllPoints()
+			ns.CreateBackdrop(f, 0)
+			entry.frame = f
+		else
+			f:SetFrameLevel(math.max(0, (bar:GetFrameLevel() or 1) - 1))
+			ns.UpdateBackdrop(f)
+		end
+		local hbg = ns.db.colors and ns.db.colors.healthBackground
+		if hbg then
+			f.bg:SetColorTexture(hbg[1], hbg[2], hbg[3], hbg[4] or 1)
+		else
+			f.bg:SetColorTexture(0.17, 0.17, 0.18, 1)
+		end
+		f:Show()
+	elseif entry then
+		if entry.frame then entry.frame:Hide() end
+		if entry.skinned then
+			if entry.origTex and bar.SetStatusBarTexture then bar:SetStatusBarTexture(entry.origTex) end
+			if entry.origHeight and bar.SetHeight then bar:SetHeight(entry.origHeight) end
+			if entry.origPoints and bar.ClearAllPoints and bar.SetPoint then
+				bar:ClearAllPoints()
+				for _, pt in ipairs(entry.origPoints) do
+					bar:SetPoint(unpack(pt))
+				end
+			end
+			entry.skinned = false
+		end
+	end
+end
+
+function T.ApplySkin()
+	for _, name in ipairs(SKIN_TOOLTIPS) do
+		local tt = _G[name]
+		if tt then
+			pcall(T.SkinTooltip, tt, nil, true)
+			if tt ~= GameTooltip and not tipHooked[tt] and tt.HookScript and not (tt.IsForbidden and tt:IsForbidden()) then
+				tipHooked[tt] = true
+				tt:HookScript("OnShow", function(self) pcall(T.SkinTooltip, self) end)
+			end
+		end
+	end
+	for tt in pairs(tipSkins) do
+		pcall(T.SkinTooltip, tt, nil, true)
+	end
+	pcall(T.SkinStatusBar)
+end
+
+---------------------------------------------------------------------------
 -- Combat hiding and the health bar
 ---------------------------------------------------------------------------
 function T.ShouldHide(isUnit)
@@ -97,8 +297,19 @@ local function OnShow(tooltip)
 		tooltip:Hide()
 		return
 	end
+	if c.skin then pcall(T.SkinTooltip, tooltip) end
 	local bar = _G.GameTooltipStatusBar
-	if bar then bar:SetAlpha(c.healthBar and 1 or 0) end
+	if bar then
+		bar:SetAlpha(c.healthBar and 1 or 0)
+		if c.skin and c.healthBar and bar:IsShown() then
+			pcall(LayoutStatusBar, bar)
+			local entry = barSkins[bar]
+			if entry and entry.frame then
+				local lvl = math.max(0, (bar:GetFrameLevel() or 1) - 1)
+				if entry.frame:GetFrameLevel() ~= lvl then entry.frame:SetFrameLevel(lvl) end
+			end
+		end
+	end
 	T.Reanchor(tooltip)
 end
 
@@ -119,7 +330,8 @@ function T.TargetText(unit)
 	if okMe and readable(isMe) and isMe then return "|cffff3030YOU|r" end
 	local name = UnitName(t)
 	if not readable(name) then return nil end
-	local col = UnitIsPlayer(t) and ClassColor(t)
+	local isP = UnitIsPlayer(t)
+	local col = readable(isP) and isP and ClassColor(t)
 	if col then return string.format("|cff%02x%02x%02x%s|r", col.r * 255, col.g * 255, col.b * 255, name) end
 	return name
 end
@@ -169,18 +381,44 @@ end
 ---------------------------------------------------------------------------
 -- Mythic+ score & current-season best runs (player units + Premade Groups)
 ---------------------------------------------------------------------------
-local dungeonNameCache = {}
-local function DungeonName(mapID)
-	if not mapID then return nil end
-	local cached = dungeonNameCache[mapID]
-	if cached ~= nil then return cached or nil end
-	local name
-	if C_ChallengeMode and C_ChallengeMode.GetMapUIInfo then
-		local ok, n = pcall(C_ChallengeMode.GetMapUIInfo, mapID)
-		if ok and readable(n) and n ~= "" then name = n end
+local dungeonInfoCache = {}
+local function DungeonInfo(mapID)
+	if not mapID then return nil, nil end
+	local cached = dungeonInfoCache[mapID]
+	if cached ~= nil then
+		if cached == false then return nil, nil end
+		return cached.name, cached.timeLimit
 	end
-	dungeonNameCache[mapID] = name or false
+	local name, limit
+	if C_ChallengeMode and C_ChallengeMode.GetMapUIInfo then
+		local ok, n, _, tl = pcall(C_ChallengeMode.GetMapUIInfo, mapID)
+		if ok then
+			if readable(n) and n ~= "" then name = n end
+			if readable(tl) and type(tl) == "number" and tl > 0 then limit = tl end
+		end
+	end
+	if name or limit then
+		dungeonInfoCache[mapID] = { name = name, timeLimit = limit }
+	else
+		dungeonInfoCache[mapID] = false
+	end
+	return name, limit
+end
+
+local function DungeonName(mapID)
+	local name = DungeonInfo(mapID)
 	return name
+end
+
+-- Standard M+ upgrade thresholds: +3 at <=60% of timer (40%+ left), +2 at <=80% (20%+ left), +1 at <=100%.
+function T.KeystoneUpgrades(durationSec, timeLimit)
+	if not (type(durationSec) == "number" and type(timeLimit) == "number" and durationSec > 0 and timeLimit > 0) then
+		return nil
+	end
+	if durationSec <= timeLimit * 0.6 then return 3 end
+	if durationSec <= timeLimit * 0.8 then return 2 end
+	if durationSec <= timeLimit then return 1 end
+	return 0
 end
 
 function T.ScoreColor(score)
@@ -211,11 +449,16 @@ function T.KeyColor(level, timed)
 	return 0.30, 0.92, 0.42
 end
 
-function T.FormatRunRight(level, timed)
+function T.FormatRunRight(level, timed, upgrades)
 	if not (level and level > 0) then return "|cff666666-|r" end
 	local r, g, b = T.KeyColor(level, timed)
 	local hex = string.format("%02x%02x%02x", math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5))
-	local tag = string.format("|cff%s+%d|r", hex, level)
+	local plus = "+"
+	if timed then
+		if upgrades == 3 then plus = "+++"
+		elseif upgrades == 2 then plus = "++" end
+	end
+	local tag = string.format("|cff%s%s%d|r", hex, plus, level)
 	if not timed then tag = tag .. " |cff999999(dep)|r" end
 	return tag
 end
@@ -258,6 +501,21 @@ function T.BuildPlayerMPlus(unit)
 			end
 		end
 	end
+	-- For your own runs, look up season-best duration vs map time limit for ++ / +++ indicators
+	if unit == "player" and C_MythicPlus and C_MythicPlus.GetSeasonBestForMap then
+		for mapID, entry in pairs(byMap) do
+			if entry.timed and entry.level > 0 then
+				local _, timeLimit = DungeonInfo(mapID)
+				if timeLimit and timeLimit > 0 then
+					local bOk, intime = pcall(C_MythicPlus.GetSeasonBestForMap, mapID)
+					if bOk and type(intime) == "table" and readable(intime.level) and readable(intime.durationSec)
+						and tonumber(intime.level) == entry.level then
+						entry.upgrades = T.KeystoneUpgrades(tonumber(intime.durationSec), timeLimit)
+					end
+				end
+			end
+		end
+	end
 	local runs = {}
 	for _, entry in pairs(byMap) do runs[#runs + 1] = entry end
 	table.sort(runs, function(a, b)
@@ -282,7 +540,7 @@ function T.AddPlayerMPlusLines(tooltip, unit)
 		for _, run in ipairs(data.runs) do
 			local nr, ng, nb = 0.88, 0.86, 0.80
 			if run.level == 0 then nr, ng, nb = 0.50, 0.50, 0.50 end
-			tooltip:AddDoubleLine("  " .. run.name, T.FormatRunRight(run.level, run.timed, run.score), nr, ng, nb, 1, 1, 1)
+			tooltip:AddDoubleLine("  " .. run.name, T.FormatRunRight(run.level, run.timed, run.upgrades), nr, ng, nb, 1, 1, 1)
 		end
 	end
 end
@@ -428,6 +686,7 @@ function T.ShowSelfMPlusSide(tooltip, act)
 		return false
 	end
 	local f = EnsureSelfMPlusSide()
+	f.bg:SetColorTexture(0.05, 0.05, 0.06, TipBgAlpha())
 	f:SetScale((c.scale or 1) * ns.db.scale)
 	local sr, sg, sb = T.ScoreColor(data.score)
 	f.score:SetText(data.score > 0 and tostring(data.score) or "-")
@@ -466,7 +725,7 @@ function T.ShowSelfMPlusSide(tooltip, act)
 		else
 			r.name:SetTextColor(0.88, 0.86, 0.80)
 		end
-		r.val:SetText(T.FormatRunRight(run.level, run.timed))
+		r.val:SetText(T.FormatRunRight(run.level, run.timed, run.upgrades))
 		local nw = r.name.GetStringWidth and r.name:GetStringWidth() or 0
 		if not issecret(nw) and type(nw) == "number" and nw > maxNameW then maxNameW = nw end
 		r:Show()
@@ -474,7 +733,7 @@ function T.ShowSelfMPlusSide(tooltip, act)
 	end
 	for i = #data.runs + 1, #f.rows do f.rows[i]:Hide() end
 
-	local w = math.max(210, math.min(340, math.ceil(maxNameW + 84)))
+	local w = math.max(210, math.min(350, math.ceil(maxNameW + 96)))
 	local h = math.max(36, 32 + #data.runs * rowH + 8)
 	f:SetSize(w, h)
 	f:ClearAllPoints()
@@ -483,13 +742,14 @@ function T.ShowSelfMPlusSide(tooltip, act)
 	local fScale = f:GetEffectiveScale() or 1
 	local ttScale = tooltip.GetEffectiveScale and tooltip:GetEffectiveScale() or fScale
 	local fitsRight = true
-	if ttRight and uiW and uiW > 0 and fScale > 0 and ttScale > 0 then
+	if readable(ttRight) and readable(uiW) and type(ttRight) == "number" and type(uiW) == "number" and uiW > 0 and fScale > 0 and ttScale > 0 then
 		fitsRight = (ttRight * ttScale + (w + 10) * fScale) <= (uiW * (UIParent:GetEffectiveScale() or 1))
 	end
+	local anchorTip = (c.skin and tipSkins[tooltip]) or tooltip
 	if fitsRight then
-		f:SetPoint("TOPLEFT", tooltip, "TOPRIGHT", 6, 0)
+		f:SetPoint("TOPLEFT", anchorTip, "TOPRIGHT", 6, 0)
 	else
-		f:SetPoint("TOPRIGHT", tooltip, "TOPLEFT", -6, 0)
+		f:SetPoint("TOPRIGHT", anchorTip, "TOPLEFT", -6, 0)
 	end
 	f:Show()
 	return true
@@ -1446,6 +1706,11 @@ function T:Init()
 		function(p) cfg().point = p end)
 	if not c.enabled then return end
 	if GameTooltip_SetDefaultAnchor then hooksecurefunc("GameTooltip_SetDefaultAnchor", OnDefaultAnchor) end
+	if _G.SharedTooltip_SetBackdropStyle then
+		hooksecurefunc("SharedTooltip_SetBackdropStyle", function(tt, _, embedded)
+			pcall(T.SkinTooltip, tt, embedded)
+		end)
+	end
 	GameTooltip:HookScript("OnShow", OnShow)
 	GameTooltip:HookScript("OnHide", T.HideSelfMPlusSide)
 	local P = TooltipDataProcessor
@@ -1515,6 +1780,7 @@ function T:Refresh()
 	T.anchor:SetScale(ns.db.scale)
 	T.anchor.SUIActive = (c.enabled and c.anchor == "fixed") and true or false
 	T.ApplyScale()
+	T.ApplySkin()
 	UpdateAHScanButton()
 end
 

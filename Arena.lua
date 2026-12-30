@@ -323,6 +323,7 @@ local function ClearFrame(f)
 	f.HealthText:SetText("")
 	f.Health:SetMinMaxValues(0, 1)
 	f.Health:SetValue(1)
+	if f.OOCIcon then f.OOCIcon:Hide() end
 end
 
 local function CreateHighlight(f)
@@ -375,6 +376,8 @@ local function CreateArenaFrame(i, holder)
 	role:SetSize(12, 12)
 	role:SetVertexColor(ns.HEALER_GREEN[1], ns.HEALER_GREEN[2], ns.HEALER_GREEN[3], 1)
 	f.RoleHolder, f.Role = roleHolder, role
+
+	f.OOCIcon = ns.CreateOOCIcon(f.TextLayer, cfg().oocIconSize or 20)
 
 	-- teammates targeting
 	f.Dots = {}
@@ -461,6 +464,22 @@ local function LayoutArenaFrame(f)
 	f.RoleHolder:ClearAllPoints()
 	f.RoleHolder:SetPoint(anchor, f.Health, anchor, sx, sy)
 
+	if f.OOCIcon then
+		f.oocShown = c.oocIcon and true or false
+		local osz = tonumber(c.oocIconSize) or 20
+		f.OOCIcon:SetSize(osz, osz)
+		local op, ox, oy = UF.OOCIconPoint(c)
+		f.OOCIcon:ClearAllPoints()
+		f.OOCIcon:SetPoint("CENTER", f, op, ox, oy)
+		ns.UpdateBackdrop(f.OOCIcon)
+		if f.preview then
+			f.OOCIcon:SetAlpha(1)
+			f.OOCIcon:SetShown(f.oocShown and f.index ~= 3)
+		elseif not f.oocShown then
+			f.OOCIcon:Hide()
+		end
+	end
+
 	local ds = c.dotSize or 7
 	for j, dot in ipairs(f.Dots) do
 		dot:SetSize(ds, ds)
@@ -528,6 +547,7 @@ function A:UpdateVisibility()
 			end
 		end
 		if A.ticker then A.ticker:SetShown(n > 0) end
+		if A.SyncTargetEvents then A.SyncTargetEvents(n > 0) end
 	end)
 end
 
@@ -571,6 +591,7 @@ local function ShowPreview(f, on)
 		p:SetShown(on and cfg().dr and k <= f.index)
 	end
 	if not on then
+		if f.OOCIcon then UF.UpdateOOC(f) end
 		if f.Castbar then f.Castbar:ForceUpdate() end
 		return
 	end
@@ -592,6 +613,10 @@ local function ShowPreview(f, on)
 	f.Absorb:SetValue(0)
 	f.OverAbsorb:SetAlpha(0)
 	UpdateDots(f)
+	if f.OOCIcon then
+		f.OOCIcon:SetAlpha(1)
+		f.OOCIcon:SetShown(cfg().oocIcon and f.index ~= 3 and true or false)
+	end
 	if f.Castbar and f.index == 3 then
 		f.Castbar:SetMinMaxValues(0, 1)
 		f.Castbar:SetValue(0.6)
@@ -654,25 +679,36 @@ function A:Init()
 
 	local driver = CreateFrame("Frame")
 	for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "ARENA_OPPONENT_UPDATE",
-		"ARENA_PREP_OPPONENT_SPECIALIZATIONS", "PVP_MATCH_STATE_CHANGED", "UNIT_TARGET", "PLAYER_TARGET_CHANGED",
-		"GROUP_ROSTER_UPDATE" }) do
+		"ARENA_PREP_OPPONENT_SPECIALIZATIONS", "PVP_MATCH_STATE_CHANGED", "GROUP_ROSTER_UPDATE" }) do
 		driver:RegisterEvent(e)
 	end
 	driver:SetScript("OnEvent", function(_, event)
 		if event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" or event == "ARENA_PREP_OPPONENT_SPECIALIZATIONS" then
 			for _, f in ipairs(A.frames) do ClearFrame(f) end
 		end
-		if event == "UNIT_TARGET" or event == "PLAYER_TARGET_CHANGED" then
-			for _, f in ipairs(A.frames) do
-				if f:IsShown() then
-					UpdateDots(f)
-					if not f.preview then f.Highlight:SetAlphaFromBoolean(UnitIsUnit(f.unit, "target"), 1, 0) end
-				end
-			end
-			return
-		end
 		A:AttachBlizzard()
 		A:UpdateVisibility()
+	end)
+	-- Target-dot / highlight events only listen while arena frames are active (0 UNIT_TARGET spam outside arenas).
+	local targetEv = CreateFrame("Frame")
+	A.targetEv = targetEv
+	function A.SyncTargetEvents(on)
+		if on and not targetEv.listening then
+			targetEv.listening = true
+			targetEv:RegisterEvent("UNIT_TARGET")
+			targetEv:RegisterEvent("PLAYER_TARGET_CHANGED")
+		elseif not on and targetEv.listening then
+			targetEv.listening = nil
+			targetEv:UnregisterAllEvents()
+		end
+	end
+	targetEv:SetScript("OnEvent", function()
+		for _, f in ipairs(A.frames) do
+			if f:IsShown() then
+				UpdateDots(f)
+				if not f.preview then f.Highlight:SetAlphaFromBoolean(UnitIsUnit(f.unit, "target"), 1, 0) end
+			end
+		end
 	end)
 	-- dim enemies you can't see (stealth), keep dots fresh (only active while arena frames are up)
 	local ticker = CreateFrame("Frame")
@@ -689,6 +725,7 @@ function A:Init()
 				if issecret(exists) then exists = true end
 				f:SetAlpha(exists and 1 or 0.45)
 				UpdateDots(f)
+				if f.oocShown then UF.UpdateOOC(f) end
 			end
 		end
 	end))

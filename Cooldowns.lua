@@ -20,7 +20,7 @@ local viewers = {
 -- Square skin for Blizzard Cooldown Manager icons and bars
 ---------------------------------------------------------------------------
 local OVERLAY_ATLAS = "UI-HUD-CoolDownManager-IconOverlay"
-local skinned = {}
+local skinned = setmetatable({}, { __mode = "k" })
 
 local function Restyle(fs, outline)
 	if not fs or not fs.GetFont then return end
@@ -29,7 +29,7 @@ local function Restyle(fs, outline)
 	fs:SetShadowOffset(0, 0)
 end
 
-local function SquareIcon(holder, icon)
+local function StripMaskAndOverlay(holder, icon)
 	for _, r in ipairs({ holder:GetRegions() }) do
 		if r:IsObjectType("MaskTexture") then
 			icon:RemoveMaskTexture(r)
@@ -37,25 +37,33 @@ local function SquareIcon(holder, icon)
 			r:SetAlpha(0)
 		end
 	end
-	ns.ZoomIcon(icon)
 end
 
 -- Idempotent: safe to run on every Blizzard relayout, so anything Blizzard resets is put back.
-local function SkinItem(item)
+-- Heavy one-time work (GetRegions mask/overlay scan, IconBorder creation) runs only on first touch.
+local function SkinItem(item, force)
 	if not ns.db.cooldowns.skinBlizzard then return end
-	local first = not skinned[item]
+	local first = force or not skinned[item]
 	skinned[item] = true
 	if item.Bar then
 		-- buff bar row: icon frame + status bar
 		local iconFrame = item.Icon
 		if iconFrame and iconFrame.Icon then
-			SquareIcon(iconFrame, iconFrame.Icon)
-			ns.IconBorder(iconFrame)
-			if first then Restyle(iconFrame.Applications) end
+			if first then
+				StripMaskAndOverlay(iconFrame, iconFrame.Icon)
+				ns.IconBorder(iconFrame)
+				Restyle(iconFrame.Applications)
+			end
+			ns.ZoomIcon(iconFrame.Icon)
 		end
 		local bar = item.Bar
 		bar:SetStatusBarTexture(ns.TEXTURE)
-		if first then bar:SetStatusBarColor(ns.GetUnitClassColor("player"):GetRGB()) end
+		if first then
+			bar:SetStatusBarColor(ns.GetUnitClassColor("player"):GetRGB())
+			ns.IconBorder(bar)
+			Restyle(bar.Name)
+			Restyle(bar.Duration)
+		end
 		if bar.BarBG then
 			local c = ns.db.colors.healthBackground
 			-- Blizzard's BarBG is oversized (-2,+2 / +4,-7) for its drop-shadow art; snap it to the bar.
@@ -64,26 +72,22 @@ local function SkinItem(item)
 			bar.BarBG:SetColorTexture(c[1], c[2], c[3], c[4] or 1)
 		end
 		if bar.Pip then bar.Pip:SetAlpha(0) end
-		ns.IconBorder(bar)
-		if first then
-			Restyle(bar.Name)
-			Restyle(bar.Duration)
-		end
 		return
 	end
 	if item.Icon and item.Icon.IsObjectType and item.Icon:IsObjectType("Texture") then
-		SquareIcon(item, item.Icon)
-	end
-	ns.IconBorder(item)
-	if item.OutOfRange then item.OutOfRange:SetColorTexture(0, 0, 0, 0.55) end
-	if item.CooldownFlash then item.CooldownFlash:SetAlpha(0) end
-	local cd = item.Cooldown
-	if cd and first then
-		cd:SetSwipeTexture(ns.TEXTURE)
-		cd:SetDrawEdge(false)
-		cd:SetCountdownFont(ns.GetCountdownFont(item:GetWidth() * 0.42))
+		if first then StripMaskAndOverlay(item, item.Icon) end
+		ns.ZoomIcon(item.Icon)
 	end
 	if first then
+		ns.IconBorder(item)
+		if item.OutOfRange then item.OutOfRange:SetColorTexture(0, 0, 0, 0.55) end
+		if item.CooldownFlash then item.CooldownFlash:SetAlpha(0) end
+		local cd = item.Cooldown
+		if cd then
+			cd:SetSwipeTexture(ns.TEXTURE)
+			cd:SetDrawEdge(false)
+			cd:SetCountdownFont(ns.GetCountdownFont(item:GetWidth() * 0.42))
+		end
 		if item.ChargeCount then Restyle(item.ChargeCount.Current) end
 		if item.Applications then Restyle(item.Applications.Applications) end
 	end
@@ -213,10 +217,11 @@ scheduler:SetScript("OnUpdate", function(self)
 	end
 end)
 
-local hookedItems = {}
+local hookedViewers = setmetatable({}, { __mode = "k" })
+local hookedItems = setmetatable({}, { __mode = "k" })
 local function HookViewer(viewer)
-	if not viewer or viewer.SUIHooked then return end
-	viewer.SUIHooked = true
+	if not viewer or hookedViewers[viewer] then return end
+	hookedViewers[viewer] = true
 	if viewer.Layout then
 		hooksecurefunc(viewer, "Layout", function(v) Schedule(v) end)
 	end
@@ -598,6 +603,49 @@ local function RebuildAll()
 	for i in ipairs(CD.bars) do CD.RebuildBar(i) end
 end
 
+local UPDATE_EVENTS = {
+	"SPELL_UPDATE_COOLDOWN", "SPELL_UPDATE_CHARGES", "BAG_UPDATE_COOLDOWN", "ACTIONBAR_UPDATE_COOLDOWN",
+	"PET_BAR_UPDATE_COOLDOWN", "SPELL_UPDATE_ICON", "SPELL_UPDATE_USABLE",
+	"SPELL_ACTIVATION_OVERLAY_GLOW_SHOW", "SPELL_ACTIVATION_OVERLAY_GLOW_HIDE",
+}
+local REBUILD_EVENTS = {
+	"PLAYER_ENTERING_WORLD", "PLAYER_EQUIPMENT_CHANGED", "SPELLS_CHANGED", "BAG_UPDATE_DELAYED",
+	"PLAYER_SPECIALIZATION_CHANGED", "PLAYER_TALENT_UPDATE", "TRAIT_CONFIG_UPDATED", "LEARNED_SPELL_IN_SKILL_LINE",
+	"PET_BAR_UPDATE",
+}
+
+local function AnyBarEnabled()
+	for _, bar in ipairs(CD.bars) do
+		if bar.cfg and bar.cfg.enabled then return true end
+	end
+	return false
+end
+
+local function SyncBarEvents()
+	local want = AnyBarEnabled()
+	local f, r = CD.updateEv, CD.rebuildEv
+	if f then
+		if want and not f.listening then
+			f.listening = true
+			for _, e in ipairs(UPDATE_EVENTS) do f:RegisterEvent(e) end
+		elseif not want and f.listening then
+			f.listening = nil
+			f:UnregisterAllEvents()
+		end
+	end
+	if r then
+		if want and not r.listening then
+			r.listening = true
+			for _, e in ipairs(REBUILD_EVENTS) do r:RegisterEvent(e) end
+			r:RegisterUnitEvent("UNIT_PET", "player")
+		elseif not want and r.listening then
+			r.listening = nil
+			r:UnregisterAllEvents()
+		end
+	end
+end
+CD.SyncBarEvents = SyncBarEvents
+
 function CD:Init()
 	for i, cfg in ipairs(ns.db.cooldowns.bars) do
 		local bar = CreateFrame("Frame", "StinkieUI_CooldownBar" .. i, UIParent)
@@ -610,23 +658,21 @@ function CD:Init()
 			function(p) ns.db.cooldowns.bars[i].point = p end)
 	end
 
+	-- Coalesce same-frame cooldown event bursts (GCD press fires 4-6 events together)
+	-- and unregister all 19 events completely when no custom cooldown bar is enabled.
+	local updateDriver = CreateFrame("Frame")
+	updateDriver:Hide()
+	updateDriver:SetScript("OnUpdate", function(self)
+		self:Hide()
+		UpdateAllButtons()
+	end)
 	local f = CreateFrame("Frame")
-	for _, e in ipairs({ "SPELL_UPDATE_COOLDOWN", "SPELL_UPDATE_CHARGES", "BAG_UPDATE_COOLDOWN", "ACTIONBAR_UPDATE_COOLDOWN",
-		"PET_BAR_UPDATE_COOLDOWN", "SPELL_UPDATE_ICON", "SPELL_UPDATE_USABLE",
-		"SPELL_ACTIVATION_OVERLAY_GLOW_SHOW", "SPELL_ACTIVATION_OVERLAY_GLOW_HIDE" }) do
-		f:RegisterEvent(e)
-	end
-	f:SetScript("OnEvent", UpdateAllButtons)
+	f:SetScript("OnEvent", function() updateDriver:Show() end)
+	CD.updateEv = f
 
 	local r = CreateFrame("Frame")
-	for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "PLAYER_EQUIPMENT_CHANGED", "SPELLS_CHANGED", "BAG_UPDATE_DELAYED",
-		"PLAYER_SPECIALIZATION_CHANGED", "PLAYER_TALENT_UPDATE", "TRAIT_CONFIG_UPDATED", "LEARNED_SPELL_IN_SKILL_LINE",
-		"PET_BAR_UPDATE" }) do
-		r:RegisterEvent(e)
-	end
-	-- a new demon changes what Command Demon (and similar stand-ins) points at
-	r:RegisterUnitEvent("UNIT_PET", "player")
 	r:SetScript("OnEvent", function() RebuildAll() end)
+	CD.rebuildEv = r
 
 	-- Blizzard Cooldown Manager may load on demand
 	local function TryHook()
@@ -638,10 +684,12 @@ function CD:Init()
 	end)
 
 	RebuildAll()
+	SyncBarEvents()
 end
 
 function CD:Refresh()
 	RebuildAll()
+	SyncBarEvents()
 	for _, v in ipairs(viewers) do
 		local viewer = _G[v.global]
 		if viewer then
@@ -649,6 +697,7 @@ function CD:Refresh()
 			if v.key and ns.db.cooldowns[v.key] then Schedule(viewer) end
 			if viewer.itemFramePool then
 				for item in viewer.itemFramePool:EnumerateActive() do
+					if ns.db.cooldowns.skinBlizzard then SkinItem(item, true) end
 					if watchedUsable[item] then CD.ApplyUsable(item) end
 				end
 			end

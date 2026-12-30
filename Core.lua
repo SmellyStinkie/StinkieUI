@@ -418,9 +418,19 @@ local function unit(t)
 	t.showLevel = false
 	t.showLevelNPCOnly = false
 	t.leaderIcon = false -- crown on the group leader
+	t.marker = false -- raid icon (star, skull...) on the frame's top edge unless moved
+	t.markerSize = 18
+	t.markerAnchor = "TOP" -- TOP | BOTTOM | LEFT | RIGHT | CENTER, then moved by X / Y
+	t.markerX = 0
+	t.markerY = 0
+	t.oocIcon = false -- out-of-combat (Sap) icon when unit is not in combat (off by default)
+	t.oocIconSize = 20
+	t.oocIconAnchor = "TOPRIGHT" -- TOPLEFT | TOPRIGHT | BOTTOMLEFT | BOTTOMRIGHT | TOP | BOTTOM | LEFT | RIGHT | CENTER
+	t.oocIconX = 0
+	t.oocIconY = 0
 	t.nameAbove = false
 	t.healthText = "percent"
-	t.healthPrecision = "short" -- short (1M) | decimal (1.2M) | thousands (1045K) | exact (990,231)
+	t.healthPrecision = "short" -- short (1M) | decimal (1.2M) | exact (1,245,678)
 	t.shields = true -- absorb shield and overshield on the health bar
 	t.nameStyle = text(t.textSize or 12)
 	t.healthStyle = text(t.textSize or 12)
@@ -640,7 +650,7 @@ ns.defaults = {
 			enabled = true,
 			color = { 1.00, 0.40, 0.80 },
 			clickPad = 14,
-			widthScale = 1.5, heightScale = 1.5, border = true, -- size vs a normal enemy plate
+			widthScale = 1.45, heightScale = 1.65, border = true, -- size vs a normal enemy plate
 			-- where the game hides names and NPC IDs (rated PvP): highlight enemy totems while
 			-- Guardians are off, and show a big glowing icon for units carrying a listed self-aura
 			secretTotems = true,
@@ -686,6 +696,9 @@ ns.defaults = {
 		marker = true, markerSize = 28, -- raid target marker above the plate
 		questIcon = true, questIconSize = 20, -- a quest mark on enemy plates your quests want
 		questIconAnchor = "LEFT", questIconX = 6, questIconY = 0, -- LEFT | RIGHT | TOP | BOTTOM of the health bar, then moved
+		oocIcon = false, oocIconSize = 20, -- out-of-combat (Sap) icon on enemy plates (off by default)
+		oocIconAnchor = "RIGHT", oocIconX = 4, oocIconY = 0, -- LEFT | RIGHT | TOP | BOTTOM of the health bar, then moved
+		oocIconPlayersOnly = false, -- true: only show on enemy players
 		-- friendly plates have their own of each of these
 		friendlyNameMaxChars = 0, friendlyNameFormat = "full",
 		friendlyMarker = true, friendlyMarkerSize = 28,
@@ -739,6 +752,7 @@ ns.defaults = {
 		targetDots = true, dotSize = 7,
 		dotColor = { 0.20, 1.00, 0.20 }, dotClassColor = false, -- bright green squares by default
 		healerSize = 14, healerAnchor = "BOTTOMRIGHT", -- TOPLEFT | TOPRIGHT | BOTTOMLEFT | BOTTOMRIGHT
+		oocIcon = false, oocIconSize = 20, oocIconAnchor = "TOPRIGHT", oocIconX = 0, oocIconY = 0, -- Sap icon when out of combat
 		rightClick = "focus", -- focus | target | menu | none
 		point = { "RIGHT", -260, 120 },
 	},
@@ -756,6 +770,7 @@ ns.defaults = {
 		specText = true, specStyle = text(9),
 		carrier = true, carrierSide = "LEFT",
 		stacks = true, stackSize = 20, -- flag / orb debuff with its stack count
+		oocIcon = false, oocIconSize = 20, oocIconAnchor = "RIGHT", oocIconX = 0, oocIconY = 0, -- Sap icon when out of combat (LEFT | CENTER | RIGHT)
 		header = true,
 		rightClick = "focus", -- focus | target | none
 		targetHighlight = true, targetThickness = 2, targetColor = { 1, 1, 1 }, targetAlpha = 1, targetGlow = "none",
@@ -784,6 +799,7 @@ ns.defaults = {
 		dispelAlpha = 0.55, dispelBorderThickness = 2, dispelGlow = "none",
 		atonement = true, atonementSize = 0, -- your Atonement on the row (Priests only); 0 = fits the row
 		atonementAnchor = "CENTER", atonementX = 0, atonementY = 0, -- LEFT | CENTER | RIGHT inside the row
+		oocIcon = false, oocIconSize = 20, oocIconAnchor = "RIGHT", oocIconX = 0, oocIconY = 0, -- Sap icon when out of combat (LEFT | CENTER | RIGHT)
 		header = true,
 		targetHighlight = true, targetThickness = 2, targetColor = { 1, 1, 1 }, targetAlpha = 1, targetGlow = "none",
 		rightClick = "focus",
@@ -956,6 +972,20 @@ ns.defaults = {
 		mplusTeleport = {
 			enabled = false,
 			point = { "CENTER", 0, 140 },
+		},
+		-- Standalone Battle Res icon/button (off until enabled)
+		battleRes = {
+			enabled = false,
+			size = 44,
+			where = "pve", -- pve (Dungeons & Raids) | mplusRaid (Mythic+ & Raids) | always
+			onlyInCombat = false,
+			onlyWhenDead = false,
+			clickable = true,
+			showTooltip = true,
+			showRefillSwipe = true,
+			timerSize = 0, -- 0 = auto (scaled to icon size)
+			countStyle = { size = 16, outline = "THICKOUTLINE", color = { 1, 1, 1 } },
+			point = { "CENTER", 0, -180 },
 		},
 		-- Out-of-combat reminders (all off until enabled)
 		reminders = {
@@ -1135,7 +1165,7 @@ ns.defaults = {
 		enabled = true,
 		arena = true, shuffle = true, blitz = true, rbg = true,
 		skirmish = false, battleground = false, brawl = false, unrated = false, -- unrated PvP isn't saved by default
-		mplus = true, -- Mythic+ keystone runs
+		mplus = true, mplusAbandoned = true, -- Mythic+ keystone runs (and passed abandon votes)
 		raid = true, raidWipes = true, -- Raid boss kills and wipes
 		talents = true, -- save your talent loadout string with each match / run
 		announce = true, -- one chat line after each match / run with clickable [View] link
@@ -1203,16 +1233,22 @@ ns.defaults = {
 		enabled = true,
 		alpha = 0.9, -- window background opacity (color = the Character Sheet's)
 		friends = true, groupFinder = true, adventure = true, collections = true, achievements = true,
-		guild = true, professions = true, craftingOrders = true, housing = true, gameMenu = true,
+		guild = true, professions = true, craftingOrders = true, housing = true, gameMenu = true, settings = true,
+		addonList = true, helpFrame = true,
 		bags = true, bank = true, merchant = true, mail = true, transmog = true,
 		auctionHouse = true, itemUpgrade = true, gossip = true, trade = true,
 		groupLoot = true, calendar = true, macros = true, popups = true,
 		flightMap = true, dressingRoom = true,
 		worldMap = true, talents = true,
+		achievementToasts = true, achievementReward = true, otherToasts = true, toastScale = 1.25,
+		toastMove = false, toastPoint = { "BOTTOM", 0, 145 }, toastGrowth = "UP",
+		achievementScreenshot = false, achievementScreenshotFoSOnly = false,
 	},
-	-- Tooltip: size, position, combat hiding, health bar, target line, guild ranks
+	-- Tooltip: flat look, size, position, combat hiding, health bar, target line, guild ranks
 	tooltip = {
 		enabled = true,
+		skin = true, -- flat Stinkie look (1px border, no thick NineSlice border, flat health bar)
+		bgAlpha = 0.96, -- tooltip background opacity when Flat look is on
 		scale = 1,
 		anchor = "mouse", -- mouse | fixed | blizzard
 		offsetX = 128, offsetY = 25, -- from the mouse
@@ -2284,6 +2320,7 @@ ns.MOVER_PAGE = {
 	bgTimers = "PvP > BG Timers",
 	blitzMap = "PvP > Blitz Map",
 	queueInfo = "PvP > Queue Time & MMR",
+	toasts = "Interface > Window Skins",
 	queueEye = "PvP > Queue Time & MMR",
 	pvpRatings = "PvP > Queue Time & MMR",
 	cdbar1 = "Interface > Cooldowns",
@@ -2293,6 +2330,7 @@ ns.MOVER_PAGE = {
 	gcdHistory = "Quality of Life > GCD History & APM",
 	apm = "Quality of Life > GCD History & APM",
 	mplusTeleport = "PvE > Mythic+",
+	battleRes = "PvE > Battle Res",
 	missingPet = "Quality of Life > Reminders",
 	missingBuffs = "Quality of Life > Reminders",
 	soulstoneRaid = "Quality of Life > Reminders",
@@ -2321,6 +2359,7 @@ local function MoverDefaultPoint(key)
 		tooltip = d.tooltip.point, questText = d.objectives.questText.point,
 		gcdHistory = d.misc.gcd.point, apm = d.misc.apm.point,
 		mplusTeleport = d.misc.mplusTeleport.point,
+		battleRes = d.misc.battleRes.point,
 		missingPet = d.misc.reminders.missingPetPoint,
 		missingBuffs = d.misc.reminders.missingBuffsPoint,
 		soulstoneRaid = d.misc.reminders.soulstonePoint,

@@ -3,7 +3,7 @@
 ## Notes: Flat PvP, Mythic+ and Raid UI: unit, party, raid, arena and battleground frames, nameplates, castbars, chat, cooldown bars, BG timers, window skins and history. /stinkie, /sh
 ## Author: Stinkie (twitch.tv/smellystinkie)
 ## X-License: MIT
-## Version: 0.65.0
+## Version: 0.66.0
 ## X-Curse-Project-ID: 1780262
 ## X-Wago-ID: rNkgx3Na
 ## IconTexture: Interface\AddOns\StinkieUI\Media\logo_icon

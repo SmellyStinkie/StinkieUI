@@ -113,6 +113,8 @@ local function ShowRanks(bar)
 	end
 end
 
+local TimedOnUpdate -- set below once OnUpdate is defined
+
 local function Reset(bar)
 	bar.casting, bar.channeling, bar.empowering = nil, nil, nil
 	bar.castID = nil
@@ -148,6 +150,8 @@ local function CastStart(bar, event)
 
 	if not name then
 		if bar.holdTime <= 0 or event ~= "UNIT_CHANGED" then
+			bar.holdTime = 0
+			bar:SetScript("OnUpdate", nil)
 			Reset(bar)
 			bar:Hide()
 		end
@@ -155,6 +159,7 @@ local function CastStart(bar, event)
 	end
 
 	bar.holdTime = 0
+	bar:SetScript("OnUpdate", nil)
 	bar.castID = castID
 	bar:SetAlpha(1)
 	bar:SetTimerDuration(duration, Enum.StatusBarInterpolation.Immediate, direction)
@@ -192,8 +197,10 @@ local function ShowEnd(bar, failed)
 		bar:SetMinMaxValues(0, 1)
 		bar:SetValue(1)
 		bar.holdTime = HOLD_TIME
+		bar:SetScript("OnUpdate", TimedOnUpdate)
 	else
 		bar.holdTime = 0
+		bar:SetScript("OnUpdate", nil)
 		bar:Hide()
 	end
 	Reset(bar)
@@ -239,11 +246,15 @@ local function OnUpdate(bar, elapsed)
 		bar:SetAlpha(math.max(0, bar.holdTime / HOLD_TIME))
 		if bar.holdTime <= 0 then
 			bar.holdTime = 0
+			bar:SetScript("OnUpdate", nil)
 			bar:Hide()
 			bar:SetAlpha(1)
 		end
+	else
+		bar:SetScript("OnUpdate", nil)
 	end
 end
+TimedOnUpdate = ns.Timed("Castbars", OnUpdate)
 
 local CastbarMixin = {}
 
@@ -251,6 +262,7 @@ function CastbarMixin:SetUnit(unit)
 	self:UnregisterAllEvents()
 	self.unit = unit
 	self.holdTime = 0
+	self:SetScript("OnUpdate", nil)
 	Reset(self)
 	if not unit then
 		self:Hide()
@@ -307,7 +319,6 @@ function ns.CreateCastbar(parent, name)
 	end
 
 	bar:SetScript("OnEvent", OnEvent)
-	bar:SetScript("OnUpdate", ns.Timed("Castbars", OnUpdate))
 	bar:Hide()
 	return bar
 end

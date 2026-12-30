@@ -6,6 +6,7 @@
 -- skinned out of combat using weak-keyed tables only (zero fields written onto Blizzard frames,
 -- and item / spell / talent buttons and map pins are never touched).
 local _, ns = ...
+local issecret = ns.issecret
 
 local SK = {}
 ns.Skins = SK
@@ -57,11 +58,17 @@ SK.WINDOWS = {
 	{ key = "flightMap", label = "Flight Map & Taxi", frame = "FlightMapFrame", addon = "Blizzard_FlightMap", safe = true, kind = "flightMap",
 		extra = { { frame = "TaxiFrame" } } },
 	{ key = "talents", label = "Talents & Spellbook", frame = "PlayerSpellsFrame", addon = "Blizzard_PlayerSpells", safe = true, kind = "talents",
-		extra = { { frame = "SpellBookFrame" } } },
+		extra = {
+			{ frame = "SpellBookFrame" },
+			{ frame = "HeroTalentsSelectionDialog", addon = "Blizzard_PlayerSpells" },
+		} },
 	{ key = "calendar", label = "Calendar", frame = "CalendarFrame", addon = "Blizzard_Calendar", safe = true, kind = "calendar" },
 	{ key = "macros", label = "Macros", frame = "MacroFrame", addon = "Blizzard_MacroUI", safe = true, kind = "macros" },
 	{ key = "popups", label = "Ready Check & Popups", frame = "StaticPopup1", safe = true, kind = "popup", extra = POPUP_EXTRAS },
-	{ key = "gameMenu", label = "Game Menu (background only)", frame = "GameMenuFrame", backgroundOnly = true },
+	{ key = "gameMenu", label = "Game Menu", frame = "GameMenuFrame", safe = true, kind = "gameMenu" },
+	{ key = "settings", label = "Game Options", frame = "SettingsPanel", safe = true, kind = "settings" },
+	{ key = "addonList", label = "AddOns List", frame = "AddonList", safe = true, kind = "addonList" },
+	{ key = "helpFrame", label = "Support", frame = "HelpFrame", safe = true, kind = "helpFrame" },
 }
 
 local function Hide(region)
@@ -78,6 +85,18 @@ local function KeepHidden(tex)
 		hooksecurefunc(tex, "SetAlpha", function(self, a)
 			if a and a > 0 then self:SetAlpha(0) end
 		end)
+	end
+end
+
+local NINE_SLICE_PIECES = {
+	"TopLeftCorner", "TopRightCorner", "BottomLeftCorner", "BottomRightCorner",
+	"TopEdge", "BottomEdge", "LeftEdge", "RightEdge", "Center",
+}
+
+local function KeepHiddenRegions(frame)
+	if not (frame and frame.GetRegions) then return end
+	for _, r in ipairs({ frame:GetRegions() }) do
+		if r:IsObjectType("Texture") then KeepHidden(r) end
 	end
 end
 
@@ -114,7 +133,20 @@ end
 SK.GetBackdrop = function(frame) return frame and (safeBackdrops[frame] or frame.SUISkin) or nil end
 
 -- tabs: flat fill, plum when selected (painted by the Character Sheet's tab hook for old-style
--- tabs, and here for tab-system tabs)
+-- tabs, and here for tab-system tabs). Keep the label dead-center inside our flat tab box so
+-- selecting a tab never shifts its text up or down.
+local function CenterTabText(tab, f)
+	if not (tab and f) then return end
+	if tab.Icon and tab.SelectedTexture then return end -- side icon tabs have no text
+	local fs = tab.Text or (tab.GetFontString and tab:GetFontString())
+	if fs then
+		fs:ClearAllPoints()
+		fs:SetPoint("CENTER", f, "CENTER", 0, 0)
+		if f.fontSize then ns.SetFont(fs, f.fontSize) end
+	end
+	if tab.SetPushedTextOffset then tab:SetPushedTextOffset(0, 0) end
+end
+
 local function PaintTab(tab, selected)
 	local f = tab and (safeTabFlats[tab] or tab.SUIFlat)
 	if not f then return end
@@ -125,17 +157,23 @@ local function PaintTab(tab, selected)
 		local col = Color()
 		f.tex:SetColorTexture(col[1], col[2], col[3], ns.db.character.tabAlpha or 0.9)
 	end
+	CenterTabText(tab, f)
 end
 SK.PaintTab = PaintTab
 
-local function SkinTab(tab, safe)
+local function SkinTab(tab, safe, fontSize)
 	if not tab then return end
 	if safe and safeTabFlats[tab] then return end
 	if not safe and tab.SUIFlat then return end
 	Strip(tab)
-	for _, k in ipairs({ "Left", "Middle", "Right", "LeftActive", "MiddleActive", "RightActive", "LeftHighlight", "MiddleHighlight", "RightHighlight" }) do Hide(tab[k]) end
+	for _, k in ipairs({
+		"Left", "Middle", "Right",
+		"LeftActive", "MiddleActive", "RightActive",
+		"LeftDisabled", "MiddleDisabled", "RightDisabled",
+		"LeftHighlight", "MiddleHighlight", "RightHighlight",
+	}) do KeepHidden(tab[k]) end
 	local hl = tab.GetHighlightTexture and tab:GetHighlightTexture()
-	if hl then hl:SetAlpha(0) end
+	if hl then KeepHidden(hl) end
 	-- side tabs (WoW Forever's Collections) have no text: the icon is the tab
 	local sideTab = tab.Icon and tab.SelectedTexture
 	if sideTab then tab.Icon:SetAlpha(1) end
@@ -143,16 +181,21 @@ local function SkinTab(tab, safe)
 	f:SetPoint("TOPLEFT", 3, -2)
 	f:SetPoint("BOTTOMRIGHT", -3, 4)
 	f:SetFrameLevel(math.max(0, tab:GetFrameLevel() - 1))
+	f.fontSize = fontSize
 	f.tex = f:CreateTexture(nil, "BACKGROUND", nil, -8)
 	f.tex:SetAllPoints()
 	ns.CreateBackdrop(f, 0)
 	if safe then safeTabFlats[tab] = f else tab.SUIFlat = f end
 	-- tab-system tabs (Professions, Housing, Talents) report selection through SetTabSelected
 	if tab.SetTabSelected then hooksecurefunc(tab, "SetTabSelected", function(self, selected) PaintTab(self, selected) end) end
+	-- minimal tabs (SettingsPanel Game / AddOns) report selection through SetSelected
+	if tab.SetSelected then hooksecurefunc(tab, "SetSelected", function(self, selected) PaintTab(self, selected) end) end
 	-- side tabs report it through SetChecked
 	if sideTab and tab.SetChecked then hooksecurefunc(tab, "SetChecked", function(self, checked) PaintTab(self, checked) end) end
-	local selected = tab.isSelected or (tab.GetID and PanelTemplates_GetSelectedTab and tab:GetParent()
-		and PanelTemplates_GetSelectedTab(tab:GetParent()) == tab:GetID())
+	local selected = tab.isSelected
+		or (tab.IsSelected and tab:IsSelected())
+		or (tab.GetID and PanelTemplates_GetSelectedTab and tab:GetParent()
+			and PanelTemplates_GetSelectedTab(tab:GetParent()) == tab:GetID())
 	PaintTab(tab, selected and true or false)
 end
 
@@ -161,7 +204,7 @@ end
 -- window name in the Stinkie UI font, centered on the whole window (Blizzard leaves room for the
 -- portrait, which is hidden here, so its title sat off center).
 ---------------------------------------------------------------------------
-local BAND_H = 24
+local BAND_H = 26
 
 local function TitleBand(frame, height, top, safe)
 	local skin = safe and safeBackdrops[frame] or (not safe and frame.SUISkin)
@@ -174,17 +217,18 @@ local function TitleBand(frame, height, top, safe)
 	skin.band:SetPoint("TOPLEFT", skin, "TOPLEFT", 0, top or 0)
 	skin.band:SetPoint("TOPRIGHT", skin, "TOPRIGHT", 0, top or 0)
 	skin.band:SetHeight(height)
-	skin.band:SetColorTexture(0, 0, 0, 0.35)
+	local pd = ns.BRAND.plumDark
+	skin.band:SetColorTexture(pd[1], pd[2], pd[3], 0.94)
 	skin.line:ClearAllPoints()
 	skin.line:SetPoint("TOPLEFT", skin.band, "BOTTOMLEFT")
 	skin.line:SetPoint("TOPRIGHT", skin.band, "BOTTOMRIGHT")
 	skin.line:SetHeight(1)
-	skin.line:SetColorTexture(ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3], 0.6)
+	skin.line:SetColorTexture(ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3], 0.85)
 end
 
 local function StyleTitle(fs, size)
 	if not fs then return end
-	ns.SetFont(fs, size or 14, "OUTLINE")
+	ns.SetFont(fs, size or 15, "OUTLINE")
 	local c = ns.BRAND.cream
 	fs:SetTextColor(c[1], c[2], c[3])
 	fs:SetShadowOffset(0, 0)
@@ -197,18 +241,19 @@ local function SkinTitle(frame, safe, centerTitle)
 		tc:ClearAllPoints()
 		tc:SetPoint("TOPLEFT", frame, "TOPLEFT", 28, -1)
 		tc:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -28, -1)
-		tc:SetHeight(20)
+		tc:SetHeight(24)
 		if tc.TitleText and tc.TitleText.SetJustifyH then tc.TitleText:SetJustifyH("CENTER") end
 	end
-	StyleTitle(tc.TitleText, 14)
+	StyleTitle(tc.TitleText, 15)
 	TitleBand(frame, BAND_H, 0, safe)
 end
 
--- Achievements: its name and points sit on a big banner above the window. The banner art is
--- gone, so the window's background reaches up to make a two-line title bar, centered:
--- the name on top ("Warband Achievement Points"), the points and shield under it.
--- On the Statistics tab it just says "Statistics" (points don't apply there).
-local ACH_RISE, ACH_BAND = 40, 44
+-- Achievements: sleek single-row Stinkie header band (title left, gold points pill + close
+-- button right). Re-anchors AchievementFrame.Header to the exact header band so dragging works
+-- across the entire bar and never hangs into empty air above the window.
+-- On the Statistics tab it shows "Statistics" and hides the points pill.
+local ACH_RISE, ACH_BAND = 34, 34
+local SkinAchievementCards
 
 local function AchievementTitleForTab()
 	local frame = _G.AchievementFrame
@@ -226,8 +271,34 @@ local function AchievementTitleForTab()
 	h.SUIStatsShown = stats
 	if h.Points then h.Points:SetShown(not stats) end
 	if h.Shield then h.Shield:SetShown(not stats) end
+	local pill = frame.SUISkin.achPill
+	if pill then
+		pill:SetShown(not stats)
+		if not stats and h.Points then
+			local w = (h.Points.GetStringWidth and h.Points:GetStringWidth() or 48)
+			if issecret(w) or type(w) ~= "number" or w <= 0 then w = 48 end
+			pill:SetWidth(math.max(76, math.floor(w + 34)))
+		end
+	end
+	-- AchievementFrame_UpdateTabs shifts tab.Text down (-5 / -3) after PanelTemplates_Tab_OnClick;
+	-- snap all three tab labels back to the center of our flat tab boxes.
+	for i = 1, 3 do
+		local tab = _G["AchievementFrameTab" .. i]
+		if tab and tab.SUIFlat then CenterTabText(tab, tab.SUIFlat) end
+	end
 end
 SK.AchievementTitleForTab = AchievementTitleForTab
+
+local function HideBackdropEdges(f)
+	if not f then return end
+	Hide(f.NineSlice)
+	for _, k in ipairs({
+		"TopLeftCorner", "TopRightCorner", "BottomLeftCorner", "BottomRightCorner",
+		"TopEdge", "BottomEdge", "LeftEdge", "RightEdge", "Center",
+	}) do
+		Hide(f[k])
+	end
+end
 
 local function SkinAchievementHeader(frame)
 	local h = frame.Header
@@ -238,21 +309,89 @@ local function SkinAchievementHeader(frame)
 	skin:ClearAllPoints()
 	skin:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, ACH_RISE)
 	skin:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
+	TitleBand(frame, ACH_BAND)
+
+	-- Match Header's hitbox to the exact header band so dragging works everywhere on the bar
+	h:ClearAllPoints()
+	h:SetPoint("TOPLEFT", skin, "TOPLEFT", 0, 0)
+	h:SetPoint("BOTTOMRIGHT", skin, "TOPRIGHT", 0, -ACH_BAND)
+	h:SetFrameLevel(frame:GetFrameLevel() + 2)
+	h:EnableMouse(true)
+
+	-- Move the close button neatly into the top-right corner of the header band
+	local close = _G.AchievementFrameCloseButton
+	if close then
+		close:ClearAllPoints()
+		close:SetPoint("RIGHT", h, "RIGHT", -4, 0)
+		close:SetFrameLevel(h:GetFrameLevel() + 4)
+	end
+
 	if h.Title then
 		h.Title:ClearAllPoints()
-		h.Title:SetPoint("TOP", skin, "TOP", 0, -6)
+		h.Title:SetPoint("CENTER", h, "CENTER", 0, 0)
 		h.Title:SetWidth(420)
 		h.Title:SetJustifyH("CENTER")
 		if h.Title.SetMaxLines then h.Title:SetMaxLines(1) end
 		StyleTitle(h.Title, 15)
 	end
+
+	-- Flat gold-bordered points pill badge tucked beside the close button
+	local pill = skin.achPill
+	if not pill then
+		pill = CreateFrame("Frame", nil, h)
+		pill:SetHeight(22)
+		pill.bg = pill:CreateTexture(nil, "BACKGROUND", nil, -1)
+		pill.bg:SetAllPoints()
+		pill.bg:SetColorTexture(1.00, 0.80, 0.22, 0.13)
+		local px = ns.Pixel and ns.Pixel(pill) or 1
+		pill.edges = {}
+		for i = 1, 4 do pill.edges[i] = pill:CreateTexture(nil, "BORDER") end
+		pill.edges[1]:SetPoint("TOPLEFT"); pill.edges[1]:SetPoint("TOPRIGHT"); pill.edges[1]:SetHeight(px)
+		pill.edges[2]:SetPoint("BOTTOMLEFT"); pill.edges[2]:SetPoint("BOTTOMRIGHT"); pill.edges[2]:SetHeight(px)
+		pill.edges[3]:SetPoint("TOPLEFT"); pill.edges[3]:SetPoint("BOTTOMLEFT"); pill.edges[3]:SetWidth(px)
+		pill.edges[4]:SetPoint("TOPRIGHT"); pill.edges[4]:SetPoint("BOTTOMRIGHT"); pill.edges[4]:SetWidth(px)
+		for i = 1, 4 do pill.edges[i]:SetColorTexture(1.00, 0.80, 0.22, 0.72) end
+		skin.achPill = pill
+	end
+	pill:ClearAllPoints()
+	if close then
+		pill:SetPoint("RIGHT", close, "LEFT", -8, 0)
+	else
+		pill:SetPoint("RIGHT", h, "RIGHT", -14, 0)
+	end
+	if h.Shield then
+		h.Shield:SetSize(16, 16)
+		h.Shield:ClearAllPoints()
+		h.Shield:SetPoint("RIGHT", pill, "RIGHT", -7, 0)
+	end
 	if h.Points then
 		h.Points:ClearAllPoints()
-		-- centered under the name; the shield hangs off its right side, so shift left by half of it
-		h.Points:SetPoint("TOP", h.Title or skin, "BOTTOM", -11, -4)
-		StyleTitle(h.Points, 14)
+		if h.Shield then
+			h.Points:SetPoint("RIGHT", h.Shield, "LEFT", -5, 0)
+		else
+			h.Points:SetPoint("CENTER", pill, "CENTER", 0, 0)
+		end
+		StyleTitle(h.Points, 13)
+		h.Points:SetTextColor(1.00, 0.86, 0.35)
 	end
-	TitleBand(frame, ACH_BAND)
+
+	-- Clean up inner chrome (filter strip streaks, medieval panel borders)
+	if frame.HeaderDetails then Hide(frame.HeaderDetails.TopTileStreaks) end
+	if frame.Categories then HideBackdropEdges(frame.Categories) end
+	local achList = _G.AchievementFrameAchievements
+	if achList then
+		Hide(achList.Background)
+		HideBackdropEdges(achList)
+	end
+
+	-- Wire WindowMover onto Header and HeaderDetails so the whole header bar drags smoothly
+	if ns.WindowMover and ns.WindowMover.HookHandle then
+		pcall(ns.WindowMover.HookHandle, h, frame, "AchievementFrame")
+		if frame.HeaderDetails then pcall(ns.WindowMover.HookHandle, frame.HeaderDetails, frame, "AchievementFrame") end
+	end
+
+	if SkinAchievementCards then pcall(SkinAchievementCards, frame) end
+
 	if not SK.achHooked then
 		SK.achHooked = true
 		if AchievementFrame_UpdateTabs then hooksecurefunc("AchievementFrame_UpdateTabs", function() AchievementTitleForTab() end) end
@@ -261,7 +400,111 @@ local function SkinAchievementHeader(frame)
 	AchievementTitleForTab()
 end
 
--- Protected window skins (bags, world map, talents & spellbook).
+local safeFlatBtns = setmetatable({}, { __mode = "k" })
+local safeInsetPanels = setmetatable({}, { __mode = "k" })
+local gameMenuHooked = setmetatable({}, { __mode = "k" })
+
+local function SkinFlatButton(b, fontSize, padY)
+	if not b then return end
+	for _, k in ipairs({ "Left", "Middle", "Center", "Right", "LeftActive", "MiddleActive", "CenterActive", "RightActive" }) do
+		KeepHidden(b[k])
+	end
+	if b.GetNormalTexture then KeepHidden(b:GetNormalTexture()) end
+	if b.GetPushedTexture then KeepHidden(b:GetPushedTexture()) end
+	if b.GetHighlightTexture then KeepHidden(b:GetHighlightTexture()) end
+	if b.GetDisabledTexture then KeepHidden(b:GetDisabledTexture()) end
+	local st = safeFlatBtns[b]
+	if not st then
+		local py = padY or 0
+		local fill = b:CreateTexture(nil, "BACKGROUND", nil, -6)
+		fill:SetPoint("TOPLEFT", 1, -(1 + py))
+		fill:SetPoint("BOTTOMRIGHT", -1, 1 + py)
+		local px = ns.Pixel and ns.Pixel(b) or 1
+		local edges = {}
+		for i = 1, 4 do edges[i] = b:CreateTexture(nil, "BORDER") end
+		edges[1]:SetPoint("TOPLEFT", 0, -py); edges[1]:SetPoint("TOPRIGHT", 0, -py); edges[1]:SetHeight(px)
+		edges[2]:SetPoint("BOTTOMLEFT", 0, py); edges[2]:SetPoint("BOTTOMRIGHT", 0, py); edges[2]:SetHeight(px)
+		edges[3]:SetPoint("TOPLEFT", 0, -py); edges[3]:SetPoint("BOTTOMLEFT", 0, py); edges[3]:SetWidth(px)
+		edges[4]:SetPoint("TOPRIGHT", 0, -py); edges[4]:SetPoint("BOTTOMRIGHT", 0, py); edges[4]:SetWidth(px)
+		local function paint(self, over)
+			local s = safeFlatBtns[self]
+			if not s then return end
+			local enabled = not self.IsEnabled or self:IsEnabled()
+			if not enabled then
+				s.fill:SetColorTexture(0.10, 0.09, 0.08, 0.78)
+				for i = 1, 4 do s.edges[i]:SetColorTexture(0.24, 0.22, 0.20, 0.75) end
+			elseif over then
+				local p = ns.BRAND.plum
+				s.fill:SetColorTexture(p[1], p[2], p[3], 0.96)
+				for i = 1, 4 do s.edges[i]:SetColorTexture(ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3], 0.90) end
+			else
+				s.fill:SetColorTexture(0.14, 0.12, 0.11, 0.94)
+				for i = 1, 4 do s.edges[i]:SetColorTexture(0.32, 0.30, 0.28, 0.92) end
+			end
+		end
+		st = { fill = fill, edges = edges, paint = paint }
+		safeFlatBtns[b] = st
+		pcall(b.HookScript, b, "OnEnable", function(self) paint(self, false) end)
+		pcall(b.HookScript, b, "OnDisable", function(self) paint(self, false) end)
+	end
+	-- MainMenuFrameMixin:AddButton calls SetScript("OnEnter", nil) on every InitButtons,
+	-- so re-attach our hover hook whenever Blizzard replaced or cleared the handler.
+	if b.HookScript then
+		local curEnter = b.GetScript and b:GetScript("OnEnter") or false
+		if not st.enterHooked or curEnter ~= st.lastEnter then
+			b:HookScript("OnEnter", function(self) st.paint(self, true) end)
+			st.enterHooked = true
+			st.lastEnter = b.GetScript and b:GetScript("OnEnter") or false
+		end
+		local curLeave = b.GetScript and b:GetScript("OnLeave") or false
+		if not st.leaveHooked or curLeave ~= st.lastLeave then
+			b:HookScript("OnLeave", function(self) st.paint(self, false) end)
+			st.leaveHooked = true
+			st.lastLeave = b.GetScript and b:GetScript("OnLeave") or false
+		end
+	end
+	st.paint(b, false)
+	local fs = b.Text or (b.GetFontString and b:GetFontString())
+	if fs then
+		ns.SetFont(fs, fontSize or 13)
+		local cr = ns.BRAND.cream
+		fs:SetTextColor(cr[1], cr[2], cr[3])
+	end
+	if b.SetPushedTextOffset then b:SetPushedTextOffset(0, 0) end
+end
+
+local function SkinInsetPanel(sub)
+	if not sub or safeInsetPanels[sub] then return end
+	local bg = CreateFrame("Frame", nil, sub)
+	bg:SetPoint("TOPLEFT", -4, 4)
+	bg:SetPoint("BOTTOMRIGHT", 4, -4)
+	bg:SetFrameLevel(math.max(0, (sub:GetFrameLevel() or 1) - 1))
+	local tex = bg:CreateTexture(nil, "BACKGROUND", nil, -8)
+	tex:SetAllPoints()
+	tex:SetColorTexture(0.06, 0.06, 0.07, 0.55)
+	ns.CreateBackdrop(bg, 0)
+	ns.SetBorderColor(bg, 0.26, 0.24, 0.22, 0.85)
+	safeInsetPanels[sub] = bg
+end
+
+local function SkinGameMenuButtons(frame)
+	if frame.buttonPool and frame.buttonPool.EnumerateActive then
+		for b in frame.buttonPool:EnumerateActive() do
+			pcall(SkinFlatButton, b, 13, 3)
+		end
+	end
+	for _, n in ipairs({
+		"GameMenuButtonHelp", "GameMenuButtonStore", "GameMenuButtonWhatsNew",
+		"GameMenuButtonOptions", "GameMenuButtonSettings", "GameMenuButtonUIOptions",
+		"GameMenuButtonKeybindings", "GameMenuButtonMacros", "GameMenuButtonAddons",
+		"GameMenuButtonLogout", "GameMenuButtonQuit", "GameMenuButtonContinue",
+		"GameMenuButtonEditMode", "GameMenuButtonSupport",
+	}) do
+		if _G[n] then pcall(SkinFlatButton, _G[n], 13, 3) end
+	end
+end
+
+-- Protected window skins (bags, world map, talents & spellbook, game menu, options).
 -- Never writes any field onto Blizzard frames, never re-anchors protected containers,
 -- and never touches item / spell / talent buttons or map pins. Runs out of combat.
 local function SkinSafeFrame(frame, kind, alpha)
@@ -316,12 +559,40 @@ local function SkinSafeFrame(frame, kind, alpha)
 		local bd = Backdrop(frame, alpha, true, frame)
 		bd:SetFrameLevel(0)
 		local tc = (bf and bf.TitleContainer) or frame.TitleContainer
-		if tc and tc.TitleText then StyleTitle(tc.TitleText, 14) end
-		if bf and bf.TitleText then StyleTitle(bf.TitleText, 14) end
+		if tc and tc.TitleText then StyleTitle(tc.TitleText, 15) end
+		if bf and bf.TitleText then StyleTitle(bf.TitleText, 15) end
 		TitleBand(frame, BAND_H, 0, true)
 		safeSkinned[frame] = true
 		return true
 	elseif kind == "talents" then
+		if frame == _G.HeroTalentsSelectionDialog then
+			KeepHidden(frame.Border)
+			if frame.Border then
+				KeepHidden(frame.Border.Bg)
+				KeepHidden(frame.Border.Center)
+				KeepHidden(frame.Border.NineSlice)
+				KeepHiddenRegions(frame.Border)
+			end
+			KeepHidden(frame.NineSlice)
+			if frame.NineSlice then KeepHiddenRegions(frame.NineSlice) end
+			KeepHidden(frame.Bg)
+			KeepHidden(frame.BG)
+			KeepHidden(frame.Background)
+			KeepHidden(frame.Shadow)
+			Hide(frame.TopTileStreaks)
+			Hide(frame.PortraitContainer)
+			Hide(frame.portrait)
+			for _, piece in ipairs(NINE_SLICE_PIECES) do KeepHidden(frame[piece]) end
+			local bd = Backdrop(frame, alpha, true)
+			ns.SetBorderColor(bd, 0.30, 0.28, 0.26, 0.95)
+			if frame.TitleContainer then
+				SkinTitle(frame, true)
+			else
+				TitleBand(frame, 2, 0, true)
+			end
+			safeSkinned[frame] = true
+			return true
+		end
 		Hide(frame.NineSlice)
 		Hide(frame.Bg)
 		Hide(frame.TopTileStreaks)
@@ -331,7 +602,7 @@ local function SkinSafeFrame(frame, kind, alpha)
 		Backdrop(frame, alpha, true)
 		SkinTitle(frame, true)
 		if frame.TabSystem and frame.TabSystem.tabs then
-			for _, tab in ipairs(frame.TabSystem.tabs) do SkinTab(tab, true) end
+			for _, tab in ipairs(frame.TabSystem.tabs) do SkinTab(tab, true, 12) end
 		end
 		safeSkinned[frame] = true
 		return true
@@ -484,8 +755,8 @@ local function SkinSafeFrame(frame, kind, alpha)
 		local bd = Backdrop(frame, alpha, true, frame)
 		bd:SetFrameLevel(0)
 		local tc = (bf and bf.TitleContainer) or frame.TitleContainer
-		if tc and tc.TitleText then StyleTitle(tc.TitleText, 14) end
-		if bf and bf.TitleText then StyleTitle(bf.TitleText, 14) end
+		if tc and tc.TitleText then StyleTitle(tc.TitleText, 15) end
+		if bf and bf.TitleText then StyleTitle(bf.TitleText, 15) end
 		TitleBand(frame, BAND_H, 0, true)
 		safeSkinned[frame] = true
 		return true
@@ -547,6 +818,24 @@ local function SkinSafeFrame(frame, kind, alpha)
 				Hide(lf.Bg)
 				Hide(lf.Background)
 				Strip(lf)
+				-- Without the left portrait, Blizzard's title, message, and buttons sit ~18px right of center.
+				if lf.TitleContainer then
+					lf.TitleContainer:ClearAllPoints()
+					lf.TitleContainer:SetPoint("TOPLEFT", lf, "TOPLEFT", 12, -1)
+					lf.TitleContainer:SetPoint("TOPRIGHT", lf, "TOPRIGHT", -12, -1)
+				end
+				if _G.ReadyCheckFrameText then
+					_G.ReadyCheckFrameText:ClearAllPoints()
+					_G.ReadyCheckFrameText:SetPoint("TOP", lf, "TOP", 0, -37)
+				end
+				if _G.ReadyCheckFrameYesButton then
+					_G.ReadyCheckFrameYesButton:ClearAllPoints()
+					_G.ReadyCheckFrameYesButton:SetPoint("BOTTOMRIGHT", lf, "BOTTOM", -6, 16)
+				end
+				if _G.ReadyCheckFrameNoButton then
+					_G.ReadyCheckFrameNoButton:ClearAllPoints()
+					_G.ReadyCheckFrameNoButton:SetPoint("BOTTOMLEFT", lf, "BOTTOM", 6, 16)
+				end
 				target = lf
 			end
 		else
@@ -557,6 +846,117 @@ local function SkinSafeFrame(frame, kind, alpha)
 		end
 		Backdrop(frame, alpha, true, target)
 		TitleBand(frame, 2, 0, true)
+		safeSkinned[frame] = true
+		return true
+	elseif kind == "gameMenu" then
+		KeepHidden(frame.Border)
+		HideBackdropEdges(frame.Border)
+		KeepHidden(frame.Bg)
+		KeepHidden(frame.NineSlice)
+		HideBackdropEdges(frame.NineSlice)
+		if frame.Header then
+			for _, k in ipairs({ "LeftBG", "CenterBG", "RightBG" }) do KeepHidden(frame.Header[k]) end
+			for _, r in ipairs({ frame.Header:GetRegions() }) do
+				if r:IsObjectType("Texture") then KeepHidden(r) end
+			end
+			if frame.Header.Text then
+				frame.Header.Text:ClearAllPoints()
+				frame.Header.Text:SetPoint("TOP", frame, "TOP", 0, -7)
+				StyleTitle(frame.Header.Text, 15)
+			end
+		end
+		local bd = Backdrop(frame, alpha, true)
+		bd.ignoreInLayout = true
+		ns.SetBorderColor(bd, 0.30, 0.28, 0.26, 0.95)
+		TitleBand(frame, 30, 0, true)
+		SkinGameMenuButtons(frame)
+		if not gameMenuHooked[frame] then
+			gameMenuHooked[frame] = true
+			if frame.InitButtons then
+				hooksecurefunc(frame, "InitButtons", function(self) pcall(SkinGameMenuButtons, self) end)
+			end
+		end
+		safeSkinned[frame] = true
+		return true
+	elseif kind == "settings" then
+		KeepHidden(frame.Bg)
+		if frame.NineSlice then
+			for _, k in ipairs({
+				"TopLeftCorner", "TopRightCorner", "BottomLeftCorner", "BottomRightCorner",
+				"TopEdge", "BottomEdge", "LeftEdge", "RightEdge", "Center",
+			}) do KeepHidden(frame.NineSlice[k]) end
+			if frame.NineSlice.Text then
+				frame.NineSlice.Text:ClearAllPoints()
+				frame.NineSlice.Text:SetPoint("TOP", frame, "TOP", 0, -5)
+				StyleTitle(frame.NineSlice.Text, 15)
+			end
+		end
+		for _, r in ipairs({ frame:GetRegions() }) do
+			if r:IsObjectType("Texture") then KeepHidden(r) end
+		end
+		local bd = Backdrop(frame, alpha, true)
+		ns.SetBorderColor(bd, 0.30, 0.28, 0.26, 0.95)
+		TitleBand(frame, BAND_H, 0, true)
+		if frame.GameTab then
+			frame.GameTab:ClearAllPoints()
+			frame.GameTab:SetPoint("TOPLEFT", frame, "TOPLEFT", 32, -33)
+			frame.GameTab:SetHeight(28)
+			SkinTab(frame.GameTab, true)
+		end
+		if frame.AddOnsTab then
+			frame.AddOnsTab:SetHeight(28)
+			SkinTab(frame.AddOnsTab, true)
+		end
+		if frame.CloseButton then SkinFlatButton(frame.CloseButton, 12) end
+		if frame.ApplyButton then SkinFlatButton(frame.ApplyButton, 12) end
+		local defBtn = frame.Container and frame.Container.SettingsList
+			and frame.Container.SettingsList.Header and frame.Container.SettingsList.Header.DefaultsButton
+		if defBtn then SkinFlatButton(defBtn, 12) end
+		if frame.CategoryList then SkinInsetPanel(frame.CategoryList) end
+		if frame.Container then SkinInsetPanel(frame.Container) end
+		safeSkinned[frame] = true
+		return true
+	elseif kind == "addonList" then
+		KeepHidden(frame.NineSlice)
+		HideBackdropEdges(frame.NineSlice)
+		KeepHidden(frame.Bg)
+		KeepHidden(frame.TopTileStreaks)
+		KeepHidden(frame.PortraitContainer)
+		KeepHidden(frame.portrait)
+		if frame.Inset then
+			KeepHidden(frame.Inset.NineSlice)
+			KeepHidden(frame.Inset.Bg)
+		end
+		KeepHiddenRegions(frame)
+		local bd = Backdrop(frame, alpha, true)
+		ns.SetBorderColor(bd, 0.30, 0.28, 0.26, 0.95)
+		SkinTitle(frame, true, true)
+		for _, k in ipairs({ "EnableAllButton", "DisableAllButton", "OkayButton", "CancelButton" }) do
+			local b = frame[k] or _G["AddonList" .. k]
+			if b then SkinFlatButton(b, 12) end
+		end
+		if frame.ScrollBox then SkinInsetPanel(frame.ScrollBox) end
+		safeSkinned[frame] = true
+		return true
+	elseif kind == "helpFrame" then
+		KeepHidden(frame.NineSlice)
+		HideBackdropEdges(frame.NineSlice)
+		KeepHidden(frame.Bg)
+		KeepHidden(frame.TopTileStreaks)
+		KeepHidden(frame.PortraitContainer)
+		KeepHidden(frame.portrait)
+		if frame.Browser then
+			if frame.Browser.BrowserInset then
+				KeepHidden(frame.Browser.BrowserInset.NineSlice)
+				KeepHidden(frame.Browser.BrowserInset.Bg)
+			end
+			frame.Browser:ClearAllPoints()
+			frame.Browser:SetPoint("TOPLEFT", frame, "TOPLEFT", 6, -(BAND_H + 2))
+			frame.Browser:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -6, 6)
+		end
+		local bd = Backdrop(frame, alpha, true)
+		ns.SetBorderColor(bd, 0.30, 0.28, 0.26, 0.95)
+		SkinTitle(frame, true, true)
 		safeSkinned[frame] = true
 		return true
 	end
@@ -907,9 +1307,9 @@ local function SkinOneFrame(frameName, def)
 		if hd then
 			Strip(hd)
 			for _, child in ipairs({ hd:GetRegions() }) do
-				if child:IsObjectType("FontString") then StyleTitle(child, 14) end
+				if child:IsObjectType("FontString") then StyleTitle(child, 15) end
 			end
-			if hd.Text then StyleTitle(hd.Text, 14) end
+			if hd.Text then StyleTitle(hd.Text, 15) end
 		end
 		frame.SUISkinned = true
 		return true
@@ -936,6 +1336,11 @@ local function SkinOneFrame(frameName, def)
 	if frameName == "ProfessionsBookFrame" then SkinProfessionsBook(frame) end
 	if frameName == "MerchantFrame" then SkinMerchantExtras() end
 	if frameName == "MailFrame" or frameName == "OpenMailFrame" then SkinMailExtras(frameName) end
+	if frameName == "EncounterJournal" then
+		for _, k in ipairs({ "JourneysTab", "MonthlyActivitiesTab", "suggestTab", "dungeonsTab", "raidsTab", "LootJournalTab", "TutorialsTab" }) do
+			if frame[k] then SkinTab(frame[k]) end
+		end
+	end
 	if def.tabs and frameName == def.frame then
 		for i = 1, 12 do
 			local tab = _G[def.tabs:format(i)]
@@ -996,7 +1401,1447 @@ local function Hook(def)
 	end
 end
 
+---------------------------------------------------------------------------
+-- Achievement & Alert Toasts (flat Stinkie card with shine sweep & sparkles)
+-- Uses weak-keyed tables only (zero fields written onto Blizzard alert frames),
+-- preserves Blizzard's own glow/shine animations and click-to-open behavior,
+-- and provides standalone stackable previews so each toast style can be tested.
+---------------------------------------------------------------------------
+local toastCards = setmetatable({}, { __mode = "k" })
+local otherToastCards = setmetatable({}, { __mode = "k" })
+local toastHooked = {}
+
+local TOAST_COLORS = {
+	achievement = { 1.00, 0.80, 0.22 }, -- classic achievement gold
+	fos         = { 1.00, 0.50, 0.00 }, -- legendary orange for Feats of Strength
+	legacy      = { 0.80, 0.45, 1.00 }, -- royal purple for Legacy achievements
+	guild       = { 0.75, 0.80, 0.16 }, -- Stinkie fel green for Guild achievements
+	criteria    = { 0.92, 0.78, 0.36 }, -- warm gold for criteria
+	loot        = { 0.64, 0.21, 0.93 }, -- epic purple default
+	legendary   = { 1.00, 0.50, 0.00 }, -- legendary orange
+	honor       = { 0.80, 0.45, 1.00 }, -- royal violet for Honor awards
+	collection  = { 0.30, 0.82, 1.00 }, -- bright cyan for mounts/pets/toys/cosmetics
+	worldquest  = { 1.00, 0.82, 0.25 }, -- gold for world quests
+}
+
+local function ItemQualityRGB(quality, fallback)
+	if type(quality) == "number" and C_Item and C_Item.GetItemQualityColor then
+		local ok, r, g, b = pcall(C_Item.GetItemQualityColor, quality)
+		if ok and type(r) == "number" and not issecret(r) then return { r, g, b } end
+	end
+	if type(quality) == "number" and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality] then
+		local q = ITEM_QUALITY_COLORS[quality]
+		if q.r then return { q.r, q.g, q.b } end
+	end
+	return fallback or TOAST_COLORS.loot
+end
+
+local function AchievementRootCategory(achievementID)
+	if not (achievementID and GetAchievementCategory) then return nil, nil end
+	local ok, cat = pcall(GetAchievementCategory, achievementID)
+	if not (ok and type(cat) == "number" and not issecret(cat)) then return nil, nil end
+	local name
+	if GetCategoryInfo then
+		local guard = 0
+		while cat and cat ~= -1 and guard < 6 do
+			guard = guard + 1
+			local okI, n, parent = pcall(GetCategoryInfo, cat)
+			if not okI then break end
+			name = n
+			if not parent or parent == -1 or parent == 15076 then break end
+			cat = parent
+		end
+	end
+	return cat, name
+end
+
+function SK.IsLegacyAchievement(achievementID)
+	local root, name = AchievementRootCategory(achievementID)
+	return root == 15234 or name == "Legacy"
+end
+
+function SK.IsFeatOfStrength(achievementID, points)
+	local root, name = AchievementRootCategory(achievementID)
+	if root == 15234 or name == "Legacy" then return false end
+	if root == 81 or root == 15093 or root == 15270 then return true end
+	return points == 0
+end
+
+local function ApplyToastColors(card, accent, subdued)
+	local a = accent or TOAST_COLORS.achievement
+	local r, g, b = a[1], a[2], a[3]
+	local bgCol = Color()
+	local alpha = math.max(0.84, cfg().alpha or 0.90)
+	card.bg:SetColorTexture(bgCol[1], bgCol[2], bgCol[3], alpha)
+	if card.sheen then
+		local topA = subdued and 0.11 or 0.18
+		if card.sheen.SetGradient and CreateColor then
+			card.sheen:SetColorTexture(1, 1, 1, 1)
+			card.sheen:SetGradient("VERTICAL", CreateColor(r, g, b, 0.00), CreateColor(r, g, b, topA))
+		else
+			card.sheen:SetColorTexture(r, g, b, topA * 0.6)
+		end
+	end
+	if card.stripe then card.stripe:SetColorTexture(r, g, b, 1) end
+	if card.borders then
+		for i = 1, 4 do card.borders[i]:SetColorTexture(r, g, b, 0.92) end
+	end
+	if card.glowEdges then
+		local ga = subdued and 0.30 or 0.60
+		for i = 1, 4 do card.glowEdges[i]:SetColorTexture(r, g, b, ga) end
+	end
+	if card.expandEdges then
+		for i = 1, 4 do card.expandEdges[i]:SetColorTexture(math.min(1, r + 0.15), math.min(1, g + 0.15), math.min(1, b + 0.15), 0.78) end
+	end
+	if card.shineCore then
+		local ca = subdued and 0.10 or 0.20
+		card.shineCore:SetColorTexture(math.min(1, r * 0.55 + 0.45), math.min(1, g * 0.55 + 0.45), math.min(1, b * 0.55 + 0.45), ca)
+	end
+	if card.shineL and card.shineL.SetGradient and CreateColor then
+		local ea = subdued and 0.07 or 0.15
+		card.shineL:SetColorTexture(1, 1, 1, 1)
+		card.shineL:SetGradient("HORIZONTAL", CreateColor(r, g, b, 0), CreateColor(1, 1, 1, ea))
+	end
+	if card.shineR and card.shineR.SetGradient and CreateColor then
+		local ea = subdued and 0.07 or 0.15
+		card.shineR:SetColorTexture(1, 1, 1, 1)
+		card.shineR:SetGradient("HORIZONTAL", CreateColor(1, 1, 1, ea), CreateColor(r, g, b, 0))
+	end
+	if card.sparkles then
+		for i, sp in ipairs(card.sparkles) do
+			if subdued then
+				sp:SetShown(i <= 2)
+				sp:SetVertexColor(math.min(1, r + 0.2), math.min(1, g + 0.2), math.min(1, b + 0.2), 0.45)
+			else
+				sp:SetShown(true)
+				if i % 2 == 1 then
+					sp:SetVertexColor(1, 0.98, 0.88, 1)
+				else
+					sp:SetVertexColor(math.min(1, r + 0.25), math.min(1, g + 0.25), math.min(1, b + 0.25), 1)
+				end
+			end
+		end
+	end
+	if card.iconBorder then
+		for i = 1, 4 do card.iconBorder[i]:SetColorTexture(r, g, b, 0.95) end
+	end
+	if card.kicker then card.kicker:SetTextColor(r, g, b) end
+	if card.badgeBorders then
+		for i = 1, 4 do card.badgeBorders[i]:SetColorTexture(r, g, b, 0.75) end
+	end
+	if card.badgeFill then card.badgeFill:SetColorTexture(r, g, b, 0.14) end
+	if card.badgeText then card.badgeText:SetTextColor(math.min(1, r + 0.15), math.min(1, g + 0.15), math.min(1, b + 0.15)) end
+end
+
+local function MakeEdgeSet(parent, layer, sublevel, thickness, inset)
+	local edges = {}
+	local ins = inset or 0
+	for i = 1, 4 do edges[i] = parent:CreateTexture(nil, layer, nil, sublevel) end
+	edges[1]:SetPoint("TOPLEFT", -ins, ins); edges[1]:SetPoint("TOPRIGHT", ins, ins); edges[1]:SetHeight(thickness)
+	edges[2]:SetPoint("BOTTOMLEFT", -ins, -ins); edges[2]:SetPoint("BOTTOMRIGHT", ins, -ins); edges[2]:SetHeight(thickness)
+	edges[3]:SetPoint("TOPLEFT", -ins, ins); edges[3]:SetPoint("BOTTOMLEFT", -ins, -ins); edges[3]:SetWidth(thickness)
+	edges[4]:SetPoint("TOPRIGHT", ins, ins); edges[4]:SetPoint("BOTTOMRIGHT", ins, -ins); edges[4]:SetWidth(thickness)
+	return edges
+end
+
+local SPARKLE_SPOTS = {
+	{ "TOPLEFT",     52,  -5, 11, 0.00, 0.55 },
+	{ "BOTTOMLEFT",  10,   6,  9, 0.20, 0.65 },
+	{ "TOPRIGHT",   -12,  -6, 12, 0.10, 0.60 },
+	{ "BOTTOMRIGHT", -46,  6,  9, 0.35, 0.55 },
+	{ "TOP",         28,  -3,  8, 0.45, 0.70 },
+}
+
+-- Builds the reusable flat Stinkie toast card (background, top sheen, 1px border, outer glow flash,
+-- silky left-to-right shine sweep, and twinkling corner sparkles). fullLayout=true also builds
+-- icon, kicker, title, subtext, and points badge (for Achievement/Criteria & preview cards).
+local function StopToastAnim(card)
+	if not card then return end
+	if card.glowAG then card.glowAG:Stop() end
+	if card.expandAG then card.expandAG:Stop() end
+	if card.expandHolder then card.expandHolder:Hide() end
+	if card.shineAG then card.shineAG:Stop() end
+	if card.shineAG2 then card.shineAG2:Stop() end
+	if card.sparkleAGs then
+		for i = 1, #card.sparkleAGs do
+			card.sparkleAGs[i]:Stop()
+		end
+	end
+end
+
+local function CreateToastCard(parent, width, height, fullLayout)
+	local card = CreateFrame("Frame", nil, parent)
+	card:SetSize(width, height)
+	card:SetClipsChildren(true)
+
+	local bg = card:CreateTexture(nil, "BACKGROUND", nil, -8)
+	bg:SetAllPoints()
+	card.bg = bg
+
+	local sheen = card:CreateTexture(nil, "BACKGROUND", nil, -6)
+	sheen:SetPoint("TOPLEFT", 0, 0)
+	sheen:SetPoint("TOPRIGHT", 0, 0)
+	sheen:SetHeight(math.floor(height * 0.62))
+	card.sheen = sheen
+
+	local stripe = card:CreateTexture(nil, "ARTWORK", nil, 1)
+	stripe:SetPoint("TOPLEFT", 0, 0)
+	stripe:SetPoint("BOTTOMLEFT", 0, 0)
+	stripe:SetWidth(3)
+	card.stripe = stripe
+
+	local px = ns.Pixel and ns.Pixel(card) or 1
+	card.borders = MakeEdgeSet(card, "OVERLAY", 5, px, 0)
+
+	-- Quick, crisp edge glow flash (brief pop, then settles to a soft accent shimmer)
+	local glowHolder = CreateFrame("Frame", nil, card)
+	glowHolder:SetAllPoints()
+	glowHolder:SetFrameLevel((card:GetFrameLevel() or 1) + 2)
+	local glowEdges = MakeEdgeSet(glowHolder, "OVERLAY", 6, px * 2, 0)
+	for i = 1, 4 do glowEdges[i]:SetBlendMode("ADD") end
+	card.glowEdges = glowEdges
+	local glowAG = glowHolder:CreateAnimationGroup()
+	local gIn = glowAG:CreateAnimation("Alpha")
+	gIn:SetOrder(1); gIn:SetFromAlpha(0.82); gIn:SetToAlpha(0.14); gIn:SetDuration(0.35); gIn:SetSmoothing("OUT")
+	card.glowHolder = glowHolder
+	card.glowAG = glowAG
+
+	-- Expanding outer glow wave (centered tightly on the card — expands ~10px locally around the toast)
+	local expandHolder = CreateFrame("Frame", nil, parent)
+	expandHolder:SetSize(width, height)
+	expandHolder:SetPoint("CENTER", card, "CENTER", 0, 0)
+	expandHolder:SetFrameLevel(math.max(0, (card:GetFrameLevel() or 1) + 1))
+	local expandEdges = MakeEdgeSet(expandHolder, "OVERLAY", 6, px * 2, 0)
+	for i = 1, 4 do expandEdges[i]:SetBlendMode("ADD") end
+	expandHolder:SetAlpha(0)
+	local expandAG = expandHolder:CreateAnimationGroup()
+	local exScale = expandAG:CreateAnimation("Scale")
+	exScale:SetOrder(1); exScale:SetOrigin("CENTER", 0, 0); exScale:SetScaleFrom(1.00, 1.00); exScale:SetScaleTo(1.06, 1.18); exScale:SetDuration(0.55); exScale:SetSmoothing("OUT")
+	local exAlpha = expandAG:CreateAnimation("Alpha")
+	exAlpha:SetOrder(1); exAlpha:SetFromAlpha(0.80); exAlpha:SetToAlpha(0.0); exAlpha:SetDuration(0.55); exAlpha:SetSmoothing("OUT")
+	card.expandHolder = expandHolder
+	card.expandEdges = expandEdges
+	card.expandAG = expandAG
+
+	-- Silky left-to-right shine sweep bar (ADD blend, soft feathered edges — no harsh white flash)
+	local shine = CreateFrame("Frame", nil, card)
+	shine:SetSize(64, height + 8)
+	shine:SetPoint("RIGHT", card, "LEFT", -8, 0)
+	shine:SetFrameLevel((card:GetFrameLevel() or 1) + 3)
+	local sL = shine:CreateTexture(nil, "OVERLAY", nil, 7)
+	sL:SetPoint("TOPLEFT"); sL:SetPoint("BOTTOMLEFT"); sL:SetWidth(24); sL:SetBlendMode("ADD")
+	local sC = shine:CreateTexture(nil, "OVERLAY", nil, 7)
+	sC:SetPoint("TOPLEFT", sL, "TOPRIGHT"); sC:SetPoint("BOTTOMLEFT", sL, "BOTTOMRIGHT"); sC:SetWidth(16); sC:SetBlendMode("ADD")
+	local sR = shine:CreateTexture(nil, "OVERLAY", nil, 7)
+	sR:SetPoint("TOPLEFT", sC, "TOPRIGHT"); sR:SetPoint("BOTTOMLEFT", sC, "BOTTOMRIGHT"); sR:SetWidth(24); sR:SetBlendMode("ADD")
+	card.shineL, card.shineCore, card.shineR = sL, sC, sR
+
+	local shineAG = shine:CreateAnimationGroup()
+	local shMove = shineAG:CreateAnimation("Translation")
+	shMove:SetOrder(1); shMove:SetOffset(width + 96, 0); shMove:SetDuration(0.70); shMove:SetSmoothing("IN_OUT")
+	local shFade = shineAG:CreateAnimation("Alpha")
+	shFade:SetOrder(1); shFade:SetFromAlpha(0.75); shFade:SetToAlpha(0.0); shFade:SetStartDelay(0.40); shFade:SetDuration(0.30)
+	-- Gentle second shimmer pass for full-flashy toasts
+	local shineAG2 = shine:CreateAnimationGroup()
+	local sh2Move = shineAG2:CreateAnimation("Translation")
+	sh2Move:SetOrder(1); sh2Move:SetOffset(width + 96, 0); sh2Move:SetDuration(0.70); sh2Move:SetSmoothing("IN_OUT")
+	local sh2Fade = shineAG2:CreateAnimation("Alpha")
+	sh2Fade:SetOrder(1); sh2Fade:SetFromAlpha(0.80); sh2Fade:SetToAlpha(0.0); sh2Fade:SetStartDelay(0.40); sh2Fade:SetDuration(0.30)
+	local sh2Back = shineAG2:CreateAnimation("Translation")
+	sh2Back:SetOrder(2); sh2Back:SetOffset(-(width + 96), 0); sh2Back:SetDuration(0.01); sh2Back:SetStartDelay(1.3)
+	local sh2Move2 = shineAG2:CreateAnimation("Translation")
+	sh2Move2:SetOrder(3); sh2Move2:SetOffset(width + 96, 0); sh2Move2:SetDuration(0.90); sh2Move2:SetSmoothing("IN_OUT")
+	local sh2Fade2 = shineAG2:CreateAnimation("Alpha")
+	sh2Fade2:SetOrder(3); sh2Fade2:SetFromAlpha(0.45); sh2Fade2:SetToAlpha(0.0); sh2Fade2:SetStartDelay(0.50); sh2Fade2:SetDuration(0.40)
+	card.shine = shine
+	card.shineAG = shineAG
+	card.shineAG2 = shineAG2
+
+	-- Twinkling star sparkles around the card
+	local spHolder = CreateFrame("Frame", nil, card)
+	spHolder:SetAllPoints()
+	spHolder:SetFrameLevel((card:GetFrameLevel() or 1) + 4)
+	card.sparkles = {}
+	card.sparkleAGs = {}
+	for i, pt in ipairs(SPARKLE_SPOTS) do
+		local sp = spHolder:CreateTexture(nil, "OVERLAY", nil, 7)
+		sp:SetTexture(ns.MEDIA.star)
+		sp:SetBlendMode("ADD")
+		sp:SetSize(pt[4], pt[4])
+		sp:SetPoint(pt[1], card, pt[1], pt[2], pt[3])
+		local ag = sp:CreateAnimationGroup()
+		ag:SetLooping("BOUNCE")
+		local al = ag:CreateAnimation("Alpha")
+		al:SetFromAlpha(0.15); al:SetToAlpha(0.95); al:SetStartDelay(pt[5]); al:SetDuration(pt[6]); al:SetSmoothing("IN_OUT")
+		local sc = ag:CreateAnimation("Scale")
+		sc:SetOrigin("CENTER", 0, 0); sc:SetScaleFrom(0.65, 0.65); sc:SetScaleTo(1.25, 1.25); sc:SetStartDelay(pt[5]); sc:SetDuration(pt[6]); sc:SetSmoothing("IN_OUT")
+		card.sparkles[i] = sp
+		card.sparkleAGs[i] = ag
+	end
+
+	if fullLayout then
+		local iconSize = math.min(46, height - 18)
+		local iconBox = CreateFrame("Frame", nil, card)
+		iconBox:SetSize(iconSize, iconSize)
+		iconBox:SetPoint("LEFT", 12, 0)
+		local icon = iconBox:CreateTexture(nil, "ARTWORK")
+		icon:SetAllPoints()
+		ns.ZoomIcon(icon)
+		card.iconBox = iconBox
+		card.icon = icon
+		card.iconBorder = MakeEdgeSet(iconBox, "OVERLAY", 5, px, 0)
+
+		-- Points / Feat of Strength crest pill on the right
+		local badge = CreateFrame("Frame", nil, card)
+		badge:SetSize(38, 28)
+		badge:SetPoint("RIGHT", -10, 0)
+		local bFill = badge:CreateTexture(nil, "BACKGROUND")
+		bFill:SetAllPoints()
+		card.badge = badge
+		card.badgeFill = bFill
+		card.badgeBorders = MakeEdgeSet(badge, "OVERLAY", 5, px, 0)
+		local bText = ns.CreateText(badge, 12, "CENTER")
+		bText:SetPoint("CENTER", 0, 0)
+		card.badgeText = bText
+		local bIcon = badge:CreateTexture(nil, "ARTWORK")
+		bIcon:SetSize(24, 24)
+		bIcon:SetPoint("CENTER", 0, 0)
+		bIcon:Hide()
+		card.badgeIcon = bIcon
+
+		local textLeft = 12 + iconSize + 10
+		local kicker = ns.CreateText(card, 10, "LEFT")
+		kicker:SetPoint("TOPLEFT", textLeft, -10)
+		kicker:SetPoint("TOPRIGHT", badge, "TOPLEFT", -8, 0)
+		kicker:SetWordWrap(false)
+		card.kicker = kicker
+
+		local title = ns.CreateText(card, 14, "LEFT")
+		title:SetPoint("TOPLEFT", kicker, "BOTTOMLEFT", 0, -2)
+		title:SetPoint("TOPRIGHT", badge, "TOPLEFT", -8, 0)
+		title:SetTextColor(1, 1, 1)
+		title:SetWordWrap(false)
+		card.title = title
+
+		local sub = ns.CreateText(card, 10, "LEFT")
+		sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -2)
+		sub:SetPoint("TOPRIGHT", badge, "TOPLEFT", -8, 0)
+		sub:SetTextColor(0.82, 0.80, 0.74)
+		sub:SetWordWrap(false)
+		card.sub = sub
+	end
+
+	card:HookScript("OnHide", function() StopToastAnim(card) end)
+	return card
+end
+
+local function SetFoSBadgeIcon(card)
+	if not (card and card.badgeIcon) then return end
+	if card.badgeText then card.badgeText:Hide() end
+	local icon = card.badgeIcon
+	local usedAtlas = false
+	if C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo("UI-Achievement-Shield-NoPoints") then
+		icon:SetAtlas("UI-Achievement-Shield-NoPoints", false)
+		icon:SetTexCoord(0, 1, 0, 1)
+		icon:SetVertexColor(1, 1, 1, 1)
+		usedAtlas = true
+	end
+	if not usedAtlas then
+		icon:SetTexture(ns.MEDIA.star)
+		icon:SetVertexColor(0.88, 0.58, 1.00, 1)
+	end
+	icon:Show()
+end
+
+local function SetBadgeText(card, txt)
+	if card.badgeIcon then card.badgeIcon:Hide() end
+	if card.badgeText then
+		card.badgeText:SetText(txt)
+		card.badgeText:Show()
+	end
+end
+
+local function PlayToastAnim(card, subdued)
+	if not card then return end
+	if card.glowAG then card.glowAG:Stop(); card.glowAG:Play() end
+	if card.expandHolder and card.expandAG then
+		card.expandAG:Stop()
+		if subdued then
+			card.expandHolder:Hide()
+		else
+			card.expandHolder:Show()
+			card.expandAG:Play()
+		end
+	end
+	if card.shineAG then card.shineAG:Stop() end
+	if card.shineAG2 then card.shineAG2:Stop() end
+	if subdued then
+		if card.shineAG then card.shineAG:Play() end
+	else
+		if card.shineAG2 then card.shineAG2:Play() elseif card.shineAG then card.shineAG:Play() end
+	end
+	if card.sparkleAGs then
+		for i = 1, #card.sparkleAGs do
+			card.sparkleAGs[i]:Stop()
+			if not subdued or i <= 2 then
+				card.sparkleAGs[i]:Play()
+			end
+		end
+	end
+end
+
+local function ToastScale()
+	local s = tonumber(cfg().toastScale)
+	return (s and s > 0) and s or 1.25
+end
+
+local function HideToastRegions(frame)
+	local keys = { "Background", "BGAtlas", "PvPBackground", "RatedPvPBackground",
+		"GuildBorder", "GuildBanner", "dungeonArt", "raidArt", "Border", "Banner", "IconBorder" }
+	for i = 1, #keys do
+		local r = frame[keys[i]]
+		if r and r.SetAlpha then r:SetAlpha(0) end
+	end
+	if frame.Icon and frame.Icon.Overlay and frame.Icon.Overlay.SetAlpha then frame.Icon.Overlay:SetAlpha(0) end
+	if frame.Shield and frame.Shield.Icon and frame.Shield.Icon.SetAlpha then frame.Shield.Icon:SetAlpha(0) end
+end
+
+function SK.SkinAchievementToast(frame, achievementID, alreadyEarned)
+	local c = cfg()
+	if not (c.enabled and c.achievementToasts and frame) then
+		local existing = frame and toastCards[frame]
+		if existing then existing:Hide() end
+		return
+	end
+	local name, points, description, icon, rewardText, isGuildAch
+	if achievementID and GetAchievementInfo then
+		local ok, _, n, pts, _, _, _, _, desc, _, ic, rew, guild = pcall(GetAchievementInfo, achievementID)
+		if ok then
+			name, points, description, icon, rewardText, isGuildAch = n, pts, desc, ic, rew, guild
+		end
+	end
+	HideToastRegions(frame)
+	-- Hide Blizzard's text/points (we render them crisp inside our card while keeping frame.glow & frame.shine)
+	for _, k in ipairs({ "Unlocked", "Name", "GuildName" }) do
+		if frame[k] and frame[k].SetAlpha then frame[k]:SetAlpha(0) end
+	end
+	if frame.Shield and frame.Shield.Points and frame.Shield.Points.SetAlpha then frame.Shield.Points:SetAlpha(0) end
+	if frame.Icon and frame.Icon.Texture and frame.Icon.Texture.SetAlpha then frame.Icon.Texture:SetAlpha(0) end
+
+	local card = toastCards[frame]
+	if not card then
+		card = CreateToastCard(frame, 316, 70, true)
+		card:SetPoint("CENTER", frame, "CENTER", 0, 0)
+		card:SetFrameLevel((frame:GetFrameLevel() or 1) + 1)
+		toastCards[frame] = card
+	end
+	local isLegacy = (not isGuildAch) and SK.IsLegacyAchievement(achievementID)
+	local isFoS = (not isGuildAch) and (not isLegacy) and SK.IsFeatOfStrength(achievementID, points)
+	local accent = isGuildAch and TOAST_COLORS.guild
+		or (isLegacy and TOAST_COLORS.legacy)
+		or (isFoS and TOAST_COLORS.fos)
+		or TOAST_COLORS.achievement
+	ApplyToastColors(card, accent, false)
+	card:SetScale(ToastScale())
+	if card.expandHolder then card.expandHolder:SetScale(ToastScale()) end
+	card.icon:SetTexture(icon or 236681)
+	ns.ZoomIcon(card.icon)
+	local kickerText = isGuildAch and "GUILD ACHIEVEMENT" or (isFoS and "FEAT OF STRENGTH" or "ACHIEVEMENT EARNED")
+	card.kicker:SetText(kickerText)
+	card.title:SetText(type(name) == "string" and name or "Achievement")
+
+	local subText = ""
+	if c.achievementReward ~= false then
+		if type(rewardText) == "string" and rewardText ~= "" then
+			subText = rewardText
+			card.sub:SetTextColor(1.00, 0.86, 0.35)
+		elseif type(description) == "string" and description ~= "" then
+			subText = description
+			card.sub:SetTextColor(0.82, 0.80, 0.74)
+		end
+	end
+	card.sub:SetText(subText)
+	card.sub:SetShown(subText ~= "")
+
+	if alreadyEarned then
+		card.badge:Hide()
+	elseif isFoS then
+		card.badge:Show()
+		SetFoSBadgeIcon(card)
+	else
+		card.badge:Show()
+		SetBadgeText(card, tostring(tonumber(points) or 0))
+	end
+	card:Show()
+	PlayToastAnim(card, false)
+end
+
+function SK.SkinCriteriaToast(frame, achievementID, criteriaString)
+	local c = cfg()
+	if not (c.enabled and c.achievementToasts and frame) then
+		local existing = frame and toastCards[frame]
+		if existing then existing:Hide() end
+		return
+	end
+	local name, icon
+	if achievementID and GetAchievementInfo then
+		local ok, _, n, _, _, _, _, _, _, _, ic = pcall(GetAchievementInfo, achievementID)
+		if ok then name, icon = n, ic end
+	end
+	HideToastRegions(frame)
+	for _, k in ipairs({ "Unlocked", "Name" }) do
+		if frame[k] and frame[k].SetAlpha then frame[k]:SetAlpha(0) end
+	end
+	if frame.Icon and frame.Icon.Texture and frame.Icon.Texture.SetAlpha then frame.Icon.Texture:SetAlpha(0) end
+
+	local card = toastCards[frame]
+	if not card then
+		card = CreateToastCard(frame, 300, 58, true)
+		card:SetPoint("CENTER", frame, "CENTER", 0, 0)
+		card:SetFrameLevel((frame:GetFrameLevel() or 1) + 1)
+		toastCards[frame] = card
+	end
+	ApplyToastColors(card, TOAST_COLORS.criteria, true)
+	card:SetScale(ToastScale())
+	if card.expandHolder then card.expandHolder:SetScale(ToastScale()) end
+	card.icon:SetTexture(icon or 236681)
+	ns.ZoomIcon(card.icon)
+	card.kicker:SetText("ACHIEVEMENT PROGRESS")
+	card.title:SetText(type(criteriaString) == "string" and criteriaString ~= "" and criteriaString or (name or "Criteria"))
+	card.sub:SetText(type(name) == "string" and name or "")
+	card.sub:SetShown(type(name) == "string" and name ~= "")
+	card.badge:Hide()
+	card:Show()
+	PlayToastAnim(card, true)
+end
+
+function SK.SkinOtherToast(frame, accent, subdued)
+	local c = cfg()
+	if not (c.enabled and c.otherToasts and frame) then
+		local existing = frame and otherToastCards[frame]
+		if existing then existing:Hide() end
+		return
+	end
+	HideToastRegions(frame)
+	-- Restyle icon border if present on lootItem / Icon
+	if frame.lootItem then
+		if frame.lootItem.IconBorder and frame.lootItem.IconBorder.SetAlpha then frame.lootItem.IconBorder:SetAlpha(0) end
+		if frame.lootItem.Icon then ns.ZoomIcon(frame.lootItem.Icon) end
+	end
+	if frame.Icon and frame.Icon.IsObjectType and frame.Icon:IsObjectType("Texture") then
+		ns.ZoomIcon(frame.Icon)
+	end
+	-- Restyle Blizzard toast fonts to Stinkie font
+	for _, k in ipairs({ "Label", "Name", "ItemName", "Title", "Type", "Count", "QuestName", "instanceName", "Amount" }) do
+		local fs = frame[k]
+		if fs and fs.GetFont and fs.SetFont then
+			local _, sz = fs:GetFont()
+			ns.SetFont(fs, (type(sz) == "number" and sz > 0) and sz or 12, "OUTLINE")
+		end
+	end
+	local card = otherToastCards[frame]
+	if not card then
+		local fw = (frame.GetWidth and frame:GetWidth()) or 280
+		local fh = (frame.GetHeight and frame:GetHeight()) or 64
+		if issecret(fw) or type(fw) ~= "number" or fw < 180 then fw = 280 end
+		if issecret(fh) or type(fh) ~= "number" or fh < 48 then fh = 64 end
+		card = CreateToastCard(frame, math.min(340, math.max(250, fw - 12)), math.min(84, math.max(54, fh - 10)), false)
+		card:SetPoint("CENTER", frame, "CENTER", 0, 0)
+		card:SetFrameLevel(math.max(0, (frame:GetFrameLevel() or 1) - 1))
+		otherToastCards[frame] = card
+	end
+	if not (InCombatLockdown and InCombatLockdown()) and frame.SetScale then
+		pcall(frame.SetScale, frame, ToastScale())
+	end
+	ApplyToastColors(card, accent or TOAST_COLORS.loot, subdued)
+	card:Show()
+	PlayToastAnim(card, subdued)
+end
+
+local function HookToast(fnName, handler)
+	if toastHooked[fnName] or type(_G[fnName]) ~= "function" then return end
+	toastHooked[fnName] = true
+	hooksecurefunc(fnName, function(...)
+		local ok, err = pcall(handler, ...)
+		if not ok then ns.Error(err) end
+	end)
+end
+
+local function QualityFromLink(link, fallback)
+	if type(link) == "string" and not issecret(link) and C_Item and C_Item.GetItemInfo then
+		local ok, _, _, q = pcall(C_Item.GetItemInfo, link)
+		if ok and type(q) == "number" and not issecret(q) then return ItemQualityRGB(q, fallback) end
+	end
+	return fallback
+end
+
+local function InitToastHooks()
+	HookToast("AchievementAlertFrame_SetUp", function(frame, achievementID, alreadyEarned)
+		SK.SkinAchievementToast(frame, achievementID, alreadyEarned)
+	end)
+	HookToast("CriteriaAlertFrame_SetUp", function(frame, achievementID, criteriaString)
+		SK.SkinCriteriaToast(frame, achievementID, criteriaString)
+	end)
+	HookToast("LootWonAlertFrame_SetUp", function(frame, link)
+		SK.SkinOtherToast(frame, QualityFromLink(link, TOAST_COLORS.loot), true)
+	end)
+	HookToast("LootUpgradeFrame_SetUp", function(frame, link)
+		SK.SkinOtherToast(frame, QualityFromLink(link, TOAST_COLORS.loot), true)
+	end)
+	HookToast("LegendaryItemAlertFrame_SetUp", function(frame)
+		SK.SkinOtherToast(frame, TOAST_COLORS.legendary, false)
+	end)
+	HookToast("MoneyWonAlertFrame_SetUp", function(frame)
+		SK.SkinOtherToast(frame, TOAST_COLORS.achievement, true)
+	end)
+	HookToast("HonorAwardedAlertFrame_SetUp", function(frame)
+		SK.SkinOtherToast(frame, TOAST_COLORS.honor, true)
+	end)
+	for _, fn in ipairs({ "NewMountAlertFrame_SetUp", "NewPetAlertFrame_SetUp", "NewToyAlertFrame_SetUp",
+		"NewCosmeticAlertFrameSystem_SetUp", "NewWarbandSceneAlertFrame_SetUp", "HousingItemEarnedAlertFrameSystem_SetUp",
+		"NewRecipeLearnedAlertFrame_SetUp" }) do
+		HookToast(fn, function(frame) SK.SkinOtherToast(frame, TOAST_COLORS.collection, true) end)
+	end
+	HookToast("WorldQuestCompleteAlertFrame_SetUp", function(frame)
+		SK.SkinOtherToast(frame, TOAST_COLORS.worldquest, true)
+	end)
+	HookToast("GuildChallengeAlertFrame_SetUp", function(frame)
+		SK.SkinOtherToast(frame, TOAST_COLORS.guild, false)
+	end)
+end
+
+-- Auto-screenshot on newly earned achievements (off by default).
+local lastShotAt = 0
+function SK.OnAchievementEarned(achievementID, alreadyEarned)
+	local c = cfg()
+	if not c.achievementScreenshot or alreadyEarned then return false end
+	if c.achievementScreenshotFoSOnly then
+		local pts
+		if achievementID and GetAchievementInfo then
+			local ok, _, _, p = pcall(GetAchievementInfo, achievementID)
+			if ok then pts = p end
+		end
+		if not SK.IsFeatOfStrength(achievementID, pts) then return false end
+	end
+	local now = GetTime and GetTime() or 0
+	if now - lastShotAt < 2.5 then return false end
+	lastShotAt = now
+	if C_Timer and C_Timer.After then
+		C_Timer.After(0.65, function()
+			if Screenshot then pcall(Screenshot) end
+		end)
+	elseif Screenshot then
+		pcall(Screenshot)
+	end
+	return true
+end
+
+-- Stackable interactive preview toasts (click a preview button in Options to compare styles live).
+local PREVIEW_TOASTS = {
+	achievement = {
+		kicker = "ACHIEVEMENT EARNED",
+		title  = "Keystone Legend: Midnight Season 2",
+		sub    = "Reward: Title 'the Legend' · Complete all dungeons +15",
+		badge  = "25",
+		icon   = 236681,
+		color  = TOAST_COLORS.achievement,
+		subCol = { 1.00, 0.86, 0.35 },
+		soundID = 12891, -- classic Achievement Earned fanfare
+	},
+	fos = {
+		kicker = "FEAT OF STRENGTH",
+		title  = "Gladiator: Midnight Season 2",
+		sub    = "Reward: Midnight Gladiator's Mount & Title",
+		badge  = "fosIcon",
+		icon   = 135884,
+		color  = TOAST_COLORS.fos,
+		subCol = { 1.00, 0.72, 0.35 },
+		soundID = 12891,
+	},
+	guild = {
+		kicker = "GUILD ACHIEVEMENT",
+		title  = "Guild Glory of the Midnight Raider",
+		sub    = "Guild Perk · Complete the guild raid meta",
+		badge  = "10",
+		icon   = 135026,
+		color  = TOAST_COLORS.guild,
+		subCol = { 0.84, 0.90, 0.45 },
+		soundID = 12891,
+	},
+	loot = {
+		kicker = "YOU RECEIVED LOOT",
+		title  = "[Void-Touched Signet of the Spire]",
+		sub    = "Myth 6/6 · Ring · Item Level 678",
+		badge  = nil,
+		subdued = true,
+		icon   = 133345,
+		color  = TOAST_COLORS.loot,
+		titleCol = { 0.78, 0.40, 1.00 },
+		subCol = { 0.82, 0.80, 0.74 },
+		soundKey = "UI_EPICLOOT_TOAST", soundID = 31578,
+	},
+	mount = {
+		kicker = "NEW MOUNT COLLECTED",
+		title  = "Astral Voidwing Drake",
+		sub    = "Added to your Warband Mount Collection",
+		badge  = nil,
+		subdued = true,
+		icon   = 132261,
+		color  = TOAST_COLORS.collection,
+		titleCol = { 0.65, 0.90, 1.00 },
+		subCol = { 0.82, 0.80, 0.74 },
+		soundKey = "UI_COSMETIC_ITEM_TOAST_SHOW", soundID = 187694,
+	},
+}
+SK.PREVIEW_TOASTS = PREVIEW_TOASTS
+
+local previewPool = {}
+local activePreviews = {}
+local movingAlert = false
+local alertAnchorHooked = false
+
+local function EnsureToastAnchor()
+	if SK.toastAnchor then return SK.toastAnchor end
+	local a = CreateFrame("Frame", "StinkieUI_ToastAnchor", UIParent)
+	a:SetSize(328, 72)
+	a:SetFrameStrata("DIALOG")
+	ns:RegisterMover("toasts", a, "Achievement & Alert Toasts",
+		function() return cfg().toastPoint end,
+		function(p)
+			cfg().toastPoint = p
+			cfg().toastMove = true
+			if SK.ApplyToastAnchor then SK.ApplyToastAnchor() end
+			if ns.Options and ns.Options.SyncCurrentPage then ns.Options.SyncCurrentPage() end
+		end)
+	SK.toastAnchor = a
+	return a
+end
+
+local function ApplyAlertFramePoint()
+	local c = cfg()
+	if not (c and c.toastMove and SK.toastAnchor and _G.AlertFrame) then return end
+	if InCombatLockdown and InCombatLockdown() then return end
+	if EditModeManagerFrame and EditModeManagerFrame.IsEditModeActive and EditModeManagerFrame:IsEditModeActive() then return end
+	if movingAlert then return end
+	movingAlert = true
+	local pt = (c.toastGrowth == "DOWN") and "TOP" or "BOTTOM"
+	pcall(_G.AlertFrame.ClearAllPoints, _G.AlertFrame)
+	pcall(_G.AlertFrame.SetPoint, _G.AlertFrame, pt, SK.toastAnchor, pt, 0, 0)
+	movingAlert = false
+end
+
+local function LayoutPreviewToasts()
+	local c = cfg()
+	local down = c and c.toastGrowth == "DOWN"
+	local step = 80 -- unscaled card height + gap (p is already scaled by scale)
+	local scale = ToastScale() * (ns.db.scale or 1)
+	local a = EnsureToastAnchor()
+	local useAnchor = c and c.toastMove and a
+	if useAnchor then
+		a:SetScale(scale)
+		ns:ApplyPoint(a, c.toastPoint or { "BOTTOM", 0, 145 })
+	end
+	for i, p in ipairs(activePreviews) do
+		p:SetScale(scale)
+		p:ClearAllPoints()
+		local dy = (i - 1) * step * (down and -1 or 1)
+		if useAnchor then
+			local pt = down and "TOP" or "BOTTOM"
+			p:SetPoint(pt, a, pt, 0, dy)
+		else
+			p:SetPoint("BOTTOM", UIParent, "BOTTOM", 0, 130 + (i - 1) * step)
+		end
+	end
+end
+
+function SK.ApplyToastAnchor()
+	local a = EnsureToastAnchor()
+	local c = cfg()
+	a:SetScale(ToastScale() * (ns.db.scale or 1))
+	ns:ApplyPoint(a, c.toastPoint or { "BOTTOM", 0, 145 })
+	a.SUIActive = c.toastMove and true or false
+	if c.toastMove then
+		if _G.AlertFrame and not alertAnchorHooked then
+			alertAnchorHooked = true
+			if _G.AlertFrame.UpdateAnchors then
+				hooksecurefunc(_G.AlertFrame, "UpdateAnchors", ApplyAlertFramePoint)
+			end
+			if _G.AlertFrame.SetPoint then
+				hooksecurefunc(_G.AlertFrame, "SetPoint", function()
+					if not movingAlert and cfg().toastMove then ApplyAlertFramePoint() end
+				end)
+			end
+		end
+		ApplyAlertFramePoint()
+	end
+	if #activePreviews > 0 then LayoutPreviewToasts() end
+end
+
+local function DismissPreviewToast(p)
+	for i = #activePreviews, 1, -1 do
+		if activePreviews[i] == p then table.remove(activePreviews, i) end
+	end
+	if p.fadeOutAG then p.fadeOutAG:Stop() end
+	p:Hide()
+	LayoutPreviewToasts()
+end
+
+function SK.PreviewToast(kind)
+	local spec = PREVIEW_TOASTS[kind or "achievement"] or PREVIEW_TOASTS.achievement
+	local p
+	for _, item in ipairs(previewPool) do
+		if not item:IsShown() then p = item; break end
+	end
+	if not p then
+		p = CreateFrame("Button", nil, UIParent)
+		p:SetSize(328, 72)
+		p:SetFrameStrata("DIALOG")
+		p.card = CreateToastCard(p, 328, 72, true)
+		p.card:SetAllPoints()
+		p:SetScript("OnClick", function(self) DismissPreviewToast(self) end)
+		local ag = p:CreateAnimationGroup()
+		local fadeIn = ag:CreateAnimation("Alpha")
+		fadeIn:SetOrder(1); fadeIn:SetFromAlpha(0); fadeIn:SetToAlpha(1); fadeIn:SetDuration(0.22); fadeIn:SetSmoothing("OUT")
+		local slide = ag:CreateAnimation("Translation")
+		slide:SetOrder(1); slide:SetOffset(0, 10); slide:SetDuration(0.22); slide:SetSmoothing("OUT")
+		p.showAG = ag
+		local outAG = p:CreateAnimationGroup()
+		local fadeOut = outAG:CreateAnimation("Alpha")
+		fadeOut:SetOrder(1); fadeOut:SetFromAlpha(1); fadeOut:SetToAlpha(0); fadeOut:SetDuration(0.55); fadeOut:SetSmoothing("IN")
+		outAG:SetScript("OnFinished", function() DismissPreviewToast(p) end)
+		p.fadeOutAG = outAG
+		previewPool[#previewPool + 1] = p
+	end
+
+	p.token = (p.token or 0) + 1
+	local tok = p.token
+	if p.fadeOutAG then p.fadeOutAG:Stop() end
+	p:SetAlpha(1)
+	local card = p.card
+	ApplyToastColors(card, spec.color, spec.subdued)
+	card.icon:SetTexture(spec.icon)
+	ns.ZoomIcon(card.icon)
+	card.kicker:SetText(spec.kicker)
+	card.title:SetText(spec.title)
+	if spec.titleCol then
+		card.title:SetTextColor(spec.titleCol[1], spec.titleCol[2], spec.titleCol[3])
+	else
+		card.title:SetTextColor(1, 1, 1)
+	end
+	card.sub:SetText(spec.sub or "")
+	card.sub:SetShown(spec.sub ~= nil and spec.sub ~= "")
+	if spec.subCol then card.sub:SetTextColor(spec.subCol[1], spec.subCol[2], spec.subCol[3]) end
+	if spec.badge == "fosIcon" then
+		card.badge:Show()
+		SetFoSBadgeIcon(card)
+	elseif spec.badge then
+		card.badge:Show()
+		SetBadgeText(card, spec.badge)
+	else
+		card.badge:Hide()
+	end
+	table.insert(activePreviews, p)
+	while #activePreviews > 4 do DismissPreviewToast(activePreviews[1]) end
+	LayoutPreviewToasts()
+	p:Show()
+	if p.showAG then p.showAG:Stop(); p.showAG:Play() end
+	PlayToastAnim(card, spec.subdued)
+	if PlaySound then
+		local kit = (spec.soundKey and SOUNDKIT and SOUNDKIT[spec.soundKey]) or spec.soundID
+		if kit then pcall(PlaySound, kit, "Master") end
+	end
+	if C_Timer and C_Timer.After then
+		C_Timer.After(7.2, function()
+			if p.token == tok and p:IsShown() then
+				if p.fadeOutAG then p.fadeOutAG:Play() else DismissPreviewToast(p) end
+			end
+		end)
+	end
+	return p
+end
+
+---------------------------------------------------------------------------
+-- Achievement Window Cards (flat Stinkie toast-matching style)
+-- Weak-keyed tables only (zero fields written onto Blizzard's ScrollBox
+-- buttons), preserves all Blizzard height/expand/criteria/tooltip mechanics.
+---------------------------------------------------------------------------
+local achCards = setmetatable({}, { __mode = "k" })
+local achScrollHooked = setmetatable({}, { __mode = "k" })
+local achSummaryStyled = setmetatable({}, { __mode = "k" })
+local achStatRows = setmetatable({}, { __mode = "k" })
+local achCriteriaHooked = false
+local achSummaryHooked = false
+
+local ACH_CARD_COLORS = {
+	incomplete = { 0.38, 0.38, 0.42 }, -- muted slate for unearned
+}
+
+local ACH_HIDE_TEXTURES = {
+	"Background", "TitleBar", "Glow",
+	"BottomLeftTsunami", "BottomRightTsunami", "TopLeftTsunami", "TopRightTsunami",
+	"BottomTsunami1", "TopTsunami1", "GuildCornerL", "GuildCornerR", "RewardBackground",
+}
+
+local function MakeEdgeSetAnchored(parent, target, layer, sublevel, thickness, ins)
+	local edges = {}
+	local d = ins or 0
+	for i = 1, 4 do edges[i] = parent:CreateTexture(nil, layer, nil, sublevel) end
+	edges[1]:SetPoint("TOPLEFT", target, "TOPLEFT", d, -d)
+	edges[1]:SetPoint("TOPRIGHT", target, "TOPRIGHT", -d, -d)
+	edges[1]:SetHeight(thickness)
+	edges[2]:SetPoint("BOTTOMLEFT", target, "BOTTOMLEFT", d, d)
+	edges[2]:SetPoint("BOTTOMRIGHT", target, "BOTTOMRIGHT", -d, d)
+	edges[2]:SetHeight(thickness)
+	edges[3]:SetPoint("TOPLEFT", target, "TOPLEFT", d, -d)
+	edges[3]:SetPoint("BOTTOMLEFT", target, "BOTTOMLEFT", d, d)
+	edges[3]:SetWidth(thickness)
+	edges[4]:SetPoint("TOPRIGHT", target, "TOPRIGHT", -d, -d)
+	edges[4]:SetPoint("BOTTOMRIGHT", target, "BOTTOMRIGHT", -d, d)
+	edges[4]:SetWidth(thickness)
+	return edges
+end
+
+local function AchievementCardAccent(btn)
+	local completed = btn.completed or (btn.isSummary and btn.saturatedStyle ~= nil)
+	if not completed then return ACH_CARD_COLORS.incomplete, false end
+	if btn.saturatedStyle == "guild" then return TOAST_COLORS.guild, true end
+	if SK.IsLegacyAchievement(btn.id) then
+		return TOAST_COLORS.legacy, true
+	end
+	local pts = btn.Shield and btn.Shield.Points and btn.Shield.Points:GetText()
+	local numPts = tonumber(pts)
+	if SK.IsFeatOfStrength(btn.id, numPts == nil and 0 or numPts) then
+		return TOAST_COLORS.fos, true
+	end
+	return TOAST_COLORS.achievement, true
+end
+
+local function PaintAchievementCard(btn)
+	local card = achCards[btn]
+	if not card then return end
+	-- Re-hide Blizzard textures that Init / Saturate / Desaturate / Expand re-show or re-alpha
+	for _, k in ipairs(ACH_HIDE_TEXTURES) do Hide(btn[k]) end
+	HideBackdropEdges(btn)
+	if btn.Icon then
+		Hide(btn.Icon.frame)
+		Hide(btn.Icon.bling)
+		if btn.Icon.texture then ns.ZoomIcon(btn.Icon.texture) end
+	end
+	if btn.Shield then Hide(btn.Shield.Icon) end
+
+	local accent, completed = AchievementCardAccent(btn)
+	local r, g, b = accent[1], accent[2], accent[3]
+	local bgCol = Color()
+	local bgAlpha = completed and 0.94 or 0.78
+	card.bg:SetColorTexture(bgCol[1], bgCol[2], bgCol[3], bgAlpha)
+
+	local sheenTop = completed and 0.16 or 0.06
+	if card.sheen.SetGradient and CreateColor then
+		card.sheen:SetColorTexture(1, 1, 1, 1)
+		card.sheen:SetGradient("VERTICAL", CreateColor(r, g, b, 0.00), CreateColor(r, g, b, sheenTop))
+	else
+		card.sheen:SetColorTexture(r, g, b, sheenTop * 0.5)
+	end
+
+	card.stripe:SetColorTexture(r, g, b, completed and 0.95 or 0.45)
+	local bAlpha = completed and 0.80 or 0.42
+	for i = 1, 4 do card.borders[i]:SetColorTexture(r, g, b, bAlpha) end
+	if card.iconBorder then
+		for i = 1, 4 do card.iconBorder[i]:SetColorTexture(r, g, b, completed and 0.90 or 0.45) end
+	end
+
+	-- Reward footer strip mirrors Blizzard's Reward visibility without touching its anchors
+	local hasReward = btn.Reward and btn.Reward:IsShown() and true or false
+	card.rewardBar:SetShown(hasReward)
+	if hasReward then
+		card.rewardBar:SetColorTexture(r, g, b, completed and 0.11 or 0.05)
+	end
+
+	-- Clean flat points badge behind Shield.Points (hidden for 0-point / empty points)
+	if card.badgeBg and btn.Shield and btn.Shield.Points then
+		local txt = btn.Shield.Points:GetText()
+		local hasPts = txt ~= nil and txt ~= ""
+		card.badgeBg:SetShown(hasPts)
+		for i = 1, 4 do card.badgeBorders[i]:SetShown(hasPts) end
+		if hasPts then
+			card.badgeBg:SetColorTexture(r, g, b, completed and 0.14 or 0.07)
+			for i = 1, 4 do card.badgeBorders[i]:SetColorTexture(r, g, b, completed and 0.78 or 0.40) end
+			if completed then
+				btn.Shield.Points:SetTextColor(math.min(1, r + 0.18), math.min(1, g + 0.18), math.min(1, b + 0.18))
+			else
+				btn.Shield.Points:SetTextColor(0.68, 0.68, 0.70)
+			end
+		end
+	end
+
+	-- Readable light text on our dark card (overrides Blizzard's black text on completed parchment).
+	-- Apply SetFont only once per pooled button (or after a global font change) to avoid glyph relayout on scroll.
+	local curFont = ns.GetFontPath and ns.GetFontPath() or true
+	local needFont = card.fontPath ~= curFont
+	if needFont then card.fontPath = curFont end
+	if btn.Label then
+		if needFont then
+			ns.SetFont(btn.Label, 13, "OUTLINE")
+			btn.Label:SetShadowOffset(0, 0)
+		end
+		if completed then
+			btn.Label:SetTextColor(1.00, 0.98, 0.92)
+		else
+			btn.Label:SetTextColor(0.72, 0.72, 0.75)
+		end
+	end
+	for _, k in ipairs({ "Description", "HiddenDescription" }) do
+		local fs = btn[k]
+		if fs then
+			if needFont then
+				ns.SetFont(fs, 11, "")
+				fs:SetShadowOffset(1, -1)
+			end
+			if completed then
+				fs:SetTextColor(0.86, 0.84, 0.80)
+			else
+				fs:SetTextColor(0.66, 0.66, 0.70)
+			end
+		end
+	end
+	if btn.Reward then
+		if needFont then
+			ns.SetFont(btn.Reward, 10, "OUTLINE")
+			btn.Reward:SetShadowOffset(0, 0)
+		end
+		if completed then
+			btn.Reward:SetTextColor(1.00, 0.84, 0.30)
+		else
+			btn.Reward:SetTextColor(0.72, 0.65, 0.44)
+		end
+	end
+	if needFont then
+		if btn.DateCompleted then
+			ns.SetFont(btn.DateCompleted, 10, "OUTLINE")
+			btn.DateCompleted:SetTextColor(0.78, 0.74, 0.66)
+		end
+		if btn.Shield and btn.Shield.DateCompleted then
+			ns.SetFont(btn.Shield.DateCompleted, 10, "OUTLINE")
+			btn.Shield.DateCompleted:SetTextColor(0.78, 0.74, 0.66)
+		end
+	end
+	if card.hlEdges then
+		for i = 1, 4 do card.hlEdges[i]:SetColorTexture(math.min(1, r + 0.18), math.min(1, g + 0.18), math.min(1, b + 0.18), 0.95) end
+		if card.hlWash then card.hlWash:SetColorTexture(r, g, b, 0.08) end
+	end
+end
+
+local function StyleAchievementCard(btn)
+	if not btn then return end
+	if not achCards[btn] then
+		local px = ns.Pixel and ns.Pixel(btn) or 1
+		-- Draw directly on btn's BACKGROUND/ARTWORK layers so Blizzard's OVERLAY text & child frames stay on top
+		local bg = btn:CreateTexture(nil, "BACKGROUND", nil, -8)
+		bg:SetPoint("TOPLEFT", 2, -2)
+		bg:SetPoint("BOTTOMRIGHT", -2, 2)
+
+		local sheen = btn:CreateTexture(nil, "BACKGROUND", nil, -6)
+		sheen:SetPoint("TOPLEFT", bg, "TOPLEFT", 0, 0)
+		sheen:SetPoint("TOPRIGHT", bg, "TOPRIGHT", 0, 0)
+		sheen:SetHeight(btn.isSummary and 26 or 48)
+
+		local rewardBar = btn:CreateTexture(nil, "BACKGROUND", nil, -5)
+		rewardBar:SetPoint("BOTTOMLEFT", bg, "BOTTOMLEFT", 3, 0)
+		rewardBar:SetPoint("BOTTOMRIGHT", bg, "BOTTOMRIGHT", 0, 0)
+		rewardBar:SetHeight(20)
+		rewardBar:Hide()
+
+		local stripe = btn:CreateTexture(nil, "ARTWORK", nil, 1)
+		stripe:SetPoint("TOPLEFT", bg, "TOPLEFT", 0, 0)
+		stripe:SetPoint("BOTTOMLEFT", bg, "BOTTOMLEFT", 0, 0)
+		stripe:SetWidth(3)
+
+		local borders = MakeEdgeSetAnchored(btn, bg, "ARTWORK", 2, px, 0)
+
+		local iconBorder
+		if btn.Icon and btn.Icon.texture then
+			iconBorder = MakeEdgeSetAnchored(btn.Icon, btn.Icon.texture, "OVERLAY", 2, px, -px)
+		end
+
+		local badgeBg, badgeBorders
+		if btn.Shield and btn.Shield.Points then
+			ns.SetFont(btn.Shield.Points, btn.isSummary and 12 or 13, "OUTLINE")
+			badgeBg = btn.Shield:CreateTexture(nil, "BACKGROUND", nil, -1)
+			badgeBg:SetSize(btn.isSummary and 34 or 38, btn.isSummary and 24 or 28)
+			badgeBg:SetPoint("CENTER", btn.Shield.Points, "CENTER", 0, 0)
+			badgeBorders = MakeEdgeSetAnchored(btn.Shield, badgeBg, "BORDER", 1, px, 0)
+		end
+
+		local hlEdges, hlWash
+		if btn.Highlight then
+			for _, k in ipairs({ "TopLeft", "BottomLeft", "TopRight", "BottomRight", "Top", "Bottom", "Left", "Right" }) do
+				Hide(btn.Highlight[k])
+			end
+			hlWash = btn.Highlight:CreateTexture(nil, "BACKGROUND", nil, -1)
+			hlWash:SetPoint("TOPLEFT", btn, "TOPLEFT", 3, -3)
+			hlWash:SetPoint("BOTTOMRIGHT", btn, "BOTTOMRIGHT", -3, 3)
+			hlEdges = MakeEdgeSetAnchored(btn.Highlight, bg, "OVERLAY", 3, px * 2, 0)
+		end
+
+		achCards[btn] = {
+			bg = bg, sheen = sheen, rewardBar = rewardBar, stripe = stripe, borders = borders,
+			iconBorder = iconBorder, badgeBg = badgeBg, badgeBorders = badgeBorders,
+			hlEdges = hlEdges, hlWash = hlWash,
+		}
+
+		for _, method in ipairs({ "Init", "Saturate", "Desaturate", "Expand", "Collapse" }) do
+			if btn[method] then
+				hooksecurefunc(btn, method, function(self) pcall(PaintAchievementCard, self) end)
+			end
+		end
+	end
+	PaintAchievementCard(btn)
+end
+SK.StyleAchievementCard = StyleAchievementCard
+
+local function FixAchievementCriteriaColors(objectivesFrame)
+	if not objectivesFrame then return end
+	if objectivesFrame.criterias then
+		for _, crit in ipairs(objectivesFrame.criterias) do
+			if crit and crit.Name and crit:IsShown() then
+				if objectivesFrame.completed and (not crit.Check or crit.Check:IsShown()) then
+					crit.Name:SetTextColor(0.55, 0.92, 0.55, 1)
+					crit.Name:SetShadowOffset(1, -1)
+				end
+			end
+		end
+	end
+	if objectivesFrame.metas then
+		for _, meta in ipairs(objectivesFrame.metas) do
+			if meta and meta.Label and meta:IsShown() then
+				if objectivesFrame.completed and (not meta.Check or meta.Check:IsShown()) then
+					meta.Label:SetTextColor(0.55, 0.92, 0.55, 1)
+					meta.Label:SetShadowOffset(1, -1)
+				end
+			end
+		end
+	end
+end
+SK.FixAchievementCriteriaColors = FixAchievementCriteriaColors
+
+local function SkinSummaryHeader(hdr, bgTex, titleFS)
+	if not hdr then return end
+	Hide(bgTex)
+	if not achSummaryStyled[hdr] then
+		achSummaryStyled[hdr] = true
+		local bg = hdr:CreateTexture(nil, "BACKGROUND", nil, -6)
+		bg:SetPoint("TOPLEFT", hdr, "TOPLEFT", 14, 0)
+		bg:SetPoint("BOTTOMRIGHT", hdr, "BOTTOMRIGHT", -14, 0)
+		local pd = ns.BRAND.plumDark
+		bg:SetColorTexture(pd[1], pd[2], pd[3], 0.85)
+		local line = hdr:CreateTexture(nil, "ARTWORK", nil, 1)
+		line:SetPoint("BOTTOMLEFT", bg, "BOTTOMLEFT")
+		line:SetPoint("BOTTOMRIGHT", bg, "BOTTOMRIGHT")
+		line:SetHeight(1)
+		line:SetColorTexture(1.00, 0.80, 0.22, 0.60)
+	end
+	if titleFS then
+		ns.SetFont(titleFS, 13, "OUTLINE")
+		titleFS:SetShadowOffset(0, 0)
+		titleFS:SetTextColor(1.00, 0.86, 0.35)
+	end
+end
+
+local function SkinSummaryBar(bar, isTotal)
+	if not bar then return end
+	local name = bar.GetName and bar:GetName()
+	if name then
+		for _, s in ipairs({ "Left", "Right", "Middle", "FillBar" }) do Hide(_G[name .. s]) end
+	end
+	if bar.SetStatusBarTexture then bar:SetStatusBarTexture(ns.TEXTURE) end
+	if bar.SetStatusBarColor then
+		if isTotal then
+			bar:SetStatusBarColor(0.86, 0.66, 0.16, 0.90)
+		else
+			bar:SetStatusBarColor(0.24, 0.68, 0.34, 0.88)
+		end
+	end
+	if not achSummaryStyled[bar] then
+		achSummaryStyled[bar] = true
+		local px = ns.Pixel and ns.Pixel(bar) or 1
+		local track = bar:CreateTexture(nil, "BACKGROUND", nil, -8)
+		track:SetAllPoints()
+		local bgCol = Color()
+		track:SetColorTexture(bgCol[1], bgCol[2], bgCol[3], 0.92)
+		local edges = MakeEdgeSetAnchored(bar, bar, "ARTWORK", 2, px, 0)
+		for i = 1, 4 do
+			if isTotal then
+				edges[i]:SetColorTexture(1.00, 0.80, 0.22, 0.65)
+			else
+				edges[i]:SetColorTexture(0.32, 0.30, 0.28, 0.90)
+			end
+		end
+		local hl = name and _G[name .. "ButtonHighlight"]
+		if hl then
+			for _, s in ipairs({ "Left", "Right", "Middle" }) do Hide(_G[name .. "ButtonHighlight" .. s]) end
+			local wash = hl:CreateTexture(nil, "BACKGROUND", nil, -1)
+			wash:SetAllPoints()
+			wash:SetColorTexture(1.00, 0.80, 0.22, 0.12)
+			local hlEdges = MakeEdgeSetAnchored(hl, bar, "OVERLAY", 3, px, 0)
+			for i = 1, 4 do hlEdges[i]:SetColorTexture(1.00, 0.80, 0.22, 0.85) end
+		end
+	end
+	local label = bar.Label or (name and _G[name .. "Title"])
+	if label then
+		label:ClearAllPoints()
+		label:SetPoint("LEFT", bar, "LEFT", 8, 0)
+		ns.SetFont(label, 11, "OUTLINE")
+		label:SetShadowOffset(0, 0)
+		local c = ns.BRAND.cream
+		label:SetTextColor(c[1], c[2], c[3])
+	end
+	local text = bar.Text or (name and _G[name .. "Text"])
+	if text then
+		text:ClearAllPoints()
+		text:SetPoint("RIGHT", bar, "RIGHT", -8, 0)
+		ns.SetFont(text, 11, "OUTLINE")
+		text:SetShadowOffset(0, 0)
+		text:SetTextColor(1, 1, 1)
+	end
+end
+
+local function StyleSummaryRecentCards()
+	for i = 1, 6 do
+		local btn = _G["AchievementFrameSummaryAchievement" .. i]
+		if btn then pcall(StyleAchievementCard, btn) end
+	end
+end
+
+local function SkinAchievementSummary()
+	local summary = _G.AchievementFrameSummary
+	if not summary then return end
+	Hide(summary.Background)
+	if summary.GetChildren then
+		for _, child in ipairs({ summary:GetChildren() }) do
+			if child and (child.TopLeftCorner or child.NineSlice) then HideBackdropEdges(child) end
+		end
+	end
+	SkinSummaryHeader(_G.AchievementFrameSummaryAchievementsHeader,
+		_G.AchievementFrameSummaryAchievementsHeaderHeader,
+		_G.AchievementFrameSummaryAchievementsHeaderTitle)
+	SkinSummaryHeader(_G.AchievementFrameSummaryCategoriesHeader,
+		_G.AchievementFrameSummaryCategoriesHeaderTexture,
+		_G.AchievementFrameSummaryCategoriesHeaderTitle)
+	SkinSummaryBar(_G.AchievementFrameSummaryCategoriesStatusBar, true)
+	for i = 1, 12 do
+		SkinSummaryBar(_G["AchievementFrameSummaryCategoriesCategory" .. i], false)
+	end
+	StyleSummaryRecentCards()
+	if not achSummaryHooked and _G.AchievementFrameSummary_UpdateAchievements then
+		achSummaryHooked = true
+		hooksecurefunc("AchievementFrameSummary_UpdateAchievements", function()
+			StyleSummaryRecentCards()
+		end)
+	end
+end
+SK.SkinAchievementSummary = SkinAchievementSummary
+
+local function PaintAchievementStatRow(row, elementData)
+	local st = achStatRows[row]
+	if not st then return end
+	for _, k in ipairs({ "Background", "Left", "Middle", "Right" }) do Hide(row[k]) end
+	local curFont = ns.GetFontPath and ns.GetFontPath() or true
+	local needFont = st.fontPath ~= curFont
+	if needFont then st.fontPath = curFont end
+	if row.isHeader then
+		local pd = ns.BRAND.plumDark
+		st.bg:SetColorTexture(pd[1], pd[2], pd[3], 0.90)
+		st.line:SetColorTexture(1.00, 0.80, 0.22, 0.65)
+		st.line:Show()
+		if row.Title then
+			if needFont then
+				ns.SetFont(row.Title, 13, "OUTLINE")
+				row.Title:SetShadowOffset(0, 0)
+			end
+			row.Title:SetTextColor(1.00, 0.86, 0.35)
+		end
+	else
+		local alt = elementData and elementData.colorIndex == 1
+		if alt then
+			st.bg:SetColorTexture(1, 1, 1, 0.05)
+		else
+			st.bg:SetColorTexture(0, 0, 0, 0.20)
+		end
+		st.line:Hide()
+		local fs = row.Text or (row.GetFontString and row:GetFontString())
+		if fs then
+			if needFont then
+				ns.SetFont(fs, 11, "")
+				fs:SetShadowOffset(1, -1)
+			end
+			fs:SetTextColor(0.88, 0.86, 0.82)
+		end
+		if row.Value then
+			if needFont then
+				ns.SetFont(row.Value, 11, "OUTLINE")
+				row.Value:SetShadowOffset(0, 0)
+			end
+			local txt = row.Value:GetText()
+			if not txt or txt == "" or txt == "--" then
+				row.Value:SetTextColor(0.48, 0.48, 0.52)
+			else
+				row.Value:SetTextColor(1.00, 0.86, 0.35)
+			end
+		end
+	end
+end
+
+local function StyleAchievementStatRow(row, elementData)
+	if not row then return end
+	if not achStatRows[row] then
+		local bg = row:CreateTexture(nil, "BACKGROUND", nil, -6)
+		bg:SetPoint("TOPLEFT", 1, -1)
+		bg:SetPoint("BOTTOMRIGHT", -1, 1)
+		local line = row:CreateTexture(nil, "ARTWORK", nil, 1)
+		line:SetPoint("BOTTOMLEFT", bg, "BOTTOMLEFT")
+		line:SetPoint("BOTTOMRIGHT", bg, "BOTTOMRIGHT")
+		line:SetHeight(1)
+		line:Hide()
+		achStatRows[row] = { bg = bg, line = line }
+		if row.Init then
+			hooksecurefunc(row, "Init", function(self, data) pcall(PaintAchievementStatRow, self, data) end)
+		end
+	end
+	PaintAchievementStatRow(row, elementData)
+end
+SK.StyleAchievementStatRow = StyleAchievementStatRow
+
+local function SkinAchievementStats()
+	local stats = _G.AchievementFrameStats
+	if not stats then return end
+	Hide(stats.Background)
+	HideBackdropEdges(stats)
+	if stats.GetChildren then
+		for _, child in ipairs({ stats:GetChildren() }) do
+			if child and child ~= stats.ScrollBox and child ~= stats.ScrollBar then
+				HideBackdropEdges(child)
+				Strip(child)
+			end
+		end
+	end
+	local sb = stats.ScrollBox
+	if sb then
+		if sb.ForEachFrame then
+			sb:ForEachFrame(function(row) pcall(StyleAchievementStatRow, row) end)
+		end
+		if not achScrollHooked[sb] then
+			achScrollHooked[sb] = true
+			if sb.Update then
+				hooksecurefunc(sb, "Update", function(self)
+					if self.ForEachFrame then
+						self:ForEachFrame(function(row)
+							if not achStatRows[row] then pcall(StyleAchievementStatRow, row) end
+						end)
+					end
+				end)
+			end
+		end
+	end
+end
+SK.SkinAchievementStats = SkinAchievementStats
+
+SkinAchievementCards = function()
+	local achList = _G.AchievementFrameAchievements
+	local sb = achList and achList.ScrollBox
+	if sb then
+		if sb.ForEachFrame then
+			sb:ForEachFrame(function(btn) pcall(StyleAchievementCard, btn) end)
+		end
+		if not achScrollHooked[sb] then
+			achScrollHooked[sb] = true
+			if sb.Update then
+				hooksecurefunc(sb, "Update", function(self)
+					if self.ForEachFrame then
+						self:ForEachFrame(function(btn)
+							if not achCards[btn] then pcall(StyleAchievementCard, btn) end
+						end)
+					end
+				end)
+			end
+		end
+	end
+	if not achCriteriaHooked and _G.AchievementObjectives_DisplayCriteria then
+		achCriteriaHooked = true
+		hooksecurefunc("AchievementObjectives_DisplayCriteria", function(objectivesFrame)
+			pcall(FixAchievementCriteriaColors, objectivesFrame)
+		end)
+	end
+	pcall(SkinAchievementSummary)
+	pcall(SkinAchievementStats)
+end
+
+---------------------------------------------------------------------------
+-- Overlay Player Castbar (Changing Talents / Activating Specialization / Crafting)
+-- Weak-keyed storage only (zero fields written onto Blizzard's statusbar).
+-- Restyles Blizzard's OverlayPlayerCastingBarFrame to match the flat Stinkie player castbar.
+---------------------------------------------------------------------------
+local overlayBarSkins = setmetatable({}, { __mode = "k" })
+local OVERLAY_CAST_HIDE = {
+	"Border", "TextBorder", "Background", "DropShadow", "Spark", "Flash", "ChargeFlash",
+	"StandardGlow", "CraftGlow", "ChannelShadow", "InterruptGlow", "ChargeGlow",
+	"EnergyGlow", "Flakes01", "Flakes02", "Flakes03", "BaseGlow", "WispGlow",
+	"Sparkles01", "Sparkles02", "Shine", "BorderShield",
+}
+
+local function ApplyOverlayCastbar(bar)
+	if not bar then return end
+	local st = overlayBarSkins[bar]
+	if not st then return end
+	for _, k in ipairs(OVERLAY_CAST_HIDE) do Hide(bar[k]) end
+	bar:SetStatusBarTexture(ns.TEXTURE)
+	local tex = bar:GetStatusBarTexture()
+	local col = ns.db.colors and ns.db.colors.castInterruptible or { 0.85, 0.68, 0.16 }
+	if tex then tex:SetVertexColor(col[1], col[2], col[3], 1) end
+	local pcfg = ns.db.units and ns.db.units.player and ns.db.units.player.castbar
+	local h = math.max(18, math.min(28, tonumber(pcfg and pcfg.height) or 20))
+	local w = math.max(208, math.min(280, tonumber(pcfg and pcfg.width) or 220))
+	if not (InCombatLockdown() and bar.IsProtected and bar:IsProtected()) then
+		bar:SetSize(w, h)
+	end
+	local bgc = ns.db.colors and ns.db.colors.healthBackground or { 0.08, 0.08, 0.09, 0.92 }
+	st.bg:SetColorTexture(bgc[1], bgc[2], bgc[3], bgc[4] or 0.92)
+	if bar.Text then
+		bar.Text:ClearAllPoints()
+		bar.Text:SetPoint("CENTER", bar, "CENTER", 0, 0)
+		bar.Text:SetJustifyH("CENTER")
+		ns.ApplyText(bar.Text, (pcfg and pcfg.textStyle) or ns.TextDefaults(11))
+	end
+end
+
+local function SkinOverlayCastbar()
+	local bar = _G.OverlayPlayerCastingBarFrame
+	if not bar then return end
+	if not overlayBarSkins[bar] then
+		local px = ns.Pixel and ns.Pixel(bar) or 1
+		local bg = bar:CreateTexture(nil, "BACKGROUND", nil, -8)
+		bg:SetAllPoints()
+		local borders = MakeEdgeSetAnchored(bar, bar, "OVERLAY", 6, px, -px)
+		for i = 1, 4 do borders[i]:SetColorTexture(0, 0, 0, 1) end
+		overlayBarSkins[bar] = { bg = bg, borders = borders }
+		if bar.StartReplacingPlayerBarAt then
+			hooksecurefunc(bar, "StartReplacingPlayerBarAt", function(self) pcall(ApplyOverlayCastbar, self) end)
+		end
+		if bar.SetLook then
+			hooksecurefunc(bar, "SetLook", function(self) pcall(ApplyOverlayCastbar, self) end)
+		end
+		bar:HookScript("OnShow", function(self) pcall(ApplyOverlayCastbar, self) end)
+		bar:HookScript("OnEvent", function(self)
+			if self:IsShown() then pcall(ApplyOverlayCastbar, self) end
+		end)
+	end
+	pcall(ApplyOverlayCastbar, bar)
+end
+SK.SkinOverlayCastbar = SkinOverlayCastbar
+
 function SK:Init()
+	ns:On("ACHIEVEMENT_EARNED", function(_, id, alreadyEarned)
+		SK.OnAchievementEarned(id, alreadyEarned)
+	end)
 	if not cfg().enabled then return end
 	if not SK.panelTabsHooked then
 		SK.panelTabsHooked = true
@@ -1007,6 +2852,9 @@ function SK:Init()
 			hooksecurefunc("PanelTemplates_DeselectTab", function(tab) PaintTab(tab, false) end)
 		end
 	end
+	InitToastHooks()
+	SK.ApplyToastAnchor()
+	SkinOverlayCastbar()
 	for _, def in ipairs(SK.WINDOWS) do Hook(def) end
 	-- windows from load-on-demand addons appear later
 	ns:On("ADDON_LOADED", function(_, name)
@@ -1040,6 +2888,8 @@ function SK:Refresh()
 			for _, ex in ipairs(def.extra) do RefreshOne(ex.frame, def) end
 		end
 	end
+	SK.ApplyToastAnchor()
+	SkinOverlayCastbar()
 end
 
 ns:RegisterModule("Skins", SK)

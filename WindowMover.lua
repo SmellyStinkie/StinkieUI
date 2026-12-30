@@ -35,6 +35,13 @@ local SCALE_SETTING = {
 	InspectFrame = function() return ns.db.character, "inspectScale" end,
 }
 
+-- child frames that swallow mouse clicks over a window's title/header bar; hooking them lets
+-- dragging and Ctrl+wheel scaling work seamlessly from the header as well as the window body.
+local DRAG_HANDLES = {
+	AchievementFrame = function(f) return { f.Header, f.HeaderDetails } end,
+}
+local hookedHandles = setmetatable({}, { __mode = "k" })
+
 local session = {} -- positions kept for this session only (when "remember" is off)
 
 local function Store()
@@ -125,8 +132,73 @@ function WM.Reset(name)
 	ns:Print((name) .. " reset. Blizzard places it again the next time it opens.")
 end
 
+local function HookHandle(handle, target, name)
+	if not (handle and target and handle.HookScript) or hookedHandles[handle] then return end
+	hookedHandles[handle] = true
+	if not (InCombatLockdown() and handle:IsProtected()) then
+		if handle.IsMouseEnabled and not handle:IsMouseEnabled() then handle:EnableMouse(true) end
+		if handle.EnableMouseWheel then handle:EnableMouseWheel(true) end
+	end
+	handle:HookScript("OnMouseDown", function(_, button)
+		if not WM.Active() then return end
+		if button == "LeftButton" then
+			local mod = MODIFIERS[cfg().modifier] or MODIFIERS.none
+			if mod() and CanTouch(target) then
+				target:SetMovable(true)
+				target:StartMoving()
+				target.SUIMoving = true
+			end
+		elseif button == "RightButton" and IsAltKeyDown() then
+			WM.Reset(name)
+		end
+	end)
+	handle:HookScript("OnMouseUp", function()
+		if target.SUIMoving then
+			target.SUIMoving = nil
+			target:StopMovingOrSizing()
+			if target.SetUserPlaced then target:SetUserPlaced(false) end
+			SavePoint(name, target)
+		end
+	end)
+	handle:HookScript("OnHide", function()
+		if target.SUIMoving then
+			target.SUIMoving = nil
+			target:StopMovingOrSizing()
+			SavePoint(name, target)
+		end
+	end)
+	handle:HookScript("OnMouseWheel", function(_, delta)
+		if not (WM.Active() and cfg().wheel and IsControlKeyDown() and CanTouch(target)) then return end
+		local old = target:GetScale()
+		local new = math.max(0.5, math.min(2, math.floor((old + delta * 0.05) * 100 + 0.5) / 100))
+		if new == old then return end
+		local cx, cy = target:GetCenter()
+		target:SetScale(new)
+		if cx then
+			target:ClearAllPoints()
+			target:SetPoint("CENTER", UIParent, "BOTTOMLEFT", cx * old / new, cy * old / new)
+			SavePoint(name, target)
+		end
+		WM.SetScale(name, new)
+	end)
+end
+WM.HookHandle = HookHandle
+
+local function HookDragHandles(frame, name)
+	local getter = DRAG_HANDLES[name]
+	if not getter then return end
+	local handles = getter(frame)
+	if not handles then return end
+	for _, h in ipairs(handles) do
+		if type(h) == "table" and h.HookScript then pcall(HookHandle, h, frame, name) end
+	end
+end
+
 local function Hook(frame, name)
-	if frame.SUIMove then return end
+	if frame.SUIMove then
+		HookDragHandles(frame, name)
+		return
+	end
 	frame.SUIMove = true
 	if not (InCombatLockdown() and frame:IsProtected()) then
 		frame:SetMovable(true)
@@ -178,6 +250,7 @@ local function Hook(frame, name)
 		WM.SetScale(name, new)
 	end)
 	frame:HookScript("OnShow", function() WM.Apply(name) end)
+	HookDragHandles(frame, name)
 	if frame:IsShown() then WM.Apply(name) end
 end
 

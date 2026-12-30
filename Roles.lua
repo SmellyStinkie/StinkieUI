@@ -38,6 +38,11 @@ end
 ---------------------------------------------------------------------------
 local queue, queued = {}, {}
 local pending -- { unit, guid, time }
+local ticker -- hidden OnUpdate frame; sleeps when queue and pending are both empty
+
+local function SyncTicker()
+	if ticker then ticker:SetShown(#queue > 0 or pending ~= nil) end
+end
 
 -- Spec icon for a unit: the player's own spec, or one learned by inspecting.
 function R.GetSpecIcon(unit)
@@ -56,6 +61,7 @@ function R.Request(unit, forSpec)
 	if not readable(guid) or (byGUID[guid] and (not forSpec or iconByGUID[guid])) or queued[guid] or #queue >= 40 then return end
 	queued[guid] = true
 	table.insert(queue, { unit = unit, guid = guid })
+	SyncTicker()
 end
 
 local function Busy()
@@ -85,6 +91,7 @@ local function Next()
 			end
 		end
 	end
+	SyncTicker()
 end
 
 function R:Init()
@@ -104,8 +111,18 @@ function R:Init()
 			end
 		end
 		if not (InspectFrame and InspectFrame:IsShown()) then ClearInspectPlayer() end
+		SyncTicker()
 	end)
-	C_Timer.NewTicker(1.5, ns.Timed("Healer inspects", Next))
+	ticker = CreateFrame("Frame")
+	ticker:Hide()
+	local elapsed = 0
+	ticker:SetScript("OnUpdate", ns.Timed("Healer inspects", function(_, dt)
+		elapsed = elapsed + dt
+		if elapsed < 1.5 then return end
+		elapsed = 0
+		Next()
+	end))
+	SyncTicker()
 end
 
 ns:RegisterModule("Roles", R)

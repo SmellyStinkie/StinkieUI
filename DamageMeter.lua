@@ -8,19 +8,24 @@ ns.DamageMeterSkin = DM
 
 local function cfg() return ns.db.damageMeter end
 
-local function BarTexture()
+local cachedBarTex
+local function BarTexture(refresh)
+	if not refresh and cachedBarTex then return cachedBarTex end
 	local t = cfg().texture
-	if t == "flat" then return ns.TEXTURE end
+	if t == "flat" then cachedBarTex = ns.TEXTURE; return cachedBarTex end
 	local LSM = LibStub and LibStub("LibSharedMedia-3.0", true)
 	if LSM then
 		local path = LSM:Fetch("statusbar", t, true)
-		if path then return path end
+		if path then cachedBarTex = path; return cachedBarTex end
 	end
-	return ns.TEXTURE
+	cachedBarTex = ns.TEXTURE
+	return cachedBarTex
 end
 
 local entryDone = setmetatable({}, { __mode = "k" })
 local windowDone = setmetatable({}, { __mode = "k" })
+local barBorders = setmetatable({}, { __mode = "k" })
+local winEdges = setmetatable({}, { __mode = "k" })
 
 ---------------------------------------------------------------------------
 -- Bars
@@ -46,13 +51,13 @@ local function StyleEntry(frame)
 		bar.Background:SetAllPoints(bar)
 	end
 	if bar.BackgroundEdge then bar.BackgroundEdge:SetAlpha(0) end
-	if bar.SUIBorder then bar.SUIBorder:SetShown(c.barBorder) end
+	local border = barBorders[bar]
+	if border then border:SetShown(c.barBorder) end
 	if bar.Name then ns.ApplyText(bar.Name, c.nameStyle) end
 	if bar.Value then ns.ApplyText(bar.Value, c.valueStyle) end
 	local icon = frame.Icon and frame.Icon.Icon
 	if icon then
 		ns.ZoomIcon(icon)
-		ns.IconBorder(frame.Icon)
 	end
 end
 
@@ -63,7 +68,8 @@ local function SkinEntry(frame)
 		local border = CreateFrame("Frame", nil, frame.StatusBar)
 		border:SetAllPoints()
 		ns.CreateBackdrop(border, 0) -- 1px edges, outside the bar
-		frame.StatusBar.SUIBorder = border
+		barBorders[frame.StatusBar] = border
+		if frame.Icon then ns.IconBorder(frame.Icon) end
 		if frame.UpdateStyle then hooksecurefunc(frame, "UpdateStyle", StyleEntry) end
 	end
 	StyleEntry(frame)
@@ -101,16 +107,17 @@ local function StyleWindow(win)
 	dd("SessionDropdown", "SessionName")
 	dd("DamageMeterTypeDropdown", "TypeName")
 	if mc and mc.NotActive then ns.ApplyText(mc.NotActive, c.titleStyle) end
-	if win.SUIEdge then win.SUIEdge:SetShown(c.windowBorder) end
+	if winEdges[win] then winEdges[win]:SetShown(c.windowBorder) end
 
 	-- breakdown window (click a bar)
 	local src = mc and mc.SourceWindow
 	if src and src.Background then
 		Flat(src.Background, c.backgroundColor, 0.95)
-		if not src.SUIEdge then
-			src.SUIEdge = CreateFrame("Frame", nil, src)
-			src.SUIEdge:SetAllPoints()
-			ns.CreateBackdrop(src.SUIEdge, 0)
+		if not winEdges[src] then
+			local edge = CreateFrame("Frame", nil, src)
+			edge:SetAllPoints()
+			ns.CreateBackdrop(edge, 0)
+			winEdges[src] = edge
 		end
 	end
 
@@ -122,9 +129,10 @@ local function SkinWindow(win)
 	if not win then return end
 	if not windowDone[win] then
 		windowDone[win] = true
-		win.SUIEdge = CreateFrame("Frame", nil, win)
-		win.SUIEdge:SetAllPoints()
-		ns.CreateBackdrop(win.SUIEdge, 0)
+		local edge = CreateFrame("Frame", nil, win)
+		edge:SetAllPoints()
+		ns.CreateBackdrop(edge, 0)
+		winEdges[win] = edge
 		if win.InitEntry then hooksecurefunc(win, "InitEntry", function(_, frame) SkinEntry(frame) end) end
 		local src = win.MinimizeContainer and win.MinimizeContainer.SourceWindow
 		if src and src.InitEntry then hooksecurefunc(src, "InitEntry", function(_, frame) SkinEntry(frame) end) end
@@ -135,6 +143,7 @@ end
 
 function DM:SkinAll()
 	if not DM.active then return end
+	BarTexture(true)
 	local meter = _G.DamageMeter
 	if meter and meter.ForEachSessionWindow then
 		pcall(meter.ForEachSessionWindow, meter, SkinWindow)

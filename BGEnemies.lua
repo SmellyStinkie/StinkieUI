@@ -230,11 +230,48 @@ function Side:UpdateBuffs(row)
 	ns.SetAuraUnit(row.Buffs, c.buffs and unit or nil)
 end
 
+-- Where the out-of-combat (Sap) icon sits relative to the row: LEFT (outside the spec/role slot),
+-- CENTER (inside the row), or RIGHT (outside the row), then nudged by X / Y.
+function BG.OOCIconPoint(c)
+	local dx, dy = tonumber(c.oocIconX) or 0, tonumber(c.oocIconY) or 0
+	local anchor = c.oocIconAnchor or "RIGHT"
+	if anchor == "LEFT" then
+		local spec = c.specIcon and ((c.height or 20) + 3) or 0
+		return "RIGHT", "LEFT", -(spec + 3) + dx, dy
+	elseif anchor == "CENTER" then
+		return "CENTER", "CENTER", dx, dy
+	end
+	return "LEFT", "RIGHT", 3 + dx, dy
+end
+
+function Side:UpdateRowOOC(row)
+	local icon = row.OOCIcon
+	if not icon then return end
+	local c = self:cfg()
+	if not c.oocIcon then
+		icon:Hide()
+		return
+	end
+	if row.preview then
+		local e = row.entry
+		local show = e and (e.hp or 0) > 0 and row.previewOOC
+		icon:SetAlpha(1)
+		icon:SetShown(show and true or false)
+		return
+	end
+	if not row.unit then
+		icon:Hide()
+		return
+	end
+	ns.UpdateOOCIcon(icon, row.unit, true, false, false)
+end
+
 function Side:Unbind(row)
 	if row.unit then self.rowByUnit[row.unit] = nil end
 	row.unit = nil
 	ns.SetAuraUnit(row.Stacks, nil)
 	self:UpdateBuffs(row)
+	self:UpdateRowOOC(row)
 end
 
 function Side:UpdateRowHealth(row, immediate)
@@ -250,6 +287,10 @@ function Side:UpdateRowHealth(row, immediate)
 		local col = C_ClassColor.GetClassColor(row.entry.classToken)
 		if col then row.Health:SetStatusBarColor(col:GetRGB()) end
 		row.Status:SetText(c.showHealthText and ns.FormatHealth(unit, "percent") or "")
+	end
+	if c.oocIcon and row.OOCIcon and row.OOCIcon:IsShown() then
+		local dead = UnitIsDeadOrGhost(unit)
+		if not issecret(dead) and dead then row.OOCIcon:Hide() end
 	end
 end
 
@@ -316,6 +357,7 @@ function Side:Bind(row, unit)
 	self:UpdateRowHealth(row, true)
 	if not self.enemy then self:UpdateHealer(row) end -- allies: group role from the raid unit
 	self:UpdateRowPower(row)
+	self:UpdateRowOOC(row)
 end
 
 function Side:TryBind(unit)
@@ -519,6 +561,8 @@ function Side:CreateRow(i)
 
 	-- flag / orb debuff with stack count (Blizzard's container does the spell matching)
 	local c = self:cfg()
+	row.OOCIcon = ns.CreateOOCIcon(row, c.oocIconSize or 20)
+	row.OOCIcon:SetFrameLevel(health:GetFrameLevel() + 5)
 	row.Stacks = ns.CreateAuraContainer(row, {
 		{ filter = "HARMFUL", max = 1 },
 		{ filter = "HELPFUL", max = 1 },
@@ -651,6 +695,16 @@ function Side:LayoutRow(row)
 		ns.SetAuraGroupMax(row.Buffs, 1, c.buffMax)
 		self:LayoutAtonement(row)
 		self:UpdateBuffs(row)
+	end
+
+	if row.OOCIcon then
+		local osz = c.oocIconSize or 20
+		row.OOCIcon:SetSize(osz, osz)
+		row.OOCIcon:ClearAllPoints()
+		local op, orp, ox, oy = BG.OOCIconPoint(c)
+		row.OOCIcon:SetPoint(op, row, orp, ox, oy)
+		ns.UpdateBackdrop(row.OOCIcon)
+		self:UpdateRowOOC(row)
 	end
 
 	-- right click: focus (default), target, or nothing. Callers run this out of combat.
@@ -861,6 +915,7 @@ function Side:Layout()
 	local colGap = 8 + (c.specIcon and (c.height + 3) or 0)
 		+ (c.carrier and (c.height + 7) or 0) + (c.stacks and (c.stackSize + 2) or 0)
 		+ (c.buffs and c.buffMax * (c.buffSize + 2) or 0)
+		+ (c.oocIcon and c.oocIconAnchor ~= "CENTER" and ((c.oocIconSize or 20) + 3) or 0)
 	holder:SetScale(ns.db.scale)
 	holder:SetSize(cols * c.width + (cols - 1) * colGap, perCol * (c.height + c.spacing) - c.spacing)
 	ns:ApplyPoint(holder, c.point)
@@ -898,9 +953,11 @@ function Side:ShowPreview(on)
 	if not on then
 		for _, row in ipairs(self.rows) do
 			row.preview = nil
+			row.previewOOC = nil
 			if row.StackPreview then row.StackPreview:Hide() end
 			ns.SetDispelPreview(row)
 			self:UpdateBuffs(row)
+			self:UpdateRowOOC(row)
 		end
 		return
 	end
@@ -914,6 +971,7 @@ function Side:ShowPreview(on)
 		if e and i <= math.min(c.maxRows, MAX_ROWS) then
 			row.preview = true
 			row.previewPower = 0.35 + 0.1 * (i % 6)
+			row.previewOOC = (i % 2 == 1)
 			self:FillRow(row, e)
 			row.Health:SetMinMaxValues(0, 1)
 			row.Health:SetValue(e.hp)
@@ -932,11 +990,14 @@ function Side:ShowPreview(on)
 					c.dispelAlpha, c.dispelBorderThickness, c.dispelGlow)
 			end
 			row.TargetHL:SetAlpha((i == 2 and c.targetHighlight ~= false) and 1 or 0)
+			self:UpdateRowOOC(row)
 			row:Show()
 		else
 			row.preview = nil
+			row.previewOOC = nil
 			self:PreviewStacks(row, nil)
 			self:UpdateBuffs(row)
+			self:UpdateRowOOC(row)
 			row:Hide()
 		end
 	end
@@ -1010,6 +1071,7 @@ function BG:UpdateActive()
 	local was = BG.active
 	BG.active = InBattleground() and not BG.testMode
 	if BG.ticker then BG.ticker:SetShown(BG.active and true or false) end
+	if BG.SyncActiveEvents then BG.SyncActiveEvents(BG.active and true or false) end
 	if BG.active and not was then
 		wipe(specMemory)
 		RequestBattlefieldScoreData()
@@ -1110,22 +1172,35 @@ function BG:Init()
 	BG.rows = BG.enemies and BG.enemies.rows or BG.allies.rows
 	BG.holder = (BG.enemies or BG.allies).holder
 
-	local f = CreateFrame("Frame")
-	for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "UPDATE_BATTLEFIELD_SCORE",
-		"PVP_MATCH_STATE_CHANGED", "NAME_PLATE_UNIT_ADDED", "NAME_PLATE_UNIT_REMOVED", "PLAYER_TARGET_CHANGED",
-		"PLAYER_FOCUS_CHANGED", "UPDATE_MOUSEOVER_UNIT", "UNIT_HEALTH", "UNIT_MAXHEALTH", "UNIT_ABSORB_AMOUNT_CHANGED",
+	local BG_ACTIVE_EVENTS = {
+		"UPDATE_BATTLEFIELD_SCORE", "NAME_PLATE_UNIT_ADDED", "NAME_PLATE_UNIT_REMOVED",
+		"PLAYER_TARGET_CHANGED", "PLAYER_FOCUS_CHANGED", "UPDATE_MOUSEOVER_UNIT",
+		"UNIT_HEALTH", "UNIT_MAXHEALTH", "UNIT_ABSORB_AMOUNT_CHANGED",
 		"UNIT_POWER_FREQUENT", "UNIT_MAXPOWER", "UNIT_DISPLAYPOWER",
-		"PLAYER_REGEN_ENABLED",
-		"ARENA_OPPONENT_UPDATE", "UNIT_CLASSIFICATION_CHANGED", "GROUP_ROSTER_UPDATE", "PLAYER_ROLES_ASSIGNED",
-		"UNIT_IN_RANGE_UPDATE", "UNIT_DISTANCE_CHECK_UPDATE", "UNIT_FLAGS" }) do
-		f:RegisterEvent(e)
+		"PLAYER_REGEN_ENABLED", "ARENA_OPPONENT_UPDATE", "UNIT_CLASSIFICATION_CHANGED",
+		"GROUP_ROSTER_UPDATE", "PLAYER_ROLES_ASSIGNED",
+		"UNIT_IN_RANGE_UPDATE", "UNIT_DISTANCE_CHECK_UPDATE", "UNIT_FLAGS",
+	}
+	local lifeEv = CreateFrame("Frame")
+	for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "PVP_MATCH_STATE_CHANGED" }) do
+		lifeEv:RegisterEvent(e)
+	end
+	lifeEv:SetScript("OnEvent", function() BG:UpdateActive() end)
+
+	-- Combat / unit events only listen while inside an active battleground (0 dispatches in raids/M+/world).
+	local f = CreateFrame("Frame")
+	BG.activeEv = f
+	function BG.SyncActiveEvents(on)
+		if on and not f.listening then
+			f.listening = true
+			for _, e in ipairs(BG_ACTIVE_EVENTS) do f:RegisterEvent(e) end
+		elseif not on and f.listening then
+			f.listening = nil
+			f:UnregisterAllEvents()
+		end
 	end
 	local E, A = BG.enemies, BG.allies
 	f:SetScript("OnEvent", function(_, event, unit)
-		if event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" or event == "PVP_MATCH_STATE_CHANGED" then
-			BG:UpdateActive()
-			return
-		end
 		if not BG.active then return end
 		if event == "UPDATE_BATTLEFIELD_SCORE" and IsLargeBattleground() then
 			BG:UpdateActive()
@@ -1173,7 +1248,10 @@ function BG:Init()
 			-- (payloads are secret; ApplyRange asks the game again)
 			EachSide(function(side)
 				local row = unit and side.rowByUnit[unit]
-				if row and row:IsShown() then side:ApplyRange(row) end
+				if row and row:IsShown() then
+					side:ApplyRange(row)
+					if event == "UNIT_FLAGS" and side:cfg().oocIcon then side:UpdateRowOOC(row) end
+				end
 			end)
 		elseif event == "UNIT_CLASSIFICATION_CHANGED" then
 			EachSide(function(side) side:UpdateCarriers() end)
@@ -1215,13 +1293,17 @@ function BG:Init()
 		if elapsed < 0.25 then return end
 		elapsed = 0
 		EachSide(function(side)
+			local showOOC = side:cfg().oocIcon
 			for _, row in ipairs(side.rows) do
-				if row:IsShown() and row.unit and side.enemy then
-					local u = row.unit
-					if not u:match("^nameplate") then
-						-- target/focus/mouseover/arena may now point at someone else
-						if side:FindRowForUnit(u) ~= row then side:Unbind(row); side:ApplyRange(row) end
+				if row:IsShown() and row.unit then
+					if side.enemy then
+						local u = row.unit
+						if not u:match("^nameplate") then
+							-- target/focus/mouseover/arena may now point at someone else
+							if side:FindRowForUnit(u) ~= row then side:Unbind(row); side:ApplyRange(row) end
+						end
 					end
+					if showOOC and row.unit then side:UpdateRowOOC(row) end
 				end
 			end
 			side:UpdateCarriers()

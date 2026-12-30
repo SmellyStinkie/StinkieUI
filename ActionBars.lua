@@ -63,6 +63,8 @@ end
 -- Blizzard puts RANGE_INDICATOR ("●", U+25CF) in HotKey on unbound buttons; most bundled
 -- fonts lack that glyph and render a missing-glyph rectangle. Hide that placeholder via alpha
 -- (never change its text, which Blizzard's range updater compares against RANGE_INDICATOR).
+local hotkeysShown = setmetatable({}, { __mode = "k" })
+
 local function SyncHotkeyAlpha(b, shown)
 	local hk = b and b.HotKey
 	if not hk then return end
@@ -80,7 +82,7 @@ local function SyncHotkeyAlpha(b, shown)
 		hk:SetAlpha(1)
 	elseif cfg.hotkeysHover then
 		local bar = b:GetParent()
-		hk:SetAlpha((bar and bar.SUIHotkeysShown) and 1 or 0)
+		hk:SetAlpha((bar and hotkeysShown[bar]) and 1 or 0)
 	else
 		hk:SetAlpha(0)
 	end
@@ -207,7 +209,7 @@ function AB.SkinBar(bar)
 	if not bar then return end
 	StripBarArt(bar)
 	for _, b in ipairs(bar.actionButtons or {}) do AB.SkinButton(b) end
-	bar.SUIHotkeysShown = nil
+	hotkeysShown[bar] = nil
 end
 
 local function SkinAll()
@@ -325,7 +327,7 @@ local function UpdateFade()
 end
 
 -- Keybinds off, but shown on the bar under the mouse. StyleText puts them back to hidden, so a
--- skinned bar forgets what was last painted here.
+-- skinned bar forgets what was last painted here. Kept in a weak table (zero fields on Blizzard bars).
 local function UpdateHotkeyHover()
 	local cfg = ns.db.actionBars
 	if cfg.hotkeys or not cfg.hotkeysHover then return end
@@ -333,8 +335,8 @@ local function UpdateHotkeyHover()
 		local bar = not def[3] and GetBar(def[1])
 		if bar then
 			local over = BarHovered(bar)
-			if over ~= (bar.SUIHotkeysShown or false) then
-				bar.SUIHotkeysShown = over
+			if over ~= (hotkeysShown[bar] or false) then
+				hotkeysShown[bar] = over
 				for _, b in ipairs(bar.actionButtons or {}) do
 					SyncHotkeyAlpha(b, over)
 				end

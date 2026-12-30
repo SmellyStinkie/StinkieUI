@@ -382,12 +382,13 @@ end
 function D.TodaySummary(list, now)
 	now = now or time()
 	local start = now - 86400
-	local out = { games = 0, w = 0, l = 0, d = 0, net = 0, rated = 0 }
+	local out = { games = 0, w = 0, l = 0, d = 0, a = 0, net = 0, rated = 0 }
 	for _, s in ipairs(list or {}) do
 		if s.bracket ~= "shuffle-round" and (s.t or 0) >= start then
 			out.games = out.games + 1
 			if s.result == "W" then out.w = out.w + 1
 			elseif s.result == "L" then out.l = out.l + 1
+			elseif s.result == "A" then out.a = out.a + 1
 			elseif s.result == "D" then out.d = out.d + 1 end
 			if s.rating and s.ratingAfter then
 				out.net = out.net + (s.ratingAfter - s.rating)
@@ -449,7 +450,11 @@ function D.Match(s, f)
 	if f.since and s.t < f.since then return false end
 	if f.tMin and s.t < f.tMin then return false end
 	if f.tMax and s.t > f.tMax then return false end
-	if f.result and s.result ~= f.result then return false end
+	if f.result == "NO_A" then
+		if s.result == "A" then return false end
+	elseif f.result and s.result ~= f.result then
+		return false
+	end
 	if f.starred and not D.IsStarred(s) then return false end
 	if f.drillBy and f.drillKey ~= nil then
 		local hit = false
@@ -484,12 +489,12 @@ function D.Match(s, f)
 end
 
 -- one lowercase string per match with everything the search box looks at (built once, kept)
-local RESULT_WORDS = { W = "win won victory", L = "loss lost defeat", D = "draw" }
+local RESULT_WORDS = { W = "win won victory", L = "loss lost defeat", D = "draw", A = "abandoned abandon" }
 function D.SearchText(s)
 	if s.searchText then return s.searchText end
 	local extra = ""
 	if s.mode == "mplus" then
-		extra = (s.keyLevel and ("+" .. s.keyLevel .. " ") or "") .. (s.result == "W" and "timed" or "depleted")
+		extra = (s.keyLevel and ("+" .. s.keyLevel .. " ") or "") .. (s.result == "W" and "timed" or (s.result == "A" and "abandoned" or "depleted"))
 	elseif s.mode == "raid" then
 		extra = (s.boss or "") .. " " .. (s.result == "W" and "kill" or "wipe")
 	end
@@ -541,16 +546,16 @@ local function IsShuffle(s) return s.bracket == "shuffle" or s.bracket == "shuff
 
 -- Accumulates a set of summaries. Solo Shuffle counts rounds (6 per match) for the win rate.
 function D.Aggregate(list)
-	local a = { games = 0, w = 0, l = 0, d = 0, rw = 0, rn = 0, net = 0, rated = 0, dmg = 0, heal = 0, dmgN = 0, healN = 0,
+	local a = { games = 0, w = 0, l = 0, d = 0, a = 0, rw = 0, rn = 0, net = 0, rated = 0, dmg = 0, heal = 0, dmgN = 0, healN = 0,
 		dur = 0, durN = 0, queue = 0, queueN = 0, kb = 0, deaths = 0 }
 	for _, s in ipairs(list) do
 		a.games = a.games + 1
-		if s.result == "W" then a.w = a.w + 1 elseif s.result == "L" then a.l = a.l + 1 elseif s.result == "D" then a.d = a.d + 1 end
+		if s.result == "W" then a.w = a.w + 1 elseif s.result == "L" then a.l = a.l + 1 elseif s.result == "A" then a.a = a.a + 1 elseif s.result == "D" then a.d = a.d + 1 end
 		if IsShuffle(s) and s.rounds then
 			a.rw, a.rn = a.rw + s.rounds, a.rn + 6
 		elseif s.result == "W" then
 			a.rw, a.rn = a.rw + 1, a.rn + 1
-		elseif s.result == "L" then
+		elseif s.result == "L" or s.result == "A" then
 			a.rn = a.rn + 1
 		end
 		if s.rating and s.ratingAfter then a.net, a.rated = a.net + (s.ratingAfter - s.rating), a.rated + 1 end
@@ -623,6 +628,7 @@ D.GROUP_BY = {
 	keyLevel = function(s) return s.keyLevel end,
 	upgrade = function(s)
 		if s.mode ~= "mplus" then return nil end
+		if s.result == "A" then return "Abandoned" end
 		if s.result ~= "W" then return "Depleted" end
 		return "+" .. tostring(math.max(1, s.upgrade or 1))
 	end,
@@ -704,7 +710,7 @@ function D.RollingWinRate(list, window)
 	local ordered = {}
 	for i = #list, 1, -1 do
 		local s = list[i]
-		if (IsShuffle(s) and s.rounds) or s.result == "W" or s.result == "L" then
+		if (IsShuffle(s) and s.rounds) or s.result == "W" or s.result == "L" or s.result == "A" then
 			ordered[#ordered + 1] = s
 		end
 	end
@@ -734,7 +740,7 @@ function D.Heatmap(list)
 	local grid = {}
 	for d = 0, 6 do
 		grid[d] = {}
-		for b = 1, 6 do grid[d][b] = { games = 0, rw = 0, rn = 0, w = 0, l = 0 } end
+		for b = 1, 6 do grid[d][b] = { games = 0, rw = 0, rn = 0, w = 0, l = 0, a = 0 } end
 	end
 	for _, s in ipairs(list) do
 		if s.t and s.t > 0 then
@@ -743,12 +749,12 @@ function D.Heatmap(list)
 			local block = math.min(6, math.floor(hour / 4) + 1)
 			local cell = grid[day][block]
 			cell.games = cell.games + 1
-			if s.result == "W" then cell.w = cell.w + 1 elseif s.result == "L" then cell.l = cell.l + 1 end
+			if s.result == "W" then cell.w = cell.w + 1 elseif s.result == "L" then cell.l = cell.l + 1 elseif s.result == "A" then cell.a = cell.a + 1 end
 			if IsShuffle(s) and s.rounds then
 				cell.rw, cell.rn = cell.rw + s.rounds, cell.rn + 6
 			elseif s.result == "W" then
 				cell.rw, cell.rn = cell.rw + 1, cell.rn + 1
-			elseif s.result == "L" then
+			elseif s.result == "L" or s.result == "A" then
 				cell.rn = cell.rn + 1
 			end
 		end
@@ -805,7 +811,7 @@ function D.Momentum(list, gapSec)
 		b.games = b.games + 1
 		if IsShuffle(s) and s.rounds then b.rw, b.rn = b.rw + s.rounds, b.rn + 6
 		elseif s.result == "W" then b.rw, b.rn = b.rw + 1, b.rn + 1
-		elseif s.result == "L" then b.rn = b.rn + 1 end
+		elseif s.result == "L" or s.result == "A" then b.rn = b.rn + 1 end
 	end
 	local prevT, streakType, streakLen = nil, nil, 0
 	for i = #list, 1, -1 do
@@ -866,7 +872,7 @@ function D.MatchSummaryText(m, specName, heroName)
 	end
 	local res
 	if m.bracket == "mplus" then
-		res = m.result == "W" and ("Timed (+" .. math.max(1, m.upgrade or 1) .. ")") or "Depleted"
+		res = m.result == "W" and ("Timed (+" .. math.max(1, m.upgrade or 1) .. ")") or (m.result == "A" and "Abandoned" or "Depleted")
 	elseif m.bracket and m.bracket:find("^raid") then
 		res = m.result == "W" and "Kill" or "Wipe"
 	else
@@ -932,6 +938,8 @@ function D.Streaks(list)
 		if r == "W" or r == "L" then
 			if r == curType then cur = cur + 1 else cur, curType = 1, r end
 			if r == "W" then bestW = math.max(bestW, cur) else bestL = math.max(bestL, cur) end
+		elseif r == "A" then
+			cur, curType = 0, nil
 		end
 	end
 	return bestW, bestL, cur, curType
@@ -1035,21 +1043,24 @@ function D.RivalsAndDuos(list, minGames)
 	return { bestDuo = bestDuo, nemesis = nemesis }
 end
 
--- M+ key-level distribution (timed vs depleted per key level + summary metrics).
+-- M+ key-level distribution (timed vs depleted vs abandoned per key level + summary metrics).
 function D.KeyLevelDist(list)
 	local byLvl = {}
-	local total, timed, depleted, sumLvl, sumDeaths, deathN, zeroDeath, bestKey = 0, 0, 0, 0, 0, 0, 0, 0
+	local total, timed, depleted, abandoned, sumLvl, sumDeaths, deathN, zeroDeath, bestKey = 0, 0, 0, 0, 0, 0, 0, 0, 0
 	for _, s in ipairs(list or {}) do
 		if (s.mode or D.ModeOf(s.bracket)) == "mplus" and s.keyLevel and s.keyLevel > 0 then
 			total = total + 1
 			sumLvl = sumLvl + s.keyLevel
-			local e = byLvl[s.keyLevel] or { level = s.keyLevel, total = 0, timed = 0, depleted = 0 }
+			local e = byLvl[s.keyLevel] or { level = s.keyLevel, total = 0, timed = 0, depleted = 0, abandoned = 0 }
 			byLvl[s.keyLevel] = e
 			e.total = e.total + 1
 			if s.result == "W" then
 				timed = timed + 1
 				e.timed = e.timed + 1
 				if s.keyLevel > bestKey then bestKey = s.keyLevel end
+			elseif s.result == "A" then
+				abandoned = abandoned + 1
+				e.abandoned = e.abandoned + 1
 			else
 				depleted = depleted + 1
 				e.depleted = e.depleted + 1
@@ -1057,7 +1068,7 @@ function D.KeyLevelDist(list)
 			if s.pveDeaths ~= nil then
 				sumDeaths = sumDeaths + s.pveDeaths
 				deathN = deathN + 1
-				if s.pveDeaths == 0 then zeroDeath = zeroDeath + 1 end
+				if s.pveDeaths == 0 and s.result ~= "A" then zeroDeath = zeroDeath + 1 end
 			end
 		end
 	end
@@ -1065,7 +1076,7 @@ function D.KeyLevelDist(list)
 	for _, e in pairs(byLvl) do levels[#levels + 1] = e end
 	table.sort(levels, function(a, b) return a.level < b.level end)
 	return {
-		levels = levels, total = total, timed = timed, depleted = depleted,
+		levels = levels, total = total, timed = timed, depleted = depleted, abandoned = abandoned,
 		timedRate = total > 0 and (timed / total) or nil,
 		avgKey = total > 0 and (sumLvl / total) or nil,
 		avgDeaths = deathN > 0 and (sumDeaths / deathN) or nil,
@@ -1151,6 +1162,11 @@ function D.PersonalRecords(list, specName, mode)
 	end
 	for i = #(list or {}), 1, -1 do
 		local s = list[i]
+		-- Abandoned M+ keys are kept completely out of Hall of Fame / personal records
+		-- (they break an active timed streak, without counting as a deplete streak or any record).
+		if s.result == "A" then
+			curWin, curLoss = 0, 0
+		else
 		if s.result == "W" then
 			curWin = curWin + 1
 			curLoss = 0
@@ -1204,6 +1220,7 @@ function D.PersonalRecords(list, specName, mode)
 			if not longKill or s.dur > longKill.dur then longKill = s end
 		end
 		if s.dur and s.dur > 0 and (not longMatch or s.dur > longMatch.dur) then longMatch = s end
+		end
 	end
 	local BRACKET_NAME = {
 		blitz = "Blitz", ["blitz-u"] = "Blitz",

@@ -93,6 +93,64 @@ function ns.UpdateMarker(tex, unit)
 	tex:SetShown(pcall(SetRaidTargetIconTexture, tex, index))
 end
 
+-- Out-of-combat (Sap) indicator: flat square Sap icon with 1px border, shown when a living unit
+-- is not in combat (mainly for Rogues). Secret-safe: uses SetAlphaFromBoolean(inCombat, 0, 1)
+-- if UnitAffectingCombat returns a secret boolean.
+ns.OOC_ICON = [[Interface\Icons\Ability_Sap]]
+
+function ns.CreateOOCIcon(parent, size)
+	local f = CreateFrame("Frame", nil, parent)
+	f:SetSize(size or 20, size or 20)
+	local tex = f:CreateTexture(nil, "ARTWORK")
+	tex:SetAllPoints()
+	tex:SetTexture(ns.OOC_ICON)
+	ns.ZoomIcon(tex)
+	f.tex = tex
+	ns.CreateBackdrop(f, 0)
+	f:Hide()
+	return f
+end
+
+function ns.UpdateOOCIcon(icon, unit, wanted, enemyOnly, playersOnly)
+	if not icon then return end
+	if not (wanted and unit) then
+		icon:Hide()
+		return
+	end
+	local exists = UnitExists(unit)
+	if not issecret(exists) and not exists then
+		icon:Hide()
+		return
+	end
+	local dead = UnitIsDeadOrGhost(unit)
+	if not issecret(dead) and dead then
+		icon:Hide()
+		return
+	end
+	if enemyOnly then
+		local canAttack = UnitCanAttack("player", unit)
+		if not issecret(canAttack) and not canAttack then
+			icon:Hide()
+			return
+		end
+	end
+	if playersOnly then
+		local isP = UnitIsPlayer(unit)
+		if not issecret(isP) and not isP then
+			icon:Hide()
+			return
+		end
+	end
+	local inCombat = UnitAffectingCombat(unit)
+	if issecret(inCombat) then
+		icon:Show()
+		icon:SetAlphaFromBoolean(inCombat, 0, 1)
+	else
+		icon:SetAlpha(1)
+		icon:SetShown(not inCombat)
+	end
+end
+
 ---------------------------------------------------------------------------
 -- Colors
 ---------------------------------------------------------------------------
@@ -103,6 +161,7 @@ local reactionColors = {
 	[7] = CreateColor(0.25, 0.70, 0.30), [8] = CreateColor(0.25, 0.70, 0.30),
 }
 local grey = CreateColor(0.5, 0.5, 0.5)
+local customHealthColor = CreateColor(1, 1, 1)
 
 -- Returns a ColorMixin. Works when the unit's class is a secret value.
 function ns.GetUnitClassColor(unit)
@@ -122,7 +181,8 @@ function ns.GetHealthColor(unit, forceClass)
 			return ns.GetUnitClassColor(unit)
 		end
 		local c = ns.db.colors.health
-		return CreateColor(c[1], c[2], c[3])
+		customHealthColor:SetRGB(c[1], c[2], c[3])
+		return customHealthColor
 	end
 	if not UnitPlayerControlled(unit) and UnitIsTapDenied(unit) then return grey end
 	local reaction = UnitReaction(unit, "player")
@@ -142,37 +202,44 @@ end
 ---------------------------------------------------------------------------
 -- Health text (secret-safe: only format/abbreviate via C APIs, never compare)
 ---------------------------------------------------------------------------
-local abbrevConfigs = {}
+local abbrevOpts = {}
 local ABBREV_SPECS = {
-	-- 1.2M / 990K / 42.5K
+	-- Consistent 1 decimal on every abbreviated tier (1.2B, 15.4M, 1.2M, 993.4K, 42.5K, 850)
 	decimal = {
 		{ breakpoint = 1e9, abbreviation = "B", significandDivisor = 1e8, fractionDivisor = 10, abbreviationIsGlobal = false },
 		{ breakpoint = 1e6, abbreviation = "M", significandDivisor = 1e5, fractionDivisor = 10, abbreviationIsGlobal = false },
-		{ breakpoint = 1e5, abbreviation = "K", significandDivisor = 1e3, fractionDivisor = 1,  abbreviationIsGlobal = false },
 		{ breakpoint = 1e3, abbreviation = "K", significandDivisor = 1e2, fractionDivisor = 10, abbreviationIsGlobal = false },
-		{ breakpoint = 1,   abbreviation = "",  significandDivisor = 1,   fractionDivisor = 1,  abbreviationIsGlobal = false },
-	},
-	-- 1045K / 990K (stays in K up to 10M, then 15.4M on bosses)
-	thousands = {
-		{ breakpoint = 1e9, abbreviation = "B", significandDivisor = 1e8, fractionDivisor = 10, abbreviationIsGlobal = false },
-		{ breakpoint = 1e7, abbreviation = "M", significandDivisor = 1e5, fractionDivisor = 10, abbreviationIsGlobal = false },
-		{ breakpoint = 1e3, abbreviation = "K", significandDivisor = 1e3, fractionDivisor = 1,  abbreviationIsGlobal = false },
 		{ breakpoint = 1,   abbreviation = "",  significandDivisor = 1,   fractionDivisor = 1,  abbreviationIsGlobal = false },
 	},
 }
 
-local function GetAbbrevConfig(precision)
-	if abbrevConfigs[precision] ~= nil then return abbrevConfigs[precision] or nil end
+local function GetAbbrevOptions(precision)
+	if abbrevOpts[precision] ~= nil then return abbrevOpts[precision] or nil end
 	local spec = ABBREV_SPECS[precision]
 	if spec and type(CreateAbbreviateConfig) == "function" then
-		local ok, cfg = pcall(CreateAbbreviateConfig, spec)
-		if ok and cfg then
-			abbrevConfigs[precision] = cfg
-			return cfg
+		local okC, cfg = pcall(CreateAbbreviateConfig, spec)
+		if okC and cfg then
+			-- Midnight 12.x AbbreviateNumbers expects an options table { config = cfg }.
+			-- Probe once on a sample value so we only use the shape this client actually honors.
+			local wrapped = { config = cfg }
+			local okW, resW = pcall(AbbreviateNumbers, 1245678, wrapped)
+			if okW and type(resW) == "string" and resW:find("^%d+[.,]%d[^%d]") then
+				abbrevOpts[precision] = wrapped
+				return wrapped
+			end
+			local okD, resD = pcall(AbbreviateNumbers, 1245678, cfg)
+			if okD and type(resD) == "string" and resD:find("^%d+[.,]%d[^%d]") then
+				abbrevOpts[precision] = cfg
+				return cfg
+			end
 		end
 	end
-	abbrevConfigs[precision] = false
+	abbrevOpts[precision] = false
 	return nil
+end
+
+function ns.ResetHealthAbbrevCache()
+	abbrevOpts = {}
 end
 
 local function FormatCommas(n)
@@ -185,12 +252,20 @@ local function FormatCommas(n)
 	return s
 end
 
--- Formats a health number (including Midnight secret numbers) at the chosen precision:
---   "short"     -> Blizzard default compact (1M, 990K)
---   "decimal"   -> 1 decimal (1.2M, 990K, 42.5K)
---   "thousands" -> thousands up to 10M (1045K, 990K, 15.4M)
---   "exact"     -> exact with commas (990,231)
+local function EnsureOneDecimal(s)
+	if type(s) ~= "string" or issecret(s) then return s end
+	if s:find("[.,]") then return s end
+	return (s:gsub("^(%-?%d+)(%s*[KMB])$", "%1.0%2"))
+end
+
+-- Formats a health number (including Midnight secret numbers) consistently:
+--   "short"   -> whole units via Blizzard default (1M, 993K, 42K, 850)
+--   "decimal" -> 1 decimal on K, M, B (1.2M, 993.4K, 850). Blizzard's AbbreviateNumbers strips
+--                trailing .0 on even values (1M instead of 1.0M), which EnsureOneDecimal restores
+--                for readable numbers; Midnight secret strings cannot be inspected or rewritten.
+--   "exact"   -> full exact number with commas (1,245,678, 993,400, 850)
 function ns.FormatHealthNumber(hp, precision)
+	if precision == "thousands" then precision = "decimal" end
 	if precision == "exact" then
 		if type(BreakUpLargeNumbers) == "function" then
 			local ok, s = pcall(BreakUpLargeNumbers, hp)
@@ -199,24 +274,24 @@ function ns.FormatHealthNumber(hp, precision)
 		if type(hp) == "number" and not issecret(hp) then return FormatCommas(hp) end
 		return AbbreviateNumbers(hp)
 	end
-	if precision == "decimal" or precision == "thousands" then
-		local cfg = GetAbbrevConfig(precision)
-		if cfg then
-			local ok, s = pcall(AbbreviateNumbers, hp, cfg)
-			if ok and s ~= nil then return s end
+	if precision == "decimal" then
+		local opts = GetAbbrevOptions("decimal")
+		if opts then
+			local ok, s = pcall(AbbreviateNumbers, hp, opts)
+			if ok and s ~= nil then return EnsureOneDecimal(s) end
 		end
 		-- Pure-Lua fallback when CreateAbbreviateConfig isn't present (e.g. mock)
 		if type(hp) == "number" and not issecret(hp) then
-			for _, b in ipairs(ABBREV_SPECS[precision]) do
+			for _, b in ipairs(ABBREV_SPECS.decimal) do
 				if hp >= b.breakpoint then
-					local v = math.floor(hp / b.significandDivisor) / b.fractionDivisor
+					local v = math.floor(hp / b.significandDivisor + 0.5) / b.fractionDivisor
 					if b.fractionDivisor > 1 then
 						return string.format("%.1f%s", v, b.abbreviation)
 					end
-					return tostring(math.floor(v)) .. b.abbreviation
+					return tostring(math.floor(v + 0.5)) .. b.abbreviation
 				end
 			end
-			return tostring(math.floor(hp))
+			return tostring(math.floor(hp + 0.5))
 		end
 	end
 	return AbbreviateNumbers(hp)

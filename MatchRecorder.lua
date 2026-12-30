@@ -1169,9 +1169,14 @@ function R.Save(m)
 	if cfg().announce then
 		local link = m.t and string.format(" |Haddon:StinkieUIMH:%d|h|cff%s[View]|r|h", m.t, ns.ACCENT_HEX or "bfcc29") or ""
 		if m.bracket == "mplus" then
-			local timed = m.result == "W"
-				and ("|cff55ff55timed" .. (m.upgrade and m.upgrade > 0 and (" (+" .. m.upgrade .. ")") or "") .. "|r")
-				or "|cffff5555depleted|r"
+			local timed
+			if m.result == "W" then
+				timed = "|cff55ff55timed" .. (m.upgrade and m.upgrade > 0 and (" (+" .. m.upgrade .. ")") or "") .. "|r"
+			elseif m.result == "A" then
+				timed = "|cffffaa44abandoned|r"
+			else
+				timed = "|cffff5555depleted|r"
+			end
 			local dur = m.dur and string.format(", %d:%02d", math.floor(m.dur / 60), m.dur % 60) or ""
 			local delta = ""
 			if m.rating and m.ratingAfter and m.ratingAfter > m.rating then
@@ -1514,6 +1519,84 @@ function R.RecordMPlus(info)
 	return m
 end
 
+-- Checks whether an INSTANCE_ABANDON_VOTE_FINISHED event actually passed.
+-- Failed votes (false) are ignored so active M+ runs keep tracking normally.
+function R.IsAbandonVotePassed(votePassed)
+	if readable(votePassed) and type(votePassed) == "boolean" then
+		return votePassed
+	end
+	if C_PartyInfo and C_PartyInfo.GetInstanceAbandonShutdownTime then
+		local ok, rem = pcall(C_PartyInfo.GetInstanceAbandonShutdownTime)
+		if ok and readable(rem) and type(rem) == "number" and rem > 0 then
+			return true
+		end
+	end
+	return false
+end
+
+-- Records an active Mythic+ run as abandoned (result = "A") when an abandon vote passes.
+-- Captured immediately before party members leave the group/instance; ratingAfter stays nil
+-- so abandoned runs never affect M+ score trend or personal records.
+function R.RecordMPlusAbandoned()
+	local st = pve.mplus
+	if not (st and st.active) then return nil end
+	pve.mplus = nil
+	if not (cfg().enabled and cfg().mplus and cfg().mplusAbandoned) then return nil end
+	local mapID = st.mapID or (C_ChallengeMode and C_ChallengeMode.GetActiveChallengeMapID and C_ChallengeMode.GetActiveChallengeMapID())
+	if not readable(mapID) or mapID == 0 then mapID = nil end
+	local level = st.level
+	if not (mapID or level) then return nil end
+	local mapName, par
+	if mapID and C_ChallengeMode and C_ChallengeMode.GetMapUIInfo then
+		local ok, name, _, timeLimit = pcall(C_ChallengeMode.GetMapUIInfo, mapID)
+		if ok then
+			if readable(name) and name ~= "" then mapName = name end
+			if readable(timeLimit) and timeLimit > 0 then par = timeLimit end
+		end
+	end
+	if not mapName then
+		local instName = GetInstanceInfo and select(1, GetInstanceInfo())
+		mapName = readable(instName) and instName or ("Dungeon " .. tostring(mapID or "?"))
+	end
+	local dur = st.startT and math.max(1, math.floor(GetTime() - st.startT + 0.5)) or nil
+	local deathCount
+	if C_ChallengeMode and C_ChallengeMode.GetDeathCount then
+		local ok, d = pcall(C_ChallengeMode.GetDeathCount)
+		if ok and readable(d) then deathCount = d end
+	end
+	local season
+	if C_MythicPlus and C_MythicPlus.GetCurrentUIDisplaySeason then
+		local ok, s = pcall(C_MythicPlus.GetCurrentUIDisplaySeason)
+		if ok and readable(s) and s > 0 then season = s end
+	end
+	local box = Inbox()
+	local mySpec, myHero = CurrentHeroAndSpec(box.heroNames)
+	local players, guidToIdx, meIdx, petToIdx = CapturePvERoster(mySpec)
+	local m = {
+		t = time(), char = R.MyChar(), bracket = "mplus", map = mapName, mapID = mapID,
+		dur = dur, result = "A",
+		rating = st.scoreBefore, ratingAfter = nil,
+		spec = mySpec, hero = myHero, loadout = MyLoadout(), season = season,
+		me = meIdx, team = 0, keyLevel = level, upgrade = 0, par = par,
+		pveDeaths = deathCount, affixes = st.affixes, players = players,
+	}
+	local ST = Enum and Enum.DamageMeterSessionType
+	R.AttachPvEDamageMeter(m, guidToIdx, st.dmBefore, ST and ST.Overall, petToIdx)
+	if not m.pveDeaths then
+		local sumD = 0
+		for _, p in ipairs(players) do sumD = sumD + (p.deaths or 0) end
+		m.pveDeaths = sumD
+	end
+	R.Save(m)
+	return m
+end
+
+function R.OnMPlusAbandonVoteFinished(votePassed)
+	if not (pve.mplus and pve.mplus.active) then return nil end
+	if not R.IsAbandonVotePassed(votePassed) then return nil end
+	return R.RecordMPlusAbandoned()
+end
+
 function R.OnEncounterStart(encounterID, encounterName, difficultyID, groupSize)
 	if not (cfg().enabled and cfg().raid) then return end
 	local instName, instType, _, _, _, _, _, instID = GetInstanceInfo()
@@ -1658,6 +1741,10 @@ function R:Init()
 			local ok, err = pcall(R.RecordMPlus)
 			if not ok then ns.Error(err) end
 		end)
+	end)
+	ns:On("INSTANCE_ABANDON_VOTE_FINISHED", function(_, votePassed)
+		local ok, err = pcall(R.OnMPlusAbandonVoteFinished, votePassed)
+		if not ok then ns.Error(err) end
 	end)
 	ns:On("ENCOUNTER_START", function(_, id, name, diff, size)
 		local ok, err = pcall(R.OnEncounterStart, id, name, diff, size)

@@ -83,18 +83,26 @@ local function IsFrame(f)
 	return type(f) == "table" and type(f.GetName) == "function" and type(f.AddMessage) == "function"
 end
 
-local function ChatFrames()
-	local list, seen = {}, {}
-	local names = type(CHAT_FRAMES) == "table" and CHAT_FRAMES or {}
-	for _, name in ipairs(names) do
-		local f = _G[name]
-		if IsFrame(f) and not seen[f] then seen[f] = true; list[#list + 1] = f end
+local tickFrames, tickSeen = {}, {}
+local function FillChatFrames(list, seen)
+	wipe(list)
+	wipe(seen)
+	local names = type(CHAT_FRAMES) == "table" and CHAT_FRAMES or nil
+	if names then
+		for i = 1, #names do
+			local f = _G[names[i]]
+			if IsFrame(f) and not seen[f] then seen[f] = true; list[#list + 1] = f end
+		end
 	end
 	for i = 1, (tonumber(NUM_CHAT_WINDOWS) or 10) do
 		local f = _G["ChatFrame" .. i]
 		if IsFrame(f) and not seen[f] then seen[f] = true; list[#list + 1] = f end
 	end
 	return list
+end
+
+local function ChatFrames()
+	return FillChatFrames({}, {})
 end
 CH.ChatFrames = ChatFrames
 
@@ -299,7 +307,11 @@ end
 CH.NoteLevel = NoteLevel
 
 local function NoteUnit(unit)
-	if not UnitExists(unit) or not UnitIsPlayer(unit) then return end
+	if not cfg().senderLevel then return end
+	local exists = UnitExists(unit)
+	if issecret(exists) or not exists then return end
+	local isP = UnitIsPlayer(unit)
+	if issecret(isP) or not isP then return end
 	local name, realm = UnitName(unit)
 	if issecret(name) or issecret(realm) then return end
 	local level = UnitLevel(unit)
@@ -307,6 +319,7 @@ local function NoteUnit(unit)
 end
 
 local function ScanGroup()
+	if not cfg().senderLevel then return end
 	if IsInRaid() then
 		for i = 1, 40 do NoteUnit("raid" .. i) end
 	else
@@ -316,6 +329,7 @@ local function ScanGroup()
 end
 
 local function ScanGuild()
+	if not cfg().senderLevel then return end
 	if not (IsInGuild and IsInGuild()) or type(GetNumGuildMembers) ~= "function" or type(GetGuildRosterInfo) ~= "function" then return end
 	local n = GetNumGuildMembers()
 	if type(n) ~= "number" then return end
@@ -326,6 +340,7 @@ local function ScanGuild()
 end
 
 local function ScanFriends()
+	if not cfg().senderLevel then return end
 	if not (C_FriendList and C_FriendList.GetNumFriends) then return end
 	local n = C_FriendList.GetNumFriends()
 	if type(n) ~= "number" then return end
@@ -1066,18 +1081,21 @@ end
 local function Tick()
 	local c = cfg()
 	local now = GetTime()
-	local frames = ChatFrames()
+	local frames = FillChatFrames(tickFrames, tickSeen)
 	-- docked windows share one dock, so they fade together
 	local dockShown = not c.mouseover
 	if c.mouseover then
 		if GeneralDockManager and Known(GeneralDockManager:IsMouseOver(), false) then dockShown = true end
-		for _, f in ipairs(frames) do
+		for i = 1, #frames do
+			local f = frames[i]
 			if f.isDocked and (Hovered(f) or (showUntil[f] and showUntil[f] > now)) then dockShown = true end
 		end
 		if rawget(_G, "MOVING_CHATFRAME") or ns.unlocked then dockShown = true end
 	end
-	local pulse = 0.25 + 0.25 * math.sin(now * 5)
-	for _, f in ipairs(frames) do
+	local hasFlash = next(flashing) ~= nil
+	local pulse = hasFlash and (0.25 + 0.25 * math.sin(now * 5)) or 0
+	for i = 1, #frames do
+		local f = frames[i]
 		local shown = not c.mouseover
 		if c.mouseover then
 			if f.isDocked then shown = dockShown
@@ -1089,21 +1107,26 @@ local function Tick()
 		if o then
 			local selDefault = (not issecret(SELECTED_CHAT_FRAME) and f == SELECTED_CHAT_FRAME) or false
 			local selected = Known(f:IsShown(), selDefault)
-			o.copy:SetShown(c.copyButton and shown and selected and Hovered(f) or false)
+			local wantCopy = (c.copyButton and shown and selected and Hovered(f)) and true or false
+			if o._copyShown ~= wantCopy then
+				o._copyShown = wantCopy
+				o.copy:SetShown(wantCopy)
+			end
 			if o.tabBg then
 				local tab = o.tab
 				local visible = Known(tab:IsShown(), true)
-				local hover = Known(tab:IsMouseOver(), false)
+				local hover = visible and Known(tab:IsMouseOver(), false) or false
 				local base = selected and 1 or (hover and 1 or c.tabInactiveAlpha)
-				o.tabBg:SetAlpha(visible and a or 0)
-				o.tabBg.fill:SetAlpha(c.tabAlpha)
-				o.tabBg.line:SetShown(selected)
-				if flashing[f] and not selected then
-					o.tabBg.flash:SetAlpha(pulse)
-				else
-					o.tabBg.flash:SetAlpha(0)
+				local bgA = visible and a or 0
+				if o._tabBgA ~= bgA then o._tabBgA = bgA; o.tabBg:SetAlpha(bgA) end
+				if o._tabFillA ~= c.tabAlpha then o._tabFillA = c.tabAlpha; o.tabBg.fill:SetAlpha(c.tabAlpha) end
+				if o._tabSel ~= selected then o._tabSel = selected; o.tabBg.line:SetShown(selected) end
+				local flashA = (flashing[f] and not selected) and pulse or 0
+				if o._tabFlashA ~= flashA then o._tabFlashA = flashA; o.tabBg.flash:SetAlpha(flashA) end
+				if o.tabText then
+					local txtA = visible and a * base or 0
+					if o._tabTxtA ~= txtA then o._tabTxtA = txtA; o.tabText:SetAlpha(txtA) end
 				end
-				if o.tabText then o.tabText:SetAlpha(visible and a * base or 0) end
 			end
 		end
 	end
@@ -1253,8 +1276,10 @@ function CH:Init()
 	end
 	ns:On("UPDATE_CHAT_WINDOWS", function() C_Timer.After(0, CH.SetupAll) end)
 	ns:On("PLAYER_ENTERING_WORLD", function(_, isInitialLogin, isReloadingUi)
-		if not sessionReady then OnFirstEnteringWorld(isInitialLogin and true or false) end
-		C_Timer.After(1, CH.SetupAll)
+		if not sessionReady then
+			OnFirstEnteringWorld(isInitialLogin and true or false)
+			C_Timer.After(1, CH.SetupAll)
+		end
 		ScanGroup()
 	end)
 	ns:On("GROUP_ROSTER_UPDATE", ScanGroup)
@@ -1271,6 +1296,7 @@ function CH:Refresh()
 	ApplyCVars()
 	ApplyClassColors()
 	CH.SetupAll()
+	if cfg().senderLevel then ScanGroup(); ScanGuild(); ScanFriends() end
 	Tick()
 end
 

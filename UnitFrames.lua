@@ -51,7 +51,9 @@ end
 
 function UF.UpdateHealthColor(f)
 	local u = f.unit
-	if UnitIsDeadOrGhost(u) then
+	local dead = UnitIsDeadOrGhost(u)
+	f.wasDead = not ns.issecret(dead) and (dead and true or false) or nil
+	if not ns.issecret(dead) and dead then
 		f.Health:SetStatusBarColor(0.35, 0.35, 0.35)
 		return
 	end
@@ -266,10 +268,33 @@ function UF.UpdateLeader(f)
 	end
 end
 
+local MARKER_POINTS = { TOP = true, BOTTOM = true, LEFT = true, RIGHT = true, CENTER = true }
+function UF.MarkerPoint(cfg)
+	local where = cfg and MARKER_POINTS[cfg.markerAnchor] and cfg.markerAnchor or "TOP"
+	return where, tonumber(cfg and cfg.markerX) or 0, tonumber(cfg and cfg.markerY) or 0
+end
+
 -- Raid target marker (only frames that build one, and only when switched on).
 function UF.UpdateMarker(f)
 	if not f.Marker then return end
 	if f.markerShown then ns.UpdateMarker(f.Marker, f.unit) else f.Marker:Hide() end
+end
+
+local OOC_POINTS = {
+	TOPLEFT = true, TOPRIGHT = true, BOTTOMLEFT = true, BOTTOMRIGHT = true,
+	TOP = true, BOTTOM = true, LEFT = true, RIGHT = true, CENTER = true,
+}
+function UF.OOCIconPoint(cfg)
+	local where = cfg and OOC_POINTS[cfg.oocIconAnchor] and cfg.oocIconAnchor or "TOPRIGHT"
+	return where, tonumber(cfg and cfg.oocIconX) or 0, tonumber(cfg and cfg.oocIconY) or 0
+end
+
+-- Out-of-combat (Sap) indicator: enemy-only on target/focus/targettarget, own combat state on player/pet, always enemy on arena1-3.
+function UF.UpdateOOC(f)
+	if not f.OOCIcon then return end
+	if not f.oocShown then f.OOCIcon:Hide() return end
+	local enemyOnly = f.unit ~= "player" and f.unit ~= "pet" and not (f.unit and f.unit:match("^arena"))
+	ns.UpdateOOCIcon(f.OOCIcon, f.unit, true, enemyOnly, false)
 end
 
 -- Elite / boss star (target and focus): gold for elite and bosses, silver for rares.
@@ -338,6 +363,7 @@ function UF.UpdateAll(f)
 	UF.UpdateLevel(f)
 	UF.UpdateLeader(f)
 	UF.UpdateMarker(f)
+	UF.UpdateOOC(f)
 	if f.PostUpdate then f:PostUpdate() end
 	if f.Auras then ns.SetAuraUnit(f.Auras, f.unit) end
 	if f.CCIcon then ns.SetAuraUnit(f.CCIcon, f.unit) end
@@ -366,7 +392,13 @@ local function OnEvent(f, event, unit)
 	if event == "UNIT_HEALTH" or event == "UNIT_MAXHEALTH" or event == "UNIT_ABSORB_AMOUNT_CHANGED"
 		or event == "UNIT_HEAL_PREDICTION" or event == "UNIT_HEAL_ABSORB_AMOUNT_CHANGED" then -- (raid frames ask for these two)
 		UF.UpdateHealth(f)
-		if event == "UNIT_HEALTH" then UF.UpdateHealthColor(f) end
+		if event == "UNIT_HEALTH" then
+			local dead = UnitIsDeadOrGhost(f.unit)
+			if ns.issecret(dead) or (dead and true or false) ~= f.wasDead then
+				UF.UpdateHealthColor(f)
+				UF.UpdateOOC(f)
+			end
+		end
 	elseif event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" or event == "UNIT_MAXPOWER" or event == "UNIT_DISPLAYPOWER" or event == "UPDATE_SHAPESHIFT_FORM" or event == "PLAYER_SPECIALIZATION_CHANGED" then
 		local snap = event == "UNIT_DISPLAYPOWER" or event == "UPDATE_SHAPESHIFT_FORM" or event == "PLAYER_SPECIALIZATION_CHANGED"
 		if snap and f.unit == "player" then UF.SyncPowerBar(f) end
@@ -385,7 +417,10 @@ local function OnEvent(f, event, unit)
 	elseif event == "UNIT_CONNECTION" or event == "UNIT_FACTION" or event == "UNIT_FLAGS" then
 		UF.UpdateHealthColor(f)
 		UF.UpdateHealth(f)
+		UF.UpdateOOC(f)
 		if event == "UNIT_FACTION" then UF.UpdateDispel(f) end
+	elseif event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
+		UF.UpdateOOC(f)
 	else
 		-- PLAYER_TARGET_CHANGED, PLAYER_FOCUS_CHANGED, UNIT_PET, GROUP_ROSTER_UPDATE, ...
 		SafeUpdateAll(f)
@@ -406,9 +441,12 @@ function UF.RegisterUnitEvents(f)
 		f:RegisterUnitEvent(e, u)
 	end
 	f:RegisterEvent("PARTY_LEADER_CHANGED")
+	f:RegisterEvent("RAID_TARGET_UPDATE")
 	if u == "player" then
 		f:RegisterEvent("UPDATE_SHAPESHIFT_FORM")
 		f:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
+		f:RegisterEvent("PLAYER_REGEN_DISABLED")
+		f:RegisterEvent("PLAYER_REGEN_ENABLED")
 		f:RegisterUnitEvent("UNIT_HEAL_PREDICTION", u)
 		f:RegisterUnitEvent("UNIT_HEAL_ABSORB_AMOUNT_CHANGED", u)
 	end
@@ -766,6 +804,11 @@ function UF:Init()
 		if cfg.enabled then
 			ns.KillBlizzard(blizzardFrames[unit])
 			local f = UF.CreateFrame(unit, "StinkieUI_" .. unit)
+			local mk = f.TextLayer:CreateTexture(nil, "OVERLAY", nil, 7)
+			mk:SetTexture(ns.MARKER_TEXTURE)
+			mk:Hide()
+			f.Marker = mk
+			f.OOCIcon = ns.CreateOOCIcon(f.TextLayer, cfg.oocIconSize or 20)
 			UF.frames[unit] = f
 			ns:RegisterMover(unit, f, unitLabels[unit],
 				function() return cfg.point end,
@@ -828,6 +871,8 @@ function UF:Init()
 	table.insert(ns.lockCallbacks, UF.Preview)
 end
 
+local PREVIEW_MARKERS = { player = 1, target = 8, targettarget = 2, focus = 6, pet = 4 }
+
 function UF:Refresh()
 	for _, unit in ipairs(UF.unitOrder) do
 		local f = UF.frames[unit]
@@ -836,6 +881,39 @@ function UF:Refresh()
 			f:SetScale(ns.db.scale)
 			UF.Layout(f, cfg)
 			ns:ApplyPoint(f, cfg.point)
+			if f.Marker then
+				f.markerShown = cfg.marker and true or false
+				local ms = tonumber(cfg.markerSize) or 18
+				f.Marker:SetSize(ms, ms)
+				local mp, mx, my = UF.MarkerPoint(cfg)
+				f.Marker:ClearAllPoints()
+				f.Marker:SetPoint("CENTER", f, mp, mx, my)
+				if ns.unlocked then
+					if f.markerShown then
+						SetRaidTargetIconTexture(f.Marker, PREVIEW_MARKERS[unit] or 8)
+						f.Marker:Show()
+					else
+						f.Marker:Hide()
+					end
+				elseif not f.markerShown then
+					f.Marker:Hide()
+				end
+			end
+			if f.OOCIcon then
+				f.oocShown = cfg.oocIcon and true or false
+				local osz = tonumber(cfg.oocIconSize) or 20
+				f.OOCIcon:SetSize(osz, osz)
+				local op, ox, oy = UF.OOCIconPoint(cfg)
+				f.OOCIcon:ClearAllPoints()
+				f.OOCIcon:SetPoint("CENTER", f, op, ox, oy)
+				ns.UpdateBackdrop(f.OOCIcon)
+				if ns.unlocked then
+					f.OOCIcon:SetAlpha(1)
+					f.OOCIcon:SetShown(f.oocShown)
+				elseif not f.oocShown then
+					f.OOCIcon:Hide()
+				end
+			end
 			if f.DispelTint or f.DispelBorder then
 				local totalH = cfg.height + (UF.ShouldShowPower(f, cfg) and (cfg.powerHeight + ns.Pixel(f)) or 0)
 				ns.StyleDispel(f.DispelTint, nil, cfg.width, cfg.height, cfg.dispelAlpha, cfg.dispelBorderThickness, cfg.dispelGlow)
@@ -889,7 +967,7 @@ function UF:Refresh()
 	end
 end
 
--- Show placeholder castbars while unlocked so they can be positioned.
+-- Show placeholder castbars and raid icons while unlocked so they can be positioned.
 function UF.Preview(unlocked)
 	local function each(bar)
 		if not bar then return end
@@ -906,9 +984,25 @@ function UF.Preview(unlocked)
 			bar:ForceUpdate()
 		end
 	end
-	for _, f in pairs(UF.frames) do
+	for unit, f in pairs(UF.frames) do
 		each(f.Castbar)
 		UF.UpdateDispel(f)
+		if f.Marker then
+			if unlocked and f.markerShown then
+				SetRaidTargetIconTexture(f.Marker, PREVIEW_MARKERS[unit] or 8)
+				f.Marker:Show()
+			else
+				UF.UpdateMarker(f)
+			end
+		end
+		if f.OOCIcon then
+			if unlocked and f.oocShown then
+				f.OOCIcon:SetAlpha(1)
+				f.OOCIcon:Show()
+			else
+				UF.UpdateOOC(f)
+			end
+		end
 	end
 end
 

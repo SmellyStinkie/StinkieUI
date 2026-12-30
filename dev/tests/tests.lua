@@ -8381,19 +8381,44 @@ do
 	check("ApplyCameraZoom restores original value when set back to 0", cvarVals.cameraDistanceMaxZoomFactor == "1.9")
 	_G.C_CVar = oldCCVar
 
-	-- Skip cinematics & movies
+	-- Skip cinematics / scripted scenes & movies (hold Shift to watch)
 	local oldStopCin, oldMovie, oldShift = _G.StopCinematic, _G.MovieFrame, _G.IsShiftKeyDown
-	local cinStopped, movStopped, shiftHeld = false, false, false
+	local oldInScene, oldCanCancel, oldCancelScene = _G.IsInCinematicScene, _G.CanCancelScene, _G.CancelScene
+	local cinStopped, sceneCanceled, movStopped, movHidden, shiftHeld = false, false, false, false, false
+	local inScene, canCancel = false, false
+	local function flushZeroTimers()
+		for i = #MOCK.timers, 1, -1 do
+			local t = MOCK.timers[i]
+			if t and t.fn then table.remove(MOCK.timers, i); t.fn() end
+		end
+	end
 	_G.StopCinematic = function() cinStopped = true end
-	_G.MovieFrame = { StopMovie = function() movStopped = true end }
+	_G.IsInCinematicScene = function() return inScene end
+	_G.CanCancelScene = function() return canCancel end
+	_G.CancelScene = function() sceneCanceled = true end
+	_G.MovieFrame = { StopMovie = function() movStopped = true end, Hide = function() movHidden = true end }
 	_G.IsShiftKeyDown = function() return shiftHeld end
 	auto.skipCinematics = true
-	check("OnCinematic stops cinematic when enabled", M.OnCinematic() == true and cinStopped == true)
-	check("OnMovie stops movie when enabled", M.OnMovie() == true and movStopped == true)
-	cinStopped, movStopped, shiftHeld = false, false, true
-	check("Shift bypasses skipping cinematics and movies", M.OnCinematic() == false and M.OnMovie() == false and not cinStopped and not movStopped)
+	-- 1) Real cinematic (canBeCancelled=true) calls StopCinematic
+	M.OnCinematic("CINEMATIC_START", true); flushZeroTimers()
+	check("OnCinematic stops real cinematic when enabled", cinStopped == true and not sceneCanceled)
+	-- 2) Scripted scene (canBeCancelled=false, e.g. King's Rest) uses CancelScene, NEVER StopCinematic
+	cinStopped, sceneCanceled, inScene, canCancel = false, false, true, true
+	M.OnCinematic("CINEMATIC_START", false); flushZeroTimers()
+	check("OnCinematic cancels scripted scene via CancelScene instead of StopCinematic",
+		sceneCanceled == true and not cinStopped)
+	-- 3) Uncancellable scene does nothing (never breaks Esc/CinematicFrame)
+	cinStopped, sceneCanceled, inScene, canCancel = false, false, true, false
+	M.OnCinematic("CINEMATIC_START", false); flushZeroTimers()
+	check("OnCinematic leaves uncancellable scene untouched", not cinStopped and not sceneCanceled)
+	-- 4) Movie stops AND hides MovieFrame
+	M.OnMovie(); flushZeroTimers()
+	check("OnMovie stops and hides MovieFrame when enabled", movStopped == true and movHidden == true)
+	cinStopped, sceneCanceled, movStopped, movHidden, shiftHeld = false, false, false, false, true
+	check("Shift bypasses skipping cinematics and movies", M.OnCinematic("CINEMATIC_START", true) == false and M.OnMovie() == false and not cinStopped and not movStopped)
 	auto.skipCinematics = false
 	_G.StopCinematic, _G.MovieFrame, _G.IsShiftKeyDown = oldStopCin, oldMovie, oldShift
+	_G.IsInCinematicScene, _G.CanCancelScene, _G.CancelScene = oldInScene, oldCanCancel, oldCancelScene
 
 	-- Block duels
 	local oldCancelDuel, oldHidePopup = _G.CancelDuel, _G.StaticPopup_Hide
@@ -8497,20 +8522,33 @@ do
 		and rawget(wm, "SUISkin") == nil and rawget(wm, "SUISkinned") == nil)
 	_G.WorldMapFrame = oldMap
 
-	-- Talents & Spellbook (tabs skinned without writing fields to tabs)
-	local oldPS = _G.PlayerSpellsFrame
+	-- Talents & Spellbook (tabs and Hero Talents selection dialog skinned without writing fields)
+	local oldPS, oldHT = _G.PlayerSpellsFrame, _G.HeroTalentsSelectionDialog
 	local ps = MOCK.NewObj("Frame", "PlayerSpellsFrame", UIParent)
 	ps.NineSlice = MOCK.NewObj("Frame", nil, ps)
 	local t1 = MOCK.NewObj("Button", nil, ps)
 	t1.Left = t1:CreateTexture(nil, "BACKGROUND")
 	ps.TabSystem = { tabs = { t1 } }
-	_G.PlayerSpellsFrame = ps
-	check("Talents & Spellbook skin styles frame and tabs without writing fields to Blizzard frames",
+	local ht = MOCK.NewObj("Frame", "HeroTalentsSelectionDialog", UIParent)
+	ht.Border = MOCK.NewObj("Frame", nil, ht)
+	ht.Border.Bg = ht.Border:CreateTexture(nil, "BACKGROUND")
+	ht.Border.TopEdge = ht.Border:CreateTexture(nil, "BORDER")
+	ht.Border.GetRegions = function() return ht.Border.Bg, ht.Border.TopEdge end
+	ht.TopLeftCorner = ht:CreateTexture(nil, "BORDER")
+	_G.PlayerSpellsFrame, _G.HeroTalentsSelectionDialog = ps, ht
+	check("Talents & Spellbook skin styles frame, tabs and HeroTalentsSelectionDialog without writing fields to Blizzard frames",
 		SK.SkinWindow(FindDef("talents")) == true
 		and ps.NineSlice._alpha == 0 and t1.Left._alpha == 0
 		and SK.GetBackdrop(ps) ~= nil
-		and rawget(ps, "SUISkin") == nil and rawget(t1, "SUIFlat") == nil)
-	_G.PlayerSpellsFrame = oldPS
+		and rawget(ps, "SUISkin") == nil and rawget(t1, "SUIFlat") == nil
+		and ht.Border._alpha == 0 and ht.Border.Bg._alpha == 0 and ht.Border.TopEdge._alpha == 0
+		and ht.TopLeftCorner._alpha == 0
+		and SK.GetBackdrop(ht) ~= nil and SK.GetBackdrop(ht).line ~= nil
+		and rawget(ht, "SUISkin") == nil and rawget(ht, "SUISkinned") == nil)
+	-- KeepHidden prevents Blizzard from restoring Border alpha on later opens
+	ht.Border:SetAlpha(1)
+	check("HeroTalentsSelectionDialog Border stays hidden when Blizzard tries to restore alpha", ht.Border._alpha == 0)
+	_G.PlayerSpellsFrame, _G.HeroTalentsSelectionDialog = oldPS, oldHT
 
 	-- Professions Book (K window) covered alongside ProfessionsFrame, with cards + custom primary icons & empty placeholder
 	local oldPB, oldP1, oldP2, oldS1 = _G.ProfessionsBookFrame, _G.PrimaryProfession1, _G.PrimaryProfession2, _G.SecondaryProfession1
@@ -9682,24 +9720,66 @@ do
 		nc.showLevel, nc.showLevelNPCOnly = oldSL, oldNPC
 	end
 
-	-- Health text number precision options (1M / 1.2M / 1045K / 990,231)
+	-- Health text number precision options (1M / 1.2M / 1,245,678)
 	do
-		check("FormatHealthNumber decimal shows 1 decimal on M and small K, whole K above 100K",
-			ns.FormatHealthNumber(1250000, "decimal") == "1.2M"
-			and ns.FormatHealthNumber(990231, "decimal") == "990K"
-			and ns.FormatHealthNumber(42500, "decimal") == "42.5K")
-		check("FormatHealthNumber thousands keeps K up to 10M and uses 1-decimal M on bosses",
-			ns.FormatHealthNumber(1045231, "thousands") == "1045K"
-			and ns.FormatHealthNumber(990231, "thousands") == "990K"
-			and ns.FormatHealthNumber(15430000, "thousands") == "15.4M")
+		check("FormatHealthNumber decimal shows consistent 1 decimal across B, M, and K including .0",
+			ns.FormatHealthNumber(1000000, "decimal") == "1.0M"
+			and ns.FormatHealthNumber(1040000, "decimal") == "1.0M"
+			and ns.FormatHealthNumber(1245678, "decimal") == "1.2M"
+			and ns.FormatHealthNumber(1290000, "decimal") == "1.3M"
+			and ns.FormatHealthNumber(993000, "decimal") == "993.0K"
+			and ns.FormatHealthNumber(993400, "decimal") == "993.4K"
+			and ns.FormatHealthNumber(42500, "decimal") == "42.5K"
+			and ns.FormatHealthNumber(850, "decimal") == "850")
+		check("FormatHealthNumber maps legacy thousands setting cleanly to decimal",
+			ns.FormatHealthNumber(1245678, "thousands") == "1.2M"
+			and ns.FormatHealthNumber(993400, "thousands") == "993.4K")
 		check("FormatHealthNumber exact formats full number with commas",
 			ns.FormatHealthNumber(990231, "exact") == "990,231"
-			and ns.FormatHealthNumber(1045231, "exact") == "1,045,231")
+			and ns.FormatHealthNumber(1245678, "exact") == "1,245,678")
+		-- Verify Midnight 12.x options table { config = CreateAbbreviateConfig(spec) } path
+		local oldCAC, oldAN = _G.CreateAbbreviateConfig, _G.AbbreviateNumbers
+		local seenWrapped = false
+		_G.CreateAbbreviateConfig = function(spec) return { _spec = spec } end
+		_G.AbbreviateNumbers = function(val, opts)
+			if type(opts) == "table" and type(opts.config) == "table" and type(opts.config._spec) == "table" then
+				seenWrapped = true
+				for _, b in ipairs(opts.config._spec) do
+					if val >= b.breakpoint then
+						local v = math.floor(val / b.significandDivisor + 0.5) / b.fractionDivisor
+						return b.fractionDivisor > 1 and string.format("%.1f%s", v, b.abbreviation) or (tostring(math.floor(v + 0.5)) .. b.abbreviation)
+					end
+				end
+			end
+			return oldAN(val)
+		end
+		ns.ResetHealthAbbrevCache()
+		check("FormatHealthNumber passes { config = cfg } options table to AbbreviateNumbers and keeps .0 on even values",
+			ns.FormatHealthNumber(993400, "decimal") == "993.4K"
+			and ns.FormatHealthNumber(1000000, "decimal") == "1.0M"
+			and seenWrapped == true)
+		-- Verify secret values pass straight through without touching the returned secret string,
+		-- and comma-decimal locales ("1,2M") still honor the options table probe.
+		local secretOut = { __secret = true }
+		_G.AbbreviateNumbers = function(val, opts)
+			if type(opts) == "table" and type(opts.config) == "table" then
+				if val == 1245678 then return "1,2M" end
+				if issecretvalue(val) then return secretOut end
+				return "1M"
+			end
+			return oldAN(val)
+		end
+		ns.ResetHealthAbbrevCache()
+		check("FormatHealthNumber honors comma-decimal locales and passes secret strings through untouched",
+			ns.FormatHealthNumber(1000000, "decimal") == "1.0M"
+			and ns.FormatHealthNumber({ __secret = true }, "decimal") == secretOut)
+		_G.CreateAbbreviateConfig, _G.AbbreviateNumbers = oldCAC, oldAN
+		ns.ResetHealthAbbrevCache()
 		local oldUH = UnitHealth
-		UnitHealth = function() return 990231 end
+		UnitHealth = function() return 993400 end
 		check("FormatHealth passes precision through for current and both modes",
-			ns.FormatHealth("player", "current", "exact") == "990,231"
-			and ns.FormatHealth("player", "both", "thousands"):find("990K", 1, true) ~= nil)
+			ns.FormatHealth("player", "current", "exact") == "993,400"
+			and ns.FormatHealth("player", "both", "decimal"):find("993.4K", 1, true) ~= nil)
 		UnitHealth = oldUH
 	end
 
@@ -9829,11 +9909,1421 @@ do
 		ns.RefreshDispelFilters(true)
 		SlashCmdList.STINKIEUI("dispel")
 	end
+
+	-- M+ side tooltip ++ / +++ chest upgrade indicators
+	do
+		local TT = ns.Tooltip
+		check("KeystoneUpgrades computes +3, +2, +1, and overtime from duration vs par timer",
+			TT.KeystoneUpgrades(1080, 1800) == 3
+			and TT.KeystoneUpgrades(1440, 1800) == 2
+			and TT.KeystoneUpgrades(1790, 1800) == 1
+			and TT.KeystoneUpgrades(1850, 1800) == 0)
+		check("FormatRunRight formats +, ++, +++ and depleted keys",
+			TT.FormatRunRight(17, true, 1):find("+17", 1, true) ~= nil and TT.FormatRunRight(17, true, 1):find("++", 1, true) == nil
+			and TT.FormatRunRight(17, true, 2):find("++17", 1, true) ~= nil and TT.FormatRunRight(17, true, 2):find("+++", 1, true) == nil
+			and TT.FormatRunRight(17, true, 3):find("+++17", 1, true) ~= nil
+			and TT.FormatRunRight(17, false, 3):find("+17", 1, true) ~= nil and TT.FormatRunRight(17, false, 3):find("(dep)", 1, true) ~= nil)
+
+		local oldPI, oldMP, oldCM2 = rawget(_G, "C_PlayerInfo"), rawget(_G, "C_MythicPlus"), rawget(_G, "C_ChallengeMode")
+		rawset(_G, "C_PlayerInfo", {
+			GetPlayerMythicPlusRatingSummary = function()
+				return {
+					currentSeasonScore = 3520,
+					runs = {
+						{ challengeModeID = 9001, bestRunLevel = 18, finishedSuccess = true, mapScore = 450 },
+						{ challengeModeID = 9002, bestRunLevel = 17, finishedSuccess = true, mapScore = 440 },
+						{ challengeModeID = 9003, bestRunLevel = 16, finishedSuccess = true, mapScore = 420 },
+					},
+				}
+			end,
+		})
+		rawset(_G, "C_ChallengeMode", {
+			GetMapUIInfo = function(id)
+				local names = { [9001] = "Test Dungeon A", [9002] = "Test Dungeon B", [9003] = "Test Dungeon C" }
+				return names[id], id, 1800
+			end,
+			GetMapTable = function() return { 9001, 9002, 9003 } end,
+		})
+		rawset(_G, "C_MythicPlus", {
+			GetSeasonBestForMap = function(id)
+				if id == 9001 then return { level = 18, durationSec = 1000 } end -- +++
+				if id == 9002 then return { level = 17, durationSec = 1350 } end -- ++
+				if id == 9003 then return { level = 16, durationSec = 1700 } end -- +
+			end,
+		})
+		local data = TT.BuildPlayerMPlus("player")
+		check("BuildPlayerMPlus attaches +3 / +2 / +1 upgrades for player season best runs",
+			data and #data.runs == 3
+			and data.runs[1].upgrades == 3
+			and data.runs[2].upgrades == 2
+			and data.runs[3].upgrades == 1)
+		local fakeTT = MOCK.NewObj("GameTooltip", nil, UIParent)
+		TT.ShowSelfMPlusSide(fakeTT, { fullName = "Test Dungeon B" })
+		check("ShowSelfMPlusSide displays +++18, ++17, +16 on side tooltip rows",
+			TT.selfMPlusTip and TT.selfMPlusTip.rows[1].val:GetText():find("+++18", 1, true) ~= nil
+			and TT.selfMPlusTip.rows[2].val:GetText():find("++17", 1, true) ~= nil
+			and TT.selfMPlusTip.rows[3].val:GetText():find("+16", 1, true) ~= nil
+			and TT.selfMPlusTip.rows[3].val:GetText():find("++", 1, true) == nil)
+		TT.HideSelfMPlusSide()
+		rawset(_G, "C_PlayerInfo", oldPI)
+		rawset(_G, "C_MythicPlus", oldMP)
+		rawset(_G, "C_ChallengeMode", oldCM2)
+	end
+
+	-- Nameplate raid marker drops down when healer and spec icons are hidden
+	do
+		local NP = ns.Nameplates
+		local plate = MOCK.NewObj("Frame", nil, UIParent)
+		local oldGet = C_NamePlate.GetNamePlateForUnit
+		rawset(C_NamePlate, "GetNamePlateForUnit", function(u) if u == "nameplate99" then return plate end end)
+		NP.SetupPlate("nameplate99")
+		local pf = plate.SUIFrame
+		check("Nameplate marker test plate built", pf ~= nil)
+		local mRel, mY
+		local oldSet = pf.Marker.SetPoint
+		pf.Marker.SetPoint = function(_, _, rel, _, _, y) mRel, mY = rel, y end
+		pf.slotRel, pf.slotBaseY = pf.HealthFrame, 28
+		pf.markerFriendly, pf.markerNameInBar, pf.markerFontSize = false, true, 10
+		pf.specCentered, pf.crossAbove = true, true
+
+		-- 1) Both spec + healer shown: marker sits above Healer
+		pf.SpecIcon:Show(); pf.Healer:Show(); pf.SecretRoles:Hide()
+		pf.markerRel, pf.markerY = nil, nil
+		NP.PlaceMarker(pf)
+		check("Nameplate marker stacks above Healer when both healer and spec icons show",
+			mRel == pf.Healer and mY == 2)
+
+		-- 2) Only centered spec shown (DPS player): marker drops down onto SpecIcon
+		pf.Healer:Hide(); pf.SpecIcon:Show()
+		NP.PlaceMarker(pf)
+		check("Nameplate marker drops to SpecIcon when healer icon is hidden",
+			mRel == pf.SpecIcon and mY == 2)
+
+		-- 3) Neither healer nor spec shown (mob): marker drops right above the bar (no aura-row gap)
+		pf.SpecIcon:Hide(); pf.Healer:Hide(); pf.SecretRoles:Hide()
+		NP.PlaceMarker(pf)
+		check("Nameplate marker drops right above mob bar when neither healer nor spec icon shows",
+			mRel == pf.HealthFrame and mY == 3 + NP.BorderReach(pf))
+
+		-- 4) Secret healer role shown (arena/BG): marker stays above Healer
+		pf.SecretRoles:Show()
+		NP.PlaceMarker(pf)
+		check("Nameplate marker stays above Healer when SecretRoles is active",
+			mRel == pf.Healer and mY == 2)
+
+		pf.Marker.SetPoint = oldSet
+		rawset(C_NamePlate, "GetNamePlateForUnit", oldGet)
+	end
+
+	-- Raid target marker option on Unit Frames (player, target, focus, etc.)
+	do
+		local UF = ns.UF
+		local tf = UF.frames.target
+		local tc = ns.db.units.target
+		check("Unit frame has Marker texture and defaults to off",
+			tf and tf.Marker ~= nil and tc.marker == false and tc.markerSize == 18 and tc.markerAnchor == "TOP")
+		local oldM, oldS, oldA, oldX, oldY = tc.marker, tc.markerSize, tc.markerAnchor, tc.markerX, tc.markerY
+		local oldIdx, oldTex, oldUE = GetRaidTargetIndex, SetRaidTargetIconTexture, UnitExists
+		local gotIdx
+		UnitExists = function() return true end
+		GetRaidTargetIndex = function() return 8 end
+		SetRaidTargetIconTexture = function(_, i) gotIdx = i end
+		local p, rel, rp, x, y
+		local oldSP = tf.Marker.SetPoint
+		tf.Marker.SetPoint = function(_, a1, a2, a3, a4, a5) p, rel, rp, x, y = a1, a2, a3, a4, a5 end
+		tc.marker, tc.markerSize, tc.markerAnchor, tc.markerX, tc.markerY = true, 26, "LEFT", -6, 4
+		UF:Refresh()
+		tf.Marker.SetPoint = oldSP
+		check("Target frame raid icon applies size, anchor, offsets and shows when marked",
+			tf.Marker:IsShown() and gotIdx == 8 and tf.Marker:GetWidth() == 26
+			and p == "CENTER" and rel == tf and rp == "LEFT" and x == -6 and y == 4)
+		tc.marker = false
+		UF:Refresh()
+		check("Target frame raid icon hides when disabled", not tf.Marker:IsShown())
+		tc.marker, tc.markerSize, tc.markerAnchor, tc.markerX, tc.markerY = oldM, oldS, oldA, oldX, oldY
+		GetRaidTargetIndex, SetRaidTargetIconTexture, UnitExists = oldIdx, oldTex, oldUE
+		UF:Refresh()
+	end
+
+	-- Achievement & Alert Toast skins, previews, and auto-screenshot
+	do
+		local SK, sc = ns.Skins, ns.db.skins
+		check("Toast skin defaults: toasts on, larger default scale, auto-screenshot off",
+			sc.achievementToasts == true and sc.otherToasts == true and sc.toastScale == 1.25
+			and sc.achievementScreenshot == false and sc.achievementScreenshotFoSOnly == false)
+
+		local oldCat, oldCatInfo, oldAch = _G.GetAchievementCategory, _G.GetCategoryInfo, _G.GetAchievementInfo
+		_G.GetAchievementCategory = function(id) return id == 9901 and 15270 or 95 end
+		_G.GetCategoryInfo = function(cat) return "PvP", cat == 15270 and 81 or -1 end
+		check("IsFeatOfStrength detects FoS category 15270 and 0-point fallback",
+			SK.IsFeatOfStrength(9901, 0) == true and SK.IsFeatOfStrength(9902, 10) == false and SK.IsFeatOfStrength(9902, 0) == true)
+
+		-- Preview toasts build and display cleanly for all 6 types (FoS uses crest icon, Loot is subdued)
+		local p1 = SK.PreviewToast("achievement")
+		check("PreviewToast achievement", p1 and p1.card.kicker:GetText() == "ACHIEVEMENT EARNED" and p1.card.badgeText:GetText() == "25" and p1.card.expandHolder:IsShown())
+		local p2 = SK.PreviewToast("fos")
+		check("PreviewToast fos uses FoS crest icon instead of text",
+			p2 and p2.card.kicker:GetText() == "FEAT OF STRENGTH" and p2.card.badgeIcon:IsShown() and not p2.card.badgeText:IsShown())
+		local p3 = SK.PreviewToast("guild")
+		check("PreviewToast guild", p3 and p3.card.kicker:GetText() == "GUILD ACHIEVEMENT")
+		local p4 = SK.PreviewToast("loot")
+		check("PreviewToast loot is subdued (no expanding glow wave)",
+			p4 and p4.card.kicker:GetText() == "YOU RECEIVED LOOT" and not p4.card.expandHolder:IsShown())
+		local p5 = SK.PreviewToast("mount")
+		check("PreviewToast mount is subdued like loot",
+			p5 and p5.card.kicker:GetText() == "NEW MOUNT COLLECTED" and not p5.card.expandHolder:IsShown())
+		for _, p in ipairs({ p1, p2, p3, p4, p5 }) do
+			if p and p:IsShown() and p:GetScript("OnClick") then p:GetScript("OnClick")(p) end
+		end
+
+		-- SkinAchievementToast uses weak-keyed table (zero fields written onto Blizzard frame)
+		local fakeAlert = MOCK.NewObj("Button", nil, UIParent)
+		fakeAlert.Background = fakeAlert:CreateTexture()
+		fakeAlert.Icon = { Texture = fakeAlert:CreateTexture(), Overlay = fakeAlert:CreateTexture() }
+		fakeAlert.Shield = { Icon = fakeAlert:CreateTexture(), Points = fakeAlert:CreateFontString() }
+		fakeAlert.Unlocked = fakeAlert:CreateFontString()
+		fakeAlert.Name = fakeAlert:CreateFontString()
+		fakeAlert.GuildName = fakeAlert:CreateFontString()
+		_G.GetAchievementInfo = function()
+			return 9901, "Gladiator: Midnight Season 2", 0, true, 12, 30, 26, "Win 50 games", 0, 135884, "Reward: Title", false
+		end
+		SK.SkinAchievementToast(fakeAlert, 9901, false)
+		check("SkinAchievementToast hides Blizzard background without writing fields onto alert frame",
+			fakeAlert.Background:GetAlpha() == 0 and fakeAlert.SUISkin == nil and fakeAlert.SUICard == nil)
+
+		-- Auto-screenshot obeys off default, FoS-only filter, alreadyEarned guard, and debounce
+		local shots = 0
+		local oldShot = _G.Screenshot
+		_G.Screenshot = function() shots = shots + 1 end
+		check("Auto-screenshot does nothing when disabled", SK.OnAchievementEarned(9901, false) == false)
+		sc.achievementScreenshot = true
+		check("Auto-screenshot skips alreadyEarned achievements", SK.OnAchievementEarned(9901, true) == false)
+		sc.achievementScreenshotFoSOnly = true
+		_G.GetAchievementInfo = function() return 9902, "Normal Ach", 10 end
+		check("Auto-screenshot FoS-only skips regular achievements", SK.OnAchievementEarned(9902, false) == false)
+		_G.GetAchievementInfo = function() return 9901, "FoS Ach", 0 end
+		MOCK.time = MOCK.time + 10
+		check("Auto-screenshot triggers on FoS and debounces immediate duplicates",
+			SK.OnAchievementEarned(9901, false) == true and SK.OnAchievementEarned(9901, false) == false)
+		-- Flush delayed screenshot timer
+		for i = #MOCK.timers, 1, -1 do
+			local t = MOCK.timers[i]
+			if t and t.fn then table.remove(MOCK.timers, i); t.fn() end
+		end
+		check("Auto-screenshot fires Screenshot() after toast appears", shots == 1, shots)
+		sc.achievementScreenshot, sc.achievementScreenshotFoSOnly = false, false
+		_G.Screenshot, _G.GetAchievementCategory, _G.GetCategoryInfo, _G.GetAchievementInfo = oldShot, oldCat, oldCatInfo, oldAch
+
+		-- Custom toast mover & AlertFrame anchoring
+		check("Toast mover registered and off by default",
+			SK.toastAnchor ~= nil and ns.movers.toasts ~= nil and sc.toastMove == false and SK.toastAnchor.SUIActive == false)
+		local oldAF = _G.AlertFrame
+		local afPt, afRel
+		local fakeAF = MOCK.NewObj("Frame", nil, UIParent)
+		fakeAF.UpdateAnchors = function() end
+		fakeAF.SetPoint = function(_, pt, rel) afPt, afRel = pt, rel end
+		_G.AlertFrame = fakeAF
+		sc.toastMove, sc.toastGrowth = true, "DOWN"
+		SK:Refresh()
+		check("Enabling toastMove activates mover and anchors AlertFrame to toastAnchor",
+			SK.toastAnchor.SUIActive == true and afRel == SK.toastAnchor and afPt == "TOP")
+		local pm = SK.PreviewToast("achievement")
+		check("PreviewToast anchors onto toastAnchor when toastMove is on", pm and pm:IsShown())
+		if pm and pm:GetScript("OnClick") then pm:GetScript("OnClick")(pm) end
+		sc.toastMove, sc.toastGrowth = false, "UP"
+		_G.AlertFrame = oldAF
+		SK:Refresh()
+		check("Disabling toastMove deactivates mover", SK.toastAnchor.SUIActive == false)
+		-- Moving via SetMoverPoint automatically enables toastMove so preview toasts follow immediately
+		ns:SetMoverPoint("toasts", { "TOP", 0, -180 })
+		check("SetMoverPoint on toasts auto-enables toastMove and updates toastPoint",
+			sc.toastMove == true and sc.toastPoint[1] == "TOP" and sc.toastPoint[3] == -180 and SK.toastAnchor.SUIActive == true)
+		sc.toastMove, sc.toastPoint = false, { "BOTTOM", 0, 145 }
+		SK:Refresh()
+
+		-- ReadyCheckFrame centers title, text, and Ready/Not Ready buttons when portrait is hidden
+		local oldRC, oldLF, oldTxt, oldYes, oldNo, oldPort =
+			_G.ReadyCheckFrame, _G.ReadyCheckListenerFrame, _G.ReadyCheckFrameText,
+			_G.ReadyCheckFrameYesButton, _G.ReadyCheckFrameNoButton, _G.ReadyCheckPortrait
+		local rc = MOCK.NewObj("Frame", "ReadyCheckFrame", UIParent)
+		local lf = MOCK.NewObj("Frame", "ReadyCheckListenerFrame", rc)
+		lf.TitleContainer = MOCK.NewObj("Frame", nil, lf)
+		local rTxt = MOCK.NewObj("FontString", "ReadyCheckFrameText", lf)
+		local rYes = MOCK.NewObj("Button", "ReadyCheckFrameYesButton", lf)
+		local rNo = MOCK.NewObj("Button", "ReadyCheckFrameNoButton", lf)
+		local rPort = MOCK.NewObj("Texture", "ReadyCheckPortrait", lf)
+		local pts = {}
+		local function rec(obj, k)
+			obj.SetPoint = function(_, p, rel, rp, x, y) pts[k] = { p, rel, rp, x, y } end
+		end
+		rec(rTxt, "txt"); rec(rYes, "yes"); rec(rNo, "no")
+		_G.ReadyCheckFrame, _G.ReadyCheckListenerFrame, _G.ReadyCheckFrameText,
+			_G.ReadyCheckFrameYesButton, _G.ReadyCheckFrameNoButton, _G.ReadyCheckPortrait = rc, lf, rTxt, rYes, rNo, rPort
+		SK.SkinWindow({ key = "popups", frame = "ReadyCheckFrame", safe = true, kind = "popup" })
+		check("ReadyCheckFrame centers text and Ready/Not Ready buttons symmetrically",
+			pts.txt and pts.txt[1] == "TOP" and pts.txt[4] == 0
+			and pts.yes and pts.yes[1] == "BOTTOMRIGHT" and pts.yes[4] == -6
+			and pts.no and pts.no[1] == "BOTTOMLEFT" and pts.no[4] == 6)
+		_G.ReadyCheckFrame, _G.ReadyCheckListenerFrame, _G.ReadyCheckFrameText,
+			_G.ReadyCheckFrameYesButton, _G.ReadyCheckFrameNoButton, _G.ReadyCheckPortrait = oldRC, oldLF, oldTxt, oldYes, oldNo, oldPort
+	end
 	MOCK.instanceType = oldInst
 	GetInstanceInfo = oldGetInst
 	rawset(_G, "GetDungeonDifficultyID", oldGetDD)
 	rawset(_G, "C_ChallengeMode", oldCM)
 	flushErrors("M+ teleporter & CombatLog fixes")
+end
+
+-- Flat Stinkie tooltip skin (hides Blizzard NineSlice, 1px border backdrop in weak-keyed table,
+-- leaves embedded tooltips unboxed, skins GameTooltipStatusBar flat while keeping proportions)
+(function()
+	local T = ns.Tooltip
+	local tc = ns.db.tooltip
+	check("Tooltip flat skin defaults on with 0.96 background opacity",
+		ns.defaults.tooltip.skin == true and ns.defaults.tooltip.bgAlpha == 0.96)
+	local fakeTip = MOCK.NewObj("Frame", nil, UIParent)
+	fakeTip.NineSlice = MOCK.NewObj("Frame", nil, fakeTip)
+	fakeTip:SetFrameLevel(10)
+	T.SkinTooltip(fakeTip)
+	local ts = T.GetTipSkin(fakeTip)
+	check("SkinTooltip hides NineSlice, creates flat 1px backdrop behind tooltip, writes zero fields on tooltip",
+		fakeTip.NineSlice:GetAlpha() == 0 and ts ~= nil and ts:IsShown()
+		and ts.SUIBorder ~= nil and fakeTip.SUIBorder == nil and fakeTip.SUISkin == nil
+		and ts:GetFrameLevel() == 9)
+	T.SkinTooltip(fakeTip, true)
+	check("SkinTooltip hides backdrop for embedded tooltips", not ts:IsShown())
+	T.SkinTooltip(fakeTip, false)
+	check("SkinTooltip re-shows backdrop for non-embedded tooltips", ts:IsShown())
+	tc.bgAlpha = 0.70
+	local bgAlphaSet
+	local oldBgCT = ts.bg.SetColorTexture
+	ts.bg.SetColorTexture = function(self, r, g, b, a) bgAlphaSet = a; return oldBgCT(self, r, g, b, a) end
+	T.SkinTooltip(fakeTip)
+	ts.bg.SetColorTexture = oldBgCT
+	check("Tooltip background opacity option updates backdrop alpha live", bgAlphaSet == 0.70)
+	tc.bgAlpha = 0.96
+	tc.skin = false
+	T.SkinTooltip(fakeTip)
+	check("Disabling tooltip flat look restores NineSlice alpha and hides custom backdrop",
+		fakeTip.NineSlice:GetAlpha() == 1 and not ts:IsShown())
+	tc.skin = true
+
+	local oldBar = _G.GameTooltipStatusBar
+	local fakeBar = MOCK.NewObj("StatusBar", "GameTooltipStatusBar", UIParent)
+	local setTex, barH, barPts = nil, 8, {}
+	fakeBar:SetFrameLevel(12)
+	fakeBar.GetHeight = function() return barH end
+	fakeBar.SetHeight = function(_, h) barH = h end
+	fakeBar.GetStatusBarTexture = function() return { GetTexture = function() return "Interface\\TargetingFrame\\UI-StatusBar" end } end
+	fakeBar.SetStatusBarTexture = function(_, tex) setTex = tex end
+	fakeBar.ClearAllPoints = function() barPts = {} end
+	fakeBar.SetPoint = function(_, p, rel, rp, x, y) barPts[#barPts + 1] = { p, rel, rp, x, y } end
+	fakeBar.GetNumPoints = function() return 1 end
+	fakeBar.GetPoint = function() return "TOPLEFT", GameTooltip, "BOTTOMLEFT", 2, -1 end
+	_G.GameTooltipStatusBar = fakeBar
+	T.SkinStatusBar()
+	local bs = T.GetBarSkin()
+	check("SkinStatusBar applies flat texture, thinner height (5px), exact tooltip width anchors, and 1px backdrop",
+		setTex == ns.TEXTURE and barH == 5 and #barPts == 2
+		and barPts[1][1] == "TOPLEFT" and barPts[2][1] == "TOPRIGHT"
+		and bs ~= nil and bs:IsShown() and bs.SUIBorder ~= nil
+		and bs:GetFrameLevel() == 11 and fakeBar.SUIBorder == nil)
+	tc.skin = false
+	T.SkinStatusBar()
+	check("Disabling tooltip flat look restores original health bar texture, height, points, and hides backdrop",
+		setTex == "Interface\\TargetingFrame\\UI-StatusBar" and barH == 8 and #barPts == 1 and not bs:IsShown())
+	tc.skin = true
+	_G.GameTooltipStatusBar = oldBar
+	flushErrors("Flat tooltip skin")
+end)()
+
+-- Perf & bug audit: idle event gating, castbar OnUpdate sleep, secret nameplate level, toast anim stop
+do
+	check("BGEnemies unregisters combat/unit events outside battlegrounds",
+		ns.BGEnemies and ns.BGEnemies.activeEv and not ns.BGEnemies.activeEv.listening)
+	check("Arena unregisters UNIT_TARGET outside arenas",
+		ns.Arena and ns.Arena.targetEv and not ns.Arena.targetEv.listening)
+	check("Cooldowns unregisters combat/bag events when all custom bars are disabled",
+		ns.Cooldowns and ns.Cooldowns.updateEv and not ns.Cooldowns.updateEv.listening
+		and ns.Cooldowns.rebuildEv and not ns.Cooldowns.rebuildEv.listening)
+	-- Castbar only runs OnUpdate during interrupted/failed holdTime fade, never while casting
+	local cb = ns.CreateCastbar(UIParent)
+	check("Castbar starts with no OnUpdate script attached", cb:GetScript("OnUpdate") == nil)
+	cb.unit = "target"
+	local oldCast = UnitCastingInfo
+	UnitCastingInfo = function() return "Shadow Bolt", "Shadow Bolt", 0, 0, 0, false, 1, false, 0, 1 end
+	cb:GetScript("OnEvent")(cb, "UNIT_SPELLCAST_START", "target")
+	check("Castbar has no OnUpdate while actively casting", cb:IsShown() and cb:GetScript("OnUpdate") == nil)
+	cb:GetScript("OnEvent")(cb, "UNIT_SPELLCAST_INTERRUPTED", "target", nil, nil, nil, 1)
+	check("Castbar attaches OnUpdate during interrupt fade", cb:GetScript("OnUpdate") ~= nil)
+	cb:GetScript("OnUpdate")(cb, 1.0)
+	check("Castbar detaches OnUpdate once fade finishes", not cb:IsShown() and cb:GetScript("OnUpdate") == nil)
+	UnitCastingInfo = oldCast
+
+	-- Nameplate UpdateName safely handles secret UnitLevel without throwing
+	local NP = ns.Nameplates
+	local plate = MOCK.NewObj("Frame", nil, UIParent)
+	local oldGet, oldUL, oldUIP, oldUCA = C_NamePlate.GetNamePlateForUnit, UnitLevel, UnitIsPlayer, UnitCanAttack
+	local oldSL = ns.db.nameplates.showLevel
+	ns.db.nameplates.showLevel = true
+	rawset(C_NamePlate, "GetNamePlateForUnit", function(u) if u == "nameplate88" then return plate end end)
+	UnitCanAttack = function() return true end
+	UnitIsPlayer = function() return false end
+	UnitLevel = function() return { __secret = true } end
+	NP.SetupPlate("nameplate88")
+	check("Nameplate UpdateName handles secret UnitLevel cleanly", plate.SUIFrame and plate.SUIFrame.Level:IsShown())
+	ns.db.nameplates.showLevel = oldSL
+	rawset(C_NamePlate, "GetNamePlateForUnit", oldGet)
+	UnitLevel, UnitIsPlayer, UnitCanAttack = oldUL, oldUIP, oldUCA
+
+	-- Toast card stops animations and hides expandHolder when hidden
+	local p = ns.Skins.PreviewToast("achievement")
+	check("Toast preview shows expandHolder on play", p and p.card.expandHolder:IsShown())
+	p:GetScript("OnClick")(p)
+	p.card:Hide()
+	check("Toast card OnHide hides expandHolder", not p.card.expandHolder:IsShown())
+
+	flushErrors("Perf & bug audit")
+end
+
+-- Mythic+ abandoned keys (3rd outcome, separate from depleted & records, default-on toggle, easy filter)
+do
+	local R = ns.MatchRecorder
+	local D = StinkieUI_History.Data
+	check("mplusAbandoned toggle defaults to on", ns.defaults.matchHistory.mplusAbandoned == true and ns.db.matchHistory.mplusAbandoned == true)
+
+	local oldCM, oldPI, oldMP = rawget(_G, "C_ChallengeMode"), rawget(_G, "C_PartyInfo"), rawget(_G, "C_MythicPlus")
+	local shutdownTime = 0
+	rawset(_G, "C_ChallengeMode", {
+		IsChallengeModeActive = function() return true end,
+		GetActiveChallengeMapID = function() return 501 end,
+		GetActiveKeystoneInfo = function() return 14, { 9, 148 } end,
+		GetOverallDungeonScore = function() return 3100 end,
+		GetMapUIInfo = function() return "Stonevault", 501, 1980 end,
+		GetDeathCount = function() return 7 end,
+	})
+	rawset(_G, "C_PartyInfo", {
+		GetInstanceAbandonShutdownTime = function() return shutdownTime end,
+	})
+	rawset(_G, "C_MythicPlus", {
+		GetCurrentUIDisplaySeason = function() return 15 end,
+	})
+
+	-- 1) Failed abandon vote does nothing and leaves active key tracking untouched
+	R.pve.mplus = nil
+	R.OnMPlusStart()
+	check("OnMPlusStart starts active M+ session", R.pve.mplus and R.pve.mplus.active and R.pve.mplus.level == 14)
+	MOCK.time = MOCK.time + 240
+	local failRes = R.OnMPlusAbandonVoteFinished(false)
+	check("Failed abandon vote does not record and keeps M+ session active",
+		failRes == nil and R.pve.mplus ~= nil and R.pve.mplus.active == true)
+
+	-- 2) Passed abandon vote records result = "A" with upgrade = 0 and ratingAfter = nil
+	local rec = R.OnMPlusAbandonVoteFinished(true)
+	check("Passed abandon vote records abandoned M+ run (result A, no ratingAfter)",
+		rec ~= nil and rec.bracket == "mplus" and rec.result == "A" and rec.upgrade == 0
+		and rec.keyLevel == 14 and rec.map == "Stonevault" and rec.pveDeaths == 7
+		and rec.rating == 3100 and rec.ratingAfter == nil and R.pve.mplus == nil)
+
+	-- 3) Fallback check via GetInstanceAbandonShutdownTime when payload is nil
+	R.OnMPlusStart()
+	shutdownTime = 0
+	check("IsAbandonVotePassed returns false when payload nil and shutdownTime 0", R.IsAbandonVotePassed(nil) == false)
+	shutdownTime = 15
+	check("IsAbandonVotePassed returns true when payload nil and shutdownTime > 0", R.IsAbandonVotePassed(nil) == true)
+	local rec2 = R.OnMPlusAbandonVoteFinished(nil)
+	check("Nil payload with positive shutdownTime records abandoned key", rec2 ~= nil and rec2.result == "A")
+
+	-- 4) Disabled mplusAbandoned toggle skips saving and clears active session
+	ns.db.matchHistory.mplusAbandoned = false
+	R.OnMPlusStart()
+	local recOff = R.OnMPlusAbandonVoteFinished(true)
+	check("Disabled mplusAbandoned toggle skips saving abandoned keys", recOff == nil and R.pve.mplus == nil)
+	ns.db.matchHistory.mplusAbandoned = true
+
+	-- 5) History Data: separate from depleted, excluded from Hall of Fame / records, filterable via NO_A and A
+	local t0 = time() - 1800
+	local sTimed = { i = 1, t = t0, mode = "mplus", bracket = "mplus", map = "Stonevault", keyLevel = 14, upgrade = 2, dur = 1500, result = "W", rating = 3000, ratingAfter = 3100, dmg = 300000000, heal = 5000000, pveDeaths = 1, spec = 267, names = {}, allies = {}, enemies = {}, allySpecs = {}, enemySpecs = {}, enemyClasses = {} }
+	local sDep   = { i = 2, t = t0 + 300, mode = "mplus", bracket = "mplus", map = "Stonevault", keyLevel = 14, upgrade = 0, dur = 2100, result = "L", rating = 3100, ratingAfter = 3100, dmg = 350000000, heal = 6000000, pveDeaths = 5, spec = 267, names = {}, allies = {}, enemies = {}, allySpecs = {}, enemySpecs = {}, enemyClasses = {} }
+	local sAbnd  = { i = 3, t = t0 + 600, mode = "mplus", bracket = "mplus", map = "Stonevault", keyLevel = 15, upgrade = 0, dur = 180,  result = "A", rating = 3100, ratingAfter = 9999, dmg = 900000000, heal = 90000000, pveDeaths = 0, spec = 267, names = {}, allies = {}, enemies = {}, allySpecs = {}, enemySpecs = {}, enemyClasses = {} }
+	local list = { sAbnd, sDep, sTimed } -- newest first
+
+	local aggAll = D.Aggregate(list)
+	check("Aggregate counts abandoned separately from depleted",
+		aggAll.games == 3 and aggAll.w == 1 and aggAll.l == 1 and aggAll.a == 1)
+
+	local noAbnd = D.Filter(list, { mode = "mplus", result = "NO_A" })
+	local onlyAbnd = D.Filter(list, { mode = "mplus", result = "A" })
+	local aggNoAbnd = D.Aggregate(noAbnd)
+	check("NO_A filter hides abandoned keys for stats and A filter isolates them",
+		#noAbnd == 2 and #onlyAbnd == 1 and onlyAbnd[1] == sAbnd
+		and aggNoAbnd.games == 2 and aggNoAbnd.w == 1 and aggNoAbnd.l == 1 and aggNoAbnd.a == 0
+		and aggNoAbnd.winRate == 0.5)
+
+	local kd = D.KeyLevelDist(list)
+	check("KeyLevelDist tracks abandoned separately and excludes abandoned from deathless count",
+		kd.total == 3 and kd.timed == 1 and kd.depleted == 1 and kd.abandoned == 1 and kd.zeroDeath == 0)
+
+	check("GROUP_BY.upgrade separates Abandoned from Depleted",
+		D.GROUP_BY.upgrade(sAbnd) == "Abandoned" and D.GROUP_BY.upgrade(sDep) == "Depleted" and D.GROUP_BY.upgrade(sTimed) == "+2")
+
+	local recs = D.PersonalRecords(list, nil, "mplus")
+	local badRec = false
+	for _, r in ipairs(recs) do if r.summary == sAbnd then badRec = true end end
+	check("PersonalRecords (Hall of Fame) completely excludes abandoned keys", not badRec and #recs > 0)
+
+	local bestW, bestL, cur, curType = D.Streaks({ sAbnd, sTimed, sTimed })
+	check("Streaks breaks timed streak on abandoned without counting as deplete streak",
+		bestW == 2 and bestL == 0 and cur == 0 and curType == nil)
+
+	check("MatchSummaryText labels abandoned runs as Abandoned",
+		D.MatchSummaryText({ bracket = "mplus", map = "Stonevault", keyLevel = 15, result = "A", dur = 180, pveDeaths = 7, players = {} }):find("Abandoned", 1, true) ~= nil)
+
+	local td = D.TodaySummary(list)
+	check("TodaySummary tracks abandoned count separately", td.w == 1 and td.l == 1 and td.a == 1)
+
+	-- 6) UI: Hide abandoned button visible in M+ mode and hidden in PvP mode
+	StinkieUI_History.Toggle("matches", "mplus")
+	local mw = _G.StinkieUI_MatchHistory
+	check("History window shows Hide abandoned button in M+ mode",
+		mw and mw.hideAbandonedBtn and mw.hideAbandonedBtn:IsShown())
+	mw.hideAbandonedBtn:Click()
+	check("Clicking Hide abandoned activates NO_A filter", mw.hideAbandonedBtn.selected == true)
+	StinkieUI_History.SetMode("pvp")
+	check("Switching to PvP hides the Hide abandoned button", not mw.hideAbandonedBtn:IsShown())
+	mw:Hide()
+
+	rawset(_G, "C_ChallengeMode", oldCM)
+	rawset(_G, "C_PartyInfo", oldPI)
+	rawset(_G, "C_MythicPlus", oldMP)
+	flushErrors("M+ abandoned keys")
+end
+
+-- Out-of-combat (Sap) indicator on Nameplates and Unit Frames (default off, secret-safe)
+do
+	local UF = ns.UF
+	local NP = ns.Nameplates
+	local tc = ns.db.units.target
+	local nc = ns.db.nameplates
+	check("OOC Sap icon defaults to off on unit frames and nameplates",
+		ns.defaults.units.target.oocIcon == false and tc.oocIcon == false
+		and ns.defaults.nameplates.oocIcon == false and nc.oocIcon == false)
+
+	local oldUE, oldUD, oldUCA, oldUIP, oldUAC = UnitExists, UnitIsDeadOrGhost, UnitCanAttack, UnitIsPlayer, UnitAffectingCombat
+	local inCombat, isDead, canAtk, isPlr = false, false, true, true
+	UnitExists = function() return true end
+	UnitIsDeadOrGhost = function() return isDead end
+	UnitCanAttack = function() return canAtk end
+	UnitIsPlayer = function() return isPlr end
+	UnitAffectingCombat = function() return inCombat end
+
+	-- Unit Frame (target): hidden when off, shown out of combat on living enemy, hidden in combat / dead / friendly
+	local tf = UF.frames.target
+	check("Target frame creates OOCIcon with Sap texture", tf and tf.OOCIcon ~= nil and tf.OOCIcon.tex._tex == ns.OOC_ICON)
+	UF.UpdateOOC(tf)
+	check("Target OOCIcon hidden when option is off", not tf.OOCIcon:IsShown())
+
+	tc.oocIcon, tc.oocIconSize, tc.oocIconAnchor, tc.oocIconX, tc.oocIconY = true, 24, "RIGHT", 6, -2
+	UF:Refresh()
+	check("Target OOCIcon shows on out-of-combat enemy target with configured size",
+		tf.OOCIcon:IsShown() and tf.OOCIcon:GetWidth() == 24)
+
+	inCombat = true
+	tf:GetScript("OnEvent")(tf, "UNIT_FLAGS", "target")
+	check("Target OOCIcon hides when enemy enters combat", not tf.OOCIcon:IsShown())
+
+	inCombat, isDead = false, true
+	UF.UpdateOOC(tf)
+	check("Target OOCIcon hides on dead target", not tf.OOCIcon:IsShown())
+
+	isDead, canAtk = false, false
+	UF.UpdateOOC(tf)
+	check("Target OOCIcon hides on friendly target", not tf.OOCIcon:IsShown())
+
+	-- Secret boolean UnitAffectingCombat uses SetAlphaFromBoolean(inCombat, 0, 1) without erroring
+	canAtk = true
+	local sabArg, sabT, sabF
+	local oldSAB = tf.OOCIcon.SetAlphaFromBoolean
+	tf.OOCIcon.SetAlphaFromBoolean = function(_, b, t, f) sabArg, sabT, sabF = b, t, f end
+	local secBool = { __secret = true }
+	UnitAffectingCombat = function() return secBool end
+	UF.UpdateOOC(tf)
+	tf.OOCIcon.SetAlphaFromBoolean = oldSAB
+	check("OOCIcon handles secret UnitAffectingCombat via SetAlphaFromBoolean(inCombat, 0, 1)",
+		tf.OOCIcon:IsShown() and sabArg == secBool and sabT == 0 and sabF == 1)
+
+	-- Nameplate: hidden when off, shown on OOC enemy, respects playersOnly, hides on combat & friendly
+	UnitAffectingCombat = function() return inCombat end
+	inCombat, isDead, canAtk, isPlr = false, false, true, false
+	local plate = MOCK.NewObj("Frame", nil, UIParent)
+	local oldGetNP = C_NamePlate.GetNamePlateForUnit
+	rawset(C_NamePlate, "GetNamePlateForUnit", function(u) if u == "nameplate77" then return plate end end)
+	NP.SetupPlate("nameplate77")
+	local pf = plate.SUIFrame
+	check("Nameplate OOCIcon hidden by default", pf and pf.OOCIcon and not pf.OOCIcon:IsShown())
+
+	nc.oocIcon, nc.oocIconSize, nc.oocIconAnchor = true, 22, "RIGHT"
+	NP.SetupPlate("nameplate77")
+	check("Nameplate OOCIcon shows on out-of-combat enemy NPC when enabled",
+		pf.OOCIcon:IsShown() and pf.OOCIcon:GetWidth() == 22)
+
+	nc.oocIconPlayersOnly = true
+	NP.UpdateOOCIcon(pf)
+	check("Nameplate OOCIcon hides on NPC when playersOnly is enabled", not pf.OOCIcon:IsShown())
+	isPlr = true
+	NP.UpdateOOCIcon(pf)
+	check("Nameplate OOCIcon shows on OOC enemy player when playersOnly is enabled", pf.OOCIcon:IsShown())
+
+	inCombat = true
+	pf:GetScript("OnEvent")(pf, "UNIT_FLAGS", "nameplate77")
+	check("Nameplate OOCIcon hides immediately on UNIT_FLAGS when unit enters combat", not pf.OOCIcon:IsShown())
+
+	-- Restore
+	nc.oocIcon, nc.oocIconSize, nc.oocIconAnchor, nc.oocIconPlayersOnly = false, 20, "RIGHT", false
+	tc.oocIcon, tc.oocIconSize, tc.oocIconAnchor, tc.oocIconX, tc.oocIconY = false, 20, "TOPRIGHT", 0, 0
+	rawset(C_NamePlate, "GetNamePlateForUnit", oldGetNP)
+	UnitExists, UnitIsDeadOrGhost, UnitCanAttack, UnitIsPlayer, UnitAffectingCombat = oldUE, oldUD, oldUCA, oldUIP, oldUAC
+	UF:Refresh()
+	flushErrors("OOC Sap indicator")
+end
+
+-- Battleground frames: out-of-combat (Sap) indicator on enemies and allies
+do
+	local BG = ns.BGEnemies
+	local E, A = BG.enemies, BG.allies
+	local ec, ac = ns.db.bgEnemies, ns.db.bgAllies
+
+	check("BG OOC defaults off for both enemies and allies",
+		ec.oocIcon == false and ac.oocIcon == false
+		and ec.oocIconSize == 20 and ec.oocIconAnchor == "RIGHT"
+		and ac.oocIconSize == 20 and ac.oocIconAnchor == "RIGHT")
+
+	local function pt(t) local p, rp, x, y = BG.OOCIconPoint(t); return p .. " " .. rp .. " " .. x .. " " .. y end
+	check("BG.OOCIconPoint RIGHT", pt({ oocIconAnchor = "RIGHT", oocIconX = 2, oocIconY = -1 }) == "LEFT RIGHT 5 -1")
+	check("BG.OOCIconPoint LEFT clears spec icon", pt({ oocIconAnchor = "LEFT", specIcon = true, height = 20, oocIconX = -2, oocIconY = 1 }) == "RIGHT LEFT -28 1")
+	check("BG.OOCIconPoint LEFT without spec icon", pt({ oocIconAnchor = "LEFT", specIcon = false, height = 20 }) == "RIGHT LEFT -3 0")
+	check("BG.OOCIconPoint CENTER", pt({ oocIconAnchor = "CENTER", oocIconX = 4, oocIconY = -3 }) == "CENTER CENTER 4 -3")
+
+	local erow, arow = E.rows[1], A.rows[1]
+	check("BG rows create OOCIcon with Sap texture",
+		erow.OOCIcon ~= nil and erow.OOCIcon.tex._tex == ns.OOC_ICON
+		and arow.OOCIcon ~= nil and arow.OOCIcon.tex._tex == ns.OOC_ICON)
+
+	local oldUE, oldUD, oldUAC, oldActive = UnitExists, UnitIsDeadOrGhost, UnitAffectingCombat, BG.active
+	local inCombat, isDead = false, false
+	UnitExists = function() return true end
+	UnitIsDeadOrGhost = function() return isDead end
+	UnitAffectingCombat = function() return inCombat end
+
+	-- Enemy row: off by default, hidden when unbound, shown when bound & OOC, updates on UNIT_FLAGS, hides on Unbind / dead
+	erow.entry = { fullName = "Foe-Realm", baseName = "Foe", classToken = "MAGE" }
+	erow:Show()
+	E:Bind(erow, "nameplate12")
+	check("BG enemy OOCIcon hidden when option off", not erow.OOCIcon:IsShown())
+
+	ec.oocIcon, ec.oocIconSize = true, 22
+	E:LayoutRow(erow)
+	check("BG enemy OOCIcon shows on bound OOC enemy with configured size",
+		erow.OOCIcon:IsShown() and erow.OOCIcon:GetWidth() == 22)
+
+	BG.active = true
+	inCombat = true
+	BG.activeEv:GetScript("OnEvent")(BG.activeEv, "UNIT_FLAGS", "nameplate12")
+	check("BG enemy OOCIcon hides on UNIT_FLAGS when enemy enters combat", not erow.OOCIcon:IsShown())
+
+	inCombat = false
+	BG.activeEv:GetScript("OnEvent")(BG.activeEv, "UNIT_FLAGS", "nameplate12")
+	check("BG enemy OOCIcon reappears on UNIT_FLAGS when enemy drops combat", erow.OOCIcon:IsShown())
+
+	isDead = true
+	E:UpdateRowHealth(erow)
+	check("BG enemy OOCIcon hides when enemy dies", not erow.OOCIcon:IsShown())
+	isDead = false
+
+	-- Secret UnitAffectingCombat handled via SetAlphaFromBoolean(inCombat, 0, 1)
+	local sabArg, sabT, sabF
+	local oldSAB = erow.OOCIcon.SetAlphaFromBoolean
+	erow.OOCIcon.SetAlphaFromBoolean = function(_, b, t, f) sabArg, sabT, sabF = b, t, f end
+	local secBool = { __secret = true }
+	UnitAffectingCombat = function() return secBool end
+	E:UpdateRowOOC(erow)
+	erow.OOCIcon.SetAlphaFromBoolean = oldSAB
+	check("BG OOCIcon handles secret UnitAffectingCombat via SetAlphaFromBoolean(inCombat, 0, 1)",
+		erow.OOCIcon:IsShown() and sabArg == secBool and sabT == 0 and sabF == 1)
+
+	UnitAffectingCombat = function() return inCombat end
+	E:Unbind(erow)
+	check("BG enemy OOCIcon hides when enemy unbinds (out of sight)", not erow.OOCIcon:IsShown())
+
+	-- Ally row: shows on OOC teammate when bgAllies.oocIcon is enabled
+	arow.entry = { fullName = "Pal-Realm", baseName = "Pal", classToken = "PRIEST" }
+	arow:Show()
+	A:Bind(arow, "raid2")
+	check("BG ally OOCIcon stays off when only bgEnemies.oocIcon is enabled", not arow.OOCIcon:IsShown())
+	ac.oocIcon = true
+	A:LayoutRow(arow)
+	check("BG ally OOCIcon shows on OOC teammate when enabled", arow.OOCIcon:IsShown())
+	A:Unbind(arow)
+
+	-- Test mode preview shows OOCIcon on alternating alive preview rows, hides on dead row & when exited
+	E:ShowPreview(true)
+	check("BG test mode shows OOCIcon on sample alive preview row", E.rows[1].OOCIcon:IsShown() and not E.rows[2].OOCIcon:IsShown())
+	E:ShowPreview(false)
+	check("BG test mode off hides OOCIcon", not E.rows[1].OOCIcon:IsShown())
+
+	-- Restore
+	ec.oocIcon, ec.oocIconSize, ac.oocIcon = false, 20, false
+	erow.entry, arow.entry = nil, nil
+	erow:Hide()
+	arow:Hide()
+	BG.active = oldActive
+	UnitExists, UnitIsDeadOrGhost, UnitAffectingCombat = oldUE, oldUD, oldUAC
+	E:LayoutRow(erow)
+	A:LayoutRow(arow)
+	flushErrors("BG OOC Sap indicator")
+end
+
+-- Arena frames: out-of-combat (Sap) indicator
+do
+	local A, UF = ns.Arena, ns.UF
+	local ac = ns.db.arena
+	local f1, f3 = A.frames[1], A.frames[3]
+	check("Arena OOC defaults off", ac.oocIcon == false and ac.oocIconSize == 20 and ac.oocIconAnchor == "TOPRIGHT")
+	check("Arena frames create OOCIcon with Sap texture", f1 and f1.OOCIcon ~= nil and f1.OOCIcon.tex._tex == ns.OOC_ICON)
+
+	local oldUE, oldUD, oldUAC = UnitExists, UnitIsDeadOrGhost, UnitAffectingCombat
+	local exists, inCombat, isDead = true, false, false
+	UnitExists = function() return exists end
+	UnitIsDeadOrGhost = function() return isDead end
+	UnitAffectingCombat = function() return inCombat end
+
+	UF.UpdateOOC(f1)
+	check("Arena OOCIcon hidden when option is off", not f1.OOCIcon:IsShown())
+
+	ac.oocIcon, ac.oocIconSize, ac.oocIconAnchor = true, 24, "TOPLEFT"
+	A:Refresh()
+	check("Arena OOCIcon shows on OOC opponent with configured size",
+		f1.OOCIcon:IsShown() and f1.OOCIcon:GetWidth() == 24)
+
+	inCombat = true
+	f1:GetScript("OnEvent")(f1, "UNIT_FLAGS", "arena1")
+	check("Arena OOCIcon hides on UNIT_FLAGS when opponent enters combat", not f1.OOCIcon:IsShown())
+
+	inCombat, exists = false, false
+	UF.UpdateOOC(f1)
+	check("Arena OOCIcon hides when opponent is stealthed / not existing", not f1.OOCIcon:IsShown())
+
+	exists = true
+	UF.UpdateOOC(f1)
+	check("Arena OOCIcon shows again when OOC opponent reappears", f1.OOCIcon:IsShown())
+
+	-- Secret UnitAffectingCombat
+	local sabArg, sabT, sabF
+	local oldSAB = f1.OOCIcon.SetAlphaFromBoolean
+	f1.OOCIcon.SetAlphaFromBoolean = function(_, b, t, f) sabArg, sabT, sabF = b, t, f end
+	local secBool = { __secret = true }
+	UnitAffectingCombat = function() return secBool end
+	UF.UpdateOOC(f1)
+	f1.OOCIcon.SetAlphaFromBoolean = oldSAB
+	check("Arena OOCIcon handles secret UnitAffectingCombat via SetAlphaFromBoolean(inCombat, 0, 1)",
+		f1.OOCIcon:IsShown() and sabArg == secBool and sabT == 0 and sabF == 1)
+
+	-- Test mode shows on alive preview frames (1, 2) and hides on feign preview (3)
+	UnitAffectingCombat = function() return inCombat end
+	A:SetTestMode(true)
+	check("Arena test mode shows OOCIcon on frames 1-2 and hides on frame 3",
+		f1.OOCIcon:IsShown() and not f3.OOCIcon:IsShown())
+	A:SetTestMode(false)
+
+	-- Restore
+	ac.oocIcon, ac.oocIconSize, ac.oocIconAnchor = false, 20, "TOPRIGHT"
+	UnitExists, UnitIsDeadOrGhost, UnitAffectingCombat = oldUE, oldUD, oldUAC
+	A:Refresh()
+	flushErrors("Arena OOC Sap indicator")
+end
+
+-- PvE Battle Res standalone button
+do
+	local BR = ns.BattleRes
+	local c = ns.db.misc.battleRes
+	local btn = BR and BR.btn
+
+	check("BattleRes defaults off with expected settings",
+		c and c.enabled == false and c.size == 44 and c.where == "pve" and c.clickable == true and c.showRefillSwipe == true)
+	check("BattleRes button and mover registered", btn ~= nil and ns.movers.battleRes ~= nil and not btn:IsShown())
+
+	local oldKnown = C_SpellBook and C_SpellBook.IsSpellKnown
+	local oldKnownBook = C_SpellBook and C_SpellBook.IsSpellKnownOrInSpellBook
+	local oldIsPlayer = IsPlayerSpell
+	local oldIsSpell = IsSpellKnown
+	local oldInst = IsInInstance
+	local oldCM = C_ChallengeMode and C_ChallengeMode.IsChallengeModeActive
+	local oldCh = C_Spell.GetSpellCharges
+	local oldCD = C_Spell.GetSpellCooldown
+	local oldChDur = C_Spell.GetSpellChargeDuration
+	local oldCDDur = C_Spell.GetSpellCooldownDuration
+	local oldTex = C_Spell.GetSpellTexture
+
+	local knownID = nil
+	local instType = "none"
+	local cmActive = false
+	local chargesVal, cdVal, chDurVal, cdDurVal
+
+	if C_SpellBook then
+		rawset(C_SpellBook, "IsSpellKnown", function(id) return knownID == id end)
+		rawset(C_SpellBook, "IsSpellKnownOrInSpellBook", function(id) return knownID == id end)
+	end
+	IsPlayerSpell = function(id) return knownID == id end
+	IsSpellKnown = function(id) return knownID == id end
+	IsInInstance = function() return instType ~= "none", instType end
+	if C_ChallengeMode then rawset(C_ChallengeMode, "IsChallengeModeActive", function() return cmActive end) end
+	rawset(C_Spell, "GetSpellCharges", function() return chargesVal end)
+	rawset(C_Spell, "GetSpellCooldown", function() return cdVal end)
+	rawset(C_Spell, "GetSpellChargeDuration", function() return chDurVal end)
+	rawset(C_Spell, "GetSpellCooldownDuration", function() return cdDurVal end)
+	rawset(C_Spell, "GetSpellTexture", function(id) return "tex_" .. tostring(id) end)
+
+	-- Track Cooldown / ChargeCooldown / Desaturated calls
+	local cdCalls, chCalls, desat = 0, 0, nil
+	local lastCDDurObj, lastChDurObj, cdCleared, chCleared
+	local oldSetCD, oldSetCDDur, oldCDClear = btn.Cooldown.SetCooldown, btn.Cooldown.SetCooldownFromDurationObject, btn.Cooldown.Clear
+	local oldSetCh, oldSetChDur, oldChClear = btn.ChargeCooldown.SetCooldown, btn.ChargeCooldown.SetCooldownFromDurationObject, btn.ChargeCooldown.Clear
+	local oldDesat = btn.Icon.SetDesaturated
+	btn.Cooldown.SetCooldown = function() cdCalls = cdCalls + 1; cdCleared = false end
+	btn.Cooldown.SetCooldownFromDurationObject = function(_, d) cdCalls = cdCalls + 1; lastCDDurObj = d; cdCleared = false end
+	btn.Cooldown.Clear = function() cdCleared = true end
+	btn.ChargeCooldown.SetCooldown = function() chCalls = chCalls + 1; chCleared = false end
+	btn.ChargeCooldown.SetCooldownFromDurationObject = function(_, d) chCalls = chCalls + 1; lastChDurObj = d; chCleared = false end
+	btn.ChargeCooldown.Clear = function() chCleared = true end
+	btn.Icon.SetDesaturated = function(_, v) desat = v end
+
+	-- Classes without battle res stay hidden even when enabled in a raid
+	c.enabled = true
+	instType = "raid"
+	BR.Refresh()
+	check("BattleRes stays hidden on classes without a bres spell",
+		BR.FindSpell() == nil and not btn:IsShown() and not BR.activeEv.listening)
+
+	-- Warlock with Soulstone (20707): hidden in open world when where = "pve", shown in dungeon/raid
+	knownID = 20707
+	instType = "none"
+	BR.Refresh()
+	check("BattleRes finds Soulstone and hides in open world when where=pve",
+		BR.FindSpell() == 20707 and not btn:IsShown())
+
+	instType = "party"
+	BR.Refresh()
+	check("BattleRes shows in dungeon with Soulstone icon and click-to-cast attributes",
+		btn:IsShown() and btn.Icon._tex == "tex_20707"
+		and btn:GetAttribute("type") == "spell" and btn:GetAttribute("spell") == 20707
+		and BR.activeEv.listening == true)
+
+	-- where = "mplusRaid": hidden in normal dungeon, shown when M+ active or in raid
+	c.where = "mplusRaid"
+	cmActive = false
+	BR.Refresh()
+	check("BattleRes hides in normal dungeon when where=mplusRaid", not btn:IsShown())
+	cmActive = true
+	BR.Refresh()
+	check("BattleRes shows in active M+ when where=mplusRaid", btn:IsShown())
+
+	-- Charges available + recharging: count = 1, colored, ChargeCooldown active, main Cooldown clear
+	local fakeChargeDur = { kind = "charge" }
+	local fakeCDDur = { kind = "cd" }
+	chargesVal = { currentCharges = 1, maxCharges = 5, cooldownStartTime = 100, cooldownDuration = 600 }
+	chDurVal, cdDurVal = fakeChargeDur, fakeCDDur
+	BR.UpdateCooldown()
+	check("BattleRes with 1/5 charges shows count 1, colored icon, refill swipe, clear main CD",
+		btn.Count:GetText() == "1" and desat == false and lastChDurObj == fakeChargeDur and cdCleared == true)
+
+	-- 0 charges left: count = 0, desaturated, main Cooldown shows time to next bres, ChargeCooldown clear
+	chargesVal = { currentCharges = 0, maxCharges = 5, cooldownStartTime = 100, cooldownDuration = 600 }
+	BR.UpdateCooldown()
+	check("BattleRes with 0/5 charges shows count 0, desaturated icon, main CD timer, clear refill swipe",
+		btn.Count:GetText() == "0" and desat == true and lastCDDurObj == fakeChargeDur and chCleared == true)
+
+	-- Max charges: count = 2, colored, both cooldowns clear
+	chargesVal = { currentCharges = 2, maxCharges = 2, cooldownStartTime = 0, cooldownDuration = 0 }
+	BR.UpdateCooldown()
+	check("BattleRes at max charges clears both swipes",
+		btn.Count:GetText() == "2" and desat == false and cdCleared == true and chCleared == true)
+
+	-- Secret charges in Midnight combat: passes secret count straight to SetText and DurationObjects to widgets
+	local secCount = { __secret = true }
+	chargesVal = { currentCharges = secCount, maxCharges = { __secret = true } }
+	chDurVal, cdDurVal = fakeChargeDur, fakeCDDur
+	lastChDurObj, lastCDDurObj = nil, nil
+	BR.UpdateCooldown()
+	check("BattleRes handles secret charges safely via SetText + DurationObjects",
+		btn.Count:GetText() == secCount and lastChDurObj == fakeChargeDur and lastCDDurObj == fakeCDDur)
+
+	-- Outside M+/Raid (no charges): regular spell cooldown
+	chargesVal = nil
+	cdVal = { isActive = true, isOnGCD = false, startTime = 200, duration = 600 }
+	lastCDDurObj = nil
+	BR.UpdateCooldown()
+	check("BattleRes outside encounter shows regular cooldown when on CD",
+		btn.Count:GetText() == "" and desat == true and lastCDDurObj == fakeCDDur and chCleared == true)
+
+	-- Non-clickable mode clears spell attributes
+	c.clickable = false
+	BR.Refresh()
+	check("BattleRes clickable=false removes spell attributes", btn:GetAttribute("type") == nil and btn:GetAttribute("spell") == nil)
+
+	-- Only while in combat + only when a party or raid member is dead
+	c.where = "pve"
+	instType = "party"
+	local oldUAC, oldInGrp, oldInRaid, oldNumGrp = UnitAffectingCombat, IsInGroup, IsInRaid, GetNumGroupMembers
+	local oldUE, oldUD, oldUF, oldConn, oldUIU = UnitExists, UnitIsDeadOrGhost, UnitIsFeignDeath, UnitIsConnected, UnitIsUnit
+	local playerCombat, grpRaid, grpParty, deadUnit, feignUnit = false, false, true, nil, nil
+	UnitAffectingCombat = function() return playerCombat end
+	IsInRaid = function() return grpRaid end
+	IsInGroup = function() return grpParty or grpRaid end
+	GetNumGroupMembers = function() return grpRaid and 3 or 4 end
+	UnitExists = function(u) return u == "party1" or u == "party2" or u == "raid1" or u == "raid2" end
+	UnitIsUnit = function(u, b) return u == "raid1" and b == "player" end
+	UnitIsConnected = function() return true end
+	UnitIsDeadOrGhost = function(u) return u == deadUnit end
+	UnitIsFeignDeath = function(u) return u == feignUnit end
+
+	c.onlyInCombat, c.onlyWhenDead = true, false
+	BR.Refresh()
+	check("BattleRes onlyInCombat hides out of combat and registers no dead-watch events",
+		not btn:IsShown() and btn:GetAlpha() == 0 and not BR.deadEv.listening)
+	playerCombat = true
+	btn:Show() -- state driver reveals on combat entry
+	BR.activeEv:GetScript("OnEvent")(BR.activeEv, "PLAYER_REGEN_DISABLED")
+	check("BattleRes onlyInCombat shows when entering combat", btn:IsShown() and btn:GetAlpha() == 1)
+
+	c.onlyWhenDead = true
+	BR.Refresh()
+	check("BattleRes onlyWhenDead registers dead-watch events and hides when nobody is dead",
+		BR.deadEv.listening == true and btn:GetAlpha() == 0)
+
+	deadUnit, feignUnit = "party2", "party2"
+	BR.deadEv:GetScript("OnEvent")(BR.deadEv, "UNIT_HEALTH", "party2")
+	check("BattleRes onlyWhenDead ignores Feign Death", btn:GetAlpha() == 0)
+
+	feignUnit = nil
+	BR.deadEv:GetScript("OnEvent")(BR.deadEv, "UNIT_HEALTH", "party2")
+	check("BattleRes onlyWhenDead shows immediately when a party member dies in combat", btn:GetAlpha() == 1)
+
+	-- Raid: ignores self being dead, detects raid2 dead
+	grpRaid, grpParty, deadUnit = true, false, "raid1"
+	BR.deadEv:GetScript("OnEvent")(BR.deadEv, "UNIT_HEALTH", "raid1")
+	check("BattleRes onlyWhenDead ignores yourself being dead in raid", btn:GetAlpha() == 0)
+	deadUnit = "raid2"
+	BR.deadEv:GetScript("OnEvent")(BR.deadEv, "UNIT_HEALTH", "raid2")
+	check("BattleRes onlyWhenDead shows when raid teammate dies", btn:GetAlpha() == 1)
+
+	-- Both onlyInCombat + onlyWhenDead: out of combat with dead teammate stays hidden
+	playerCombat = false
+	BR.activeEv:GetScript("OnEvent")(BR.activeEv, "PLAYER_REGEN_ENABLED")
+	check("BattleRes onlyInCombat + onlyWhenDead hides when leaving combat even if teammate is dead", btn:GetAlpha() == 0)
+
+	UnitAffectingCombat, IsInGroup, IsInRaid, GetNumGroupMembers = oldUAC, oldInGrp, oldInRaid, oldNumGrp
+	UnitExists, UnitIsDeadOrGhost, UnitIsFeignDeath, UnitIsConnected, UnitIsUnit = oldUE, oldUD, oldUF, oldConn, oldUIU
+	c.onlyInCombat, c.onlyWhenDead = false, false
+
+	-- Test mode shows even for a class without bres and sets preview count
+	knownID = nil
+	instType = "none"
+	c.enabled = false
+	BR.SetTestMode(true)
+	check("BattleRes test mode shows preview button with count 2", btn:IsShown() and btn:GetAlpha() == 1 and btn.Count:GetText() == "2")
+	BR.SetTestMode(false)
+	check("BattleRes test mode off hides button again", not btn:IsShown())
+
+	-- Restore
+	btn.Cooldown.SetCooldown, btn.Cooldown.SetCooldownFromDurationObject, btn.Cooldown.Clear = oldSetCD, oldSetCDDur, oldCDClear
+	btn.ChargeCooldown.SetCooldown, btn.ChargeCooldown.SetCooldownFromDurationObject, btn.ChargeCooldown.Clear = oldSetCh, oldSetChDur, oldChClear
+	btn.Icon.SetDesaturated = oldDesat
+	if C_SpellBook then
+		rawset(C_SpellBook, "IsSpellKnown", oldKnown)
+		rawset(C_SpellBook, "IsSpellKnownOrInSpellBook", oldKnownBook)
+	end
+	IsPlayerSpell, IsSpellKnown, IsInInstance = oldIsPlayer, oldIsSpell, oldInst
+	if C_ChallengeMode then rawset(C_ChallengeMode, "IsChallengeModeActive", oldCM) end
+	rawset(C_Spell, "GetSpellCharges", oldCh)
+	rawset(C_Spell, "GetSpellCooldown", oldCD)
+	rawset(C_Spell, "GetSpellChargeDuration", oldChDur)
+	rawset(C_Spell, "GetSpellCooldownDuration", oldCDDur)
+	rawset(C_Spell, "GetSpellTexture", oldTex)
+	c.enabled, c.where, c.clickable = false, "pve", true
+	BR.Refresh()
+	flushErrors("Battle Res")
+end
+
+-- Achievements window: header pill, draggable Header handle, and toast-styled achievement cards
+do
+	local SK, WM = ns.Skins, ns.WindowMover
+	local ach = _G.AchievementFrame
+	local close = MOCK.NewObj("Button", "AchievementFrameCloseButton", ach)
+	_G.AchievementFrameCloseButton = close
+	ach.HeaderDetails = MOCK.NewObj("Frame", nil, ach)
+	ach.HeaderDetails.TopTileStreaks = MOCK.NewObj("Texture", nil, ach.HeaderDetails)
+
+	local achDef
+	for _, d in ipairs(SK.WINDOWS) do if d.frame == "AchievementFrame" then achDef = d end end
+	SK.SkinWindow(achDef)
+	check("Achievement header creates gold points pill and hides TopTileStreaks",
+		ach.SUISkin.achPill ~= nil and ach.HeaderDetails.TopTileStreaks._alpha == 0)
+
+	-- WindowMover drags AchievementFrame when dragging AchievementFrame.Header
+	local moved, stopped = false, false
+	ach.StartMoving = function() moved = true end
+	ach.StopMovingOrSizing = function() stopped = true end
+	WM.HookAll()
+	ach.Header:GetScript("OnMouseDown")(ach.Header, "LeftButton")
+	ach.Header:GetScript("OnMouseUp")(ach.Header, "LeftButton")
+	check("Dragging AchievementFrame.Header moves AchievementFrame", moved and stopped)
+
+	-- Toast-style Achievement card
+	local btn = MOCK.NewObj("Button", nil, UIParent)
+	btn.id = 99999
+	btn.completed = true
+	btn.accountWide = true
+	btn.saturatedStyle = "account"
+	for _, k in ipairs({ "Background", "TitleBar", "Glow", "BottomTsunami1", "TopTsunami1", "RewardBackground", "TopEdge", "Center" }) do
+		btn[k] = MOCK.NewObj("Texture", nil, btn)
+	end
+	btn.Label = MOCK.NewObj("FontString", nil, btn)
+	btn.Description = MOCK.NewObj("FontString", nil, btn)
+	btn.HiddenDescription = MOCK.NewObj("FontString", nil, btn)
+	btn.Reward = MOCK.NewObj("FontString", nil, btn)
+	btn.Reward:Show()
+	btn.Icon = MOCK.NewObj("Frame", nil, btn)
+	btn.Icon.texture = MOCK.NewObj("Texture", nil, btn.Icon)
+	btn.Icon.frame = MOCK.NewObj("Texture", nil, btn.Icon)
+	btn.Shield = MOCK.NewObj("Button", nil, btn)
+	btn.Shield.Icon = MOCK.NewObj("Texture", nil, btn.Shield)
+	btn.Shield.Points = MOCK.NewObj("FontString", nil, btn.Shield)
+	btn.Shield.Points:SetText("50")
+	btn.Shield.DateCompleted = MOCK.NewObj("FontString", nil, btn.Shield)
+	btn.Highlight = MOCK.NewObj("Frame", nil, btn)
+	btn.Highlight.Top = MOCK.NewObj("Texture", nil, btn.Highlight)
+	local descR
+	btn.Description.SetTextColor = function(_, r) descR = r end
+	btn.Saturate = function(self) self.Description:SetTextColor(0, 0, 0, 1); self.TitleBar:SetAlpha(1) end
+
+	SK.StyleAchievementCard(btn)
+	check("Achievement card hides Blizzard parchment/frame/shield/highlight art",
+		btn.Background._alpha == 0 and btn.TitleBar._alpha == 0 and btn.Icon.frame._alpha == 0
+		and btn.Shield.Icon._alpha == 0 and btn.Highlight.Top._alpha == 0)
+	check("Achievement card overrides Blizzard black description text to readable light color",
+		descR and descR > 0.7, descR)
+
+	-- Post-hook re-applies styling after Blizzard calls Saturate
+	btn:Saturate()
+	check("Achievement card post-hook restores flat look after Blizzard Saturate()",
+		btn.TitleBar._alpha == 0 and descR and descR > 0.7)
+
+	-- Expanded completed criteria and meta sub-achievement text recolored off black
+	local critR, metaR, incompMetaR
+	local crit = MOCK.NewObj("Frame", nil, UIParent)
+	crit:Show()
+	crit.Check = MOCK.NewObj("Texture", nil, crit); crit.Check:Show()
+	crit.Name = MOCK.NewObj("FontString", nil, crit)
+	crit.Name.SetTextColor = function(_, r) critR = r end
+	local metaDone = MOCK.NewObj("Button", nil, UIParent)
+	metaDone:Show()
+	metaDone.Check = MOCK.NewObj("Texture", nil, metaDone); metaDone.Check:Show()
+	metaDone.Label = MOCK.NewObj("FontString", nil, metaDone)
+	metaDone.Label.SetTextColor = function(_, r) metaR = r end
+	local metaTodo = MOCK.NewObj("Button", nil, UIParent)
+	metaTodo:Show()
+	metaTodo.Check = MOCK.NewObj("Texture", nil, metaTodo); metaTodo.Check:Hide()
+	metaTodo.Label = MOCK.NewObj("FontString", nil, metaTodo)
+	metaTodo.Label.SetTextColor = function(_, r) incompMetaR = r end
+	SK.FixAchievementCriteriaColors({ completed = true, criterias = { crit }, metas = { metaDone, metaTodo } })
+	check("Completed criteria and meta sub-achievement labels recolored off black (incomplete meta untouched)",
+		critR and critR > 0.4 and metaR and metaR > 0.4 and incompMetaR == nil)
+
+	-- Feat of Strength preview toast uses legendary orange (r=1, g=0.5, b=0)
+	local fosToast = SK.PreviewToast("fos")
+	local sr, sg, sb
+	if fosToast and fosToast.card and fosToast.card.stripe then
+		fosToast:Hide()
+		local oldSCT = fosToast.card.stripe.SetColorTexture
+		fosToast.card.stripe.SetColorTexture = function(_, r, g, b) sr, sg, sb = r, g, b end
+		SK.PreviewToast("fos")
+		fosToast.card.stripe.SetColorTexture = oldSCT
+	end
+	check("Feat of Strength toast uses legendary orange", sr == 1 and sg == 0.5 and sb == 0, tostring(sr) .. "," .. tostring(sg) .. "," .. tostring(sb))
+
+	-- Summary page: hides parchment, styles headers, recent cards, and progress bars
+	local summary = MOCK.NewObj("Frame", "AchievementFrameSummary", ach)
+	summary.Background = MOCK.NewObj("Texture", nil, summary)
+	_G.AchievementFrameSummary = summary
+	local sHdr = MOCK.NewObj("Frame", "AchievementFrameSummaryAchievementsHeader", summary)
+	local sHdrTex = MOCK.NewObj("Texture", "AchievementFrameSummaryAchievementsHeaderHeader", sHdr)
+	local sHdrTitle = MOCK.NewObj("FontString", "AchievementFrameSummaryAchievementsHeaderTitle", sHdr)
+	_G.AchievementFrameSummaryAchievementsHeader = sHdr
+	_G.AchievementFrameSummaryAchievementsHeaderHeader = sHdrTex
+	_G.AchievementFrameSummaryAchievementsHeaderTitle = sHdrTitle
+	local sBar = MOCK.NewObj("StatusBar", "AchievementFrameSummaryCategoriesStatusBar", summary)
+	local sBarL = MOCK.NewObj("Texture", "AchievementFrameSummaryCategoriesStatusBarLeft", sBar)
+	_G.AchievementFrameSummaryCategoriesStatusBar = sBar
+	_G.AchievementFrameSummaryCategoriesStatusBarLeft = sBarL
+	local sCard = MOCK.NewObj("Button", "AchievementFrameSummaryAchievement1", summary)
+	sCard.isSummary, sCard.saturatedStyle = true, "normal"
+	sCard.Background = MOCK.NewObj("Texture", nil, sCard)
+	sCard.Label = MOCK.NewObj("FontString", nil, sCard)
+	sCard.Description = MOCK.NewObj("FontString", nil, sCard)
+	sCard.DateCompleted = MOCK.NewObj("FontString", nil, sCard)
+	sCard.Shield = MOCK.NewObj("Button", nil, sCard)
+	sCard.Shield.Icon = MOCK.NewObj("Texture", nil, sCard.Shield)
+	sCard.Shield.Points = MOCK.NewObj("FontString", nil, sCard.Shield)
+	sCard.Shield.Points:SetText("10")
+	_G.AchievementFrameSummaryAchievement1 = sCard
+	SK.SkinAchievementSummary()
+	check("Summary page hides parchment, ribbon header, bar cap art, and skins recent card",
+		summary.Background._alpha == 0 and sHdrTex._alpha == 0 and sBarL._alpha == 0
+		and sCard.Background._alpha == 0 and sCard.Shield.Icon._alpha == 0)
+
+	_G.AchievementFrameSummary, _G.AchievementFrameSummaryAchievementsHeader = nil, nil
+	_G.AchievementFrameSummaryAchievementsHeaderHeader, _G.AchievementFrameSummaryAchievementsHeaderTitle = nil, nil
+	_G.AchievementFrameSummaryCategoriesStatusBar, _G.AchievementFrameSummaryCategoriesStatusBarLeft = nil, nil
+	_G.AchievementFrameSummaryAchievement1 = nil
+	_G.AchievementFrameCloseButton = nil
+
+	-- Legacy achievements stay purple, Warband achievements stay regular gold, FoS stays legendary orange
+	local oldCat, oldCatInfo = _G.GetAchievementCategory, _G.GetCategoryInfo
+	_G.GetAchievementCategory = function(id)
+		if id == 8801 then return 15236 end -- Legacy > Dungeons (parent 15234)
+		if id == 8802 then return 15270 end -- FoS subcategory (parent 81)
+		return 95 -- normal PvP
+	end
+	_G.GetCategoryInfo = function(cat)
+		if cat == 15236 then return "Dungeons", 15234 end
+		if cat == 15234 then return "Legacy", -1 end
+		if cat == 15270 then return "PvP", 81 end
+		if cat == 81 then return "Feats of Strength", -1 end
+		return "PvP", -1
+	end
+	check("IsLegacyAchievement detects Legacy subcategory and excludes it from FoS",
+		SK.IsLegacyAchievement(8801) == true and SK.IsFeatOfStrength(8801, 0) == false
+		and SK.IsLegacyAchievement(8802) == false and SK.IsFeatOfStrength(8802, 0) == true)
+
+	local function cardStripeRGB(id, pts, accountWide)
+		local b = MOCK.NewObj("Button", nil, UIParent)
+		b.id, b.completed, b.accountWide = id, true, accountWide
+		b.saturatedStyle = accountWide and "account" or "normal"
+		b.Shield = MOCK.NewObj("Button", nil, b)
+		b.Shield.Points = MOCK.NewObj("FontString", nil, b.Shield)
+		b.Shield.Points:SetText(pts > 0 and tostring(pts) or "")
+		local cr, cg, cb
+		local origCreate = b.CreateTexture
+		b.CreateTexture = function(self, name, layer, tmpl, sub)
+			local t = origCreate(self, name, layer, tmpl, sub)
+			if layer == "ARTWORK" and sub == 1 then
+				local origSCT = t.SetColorTexture
+				t.SetColorTexture = function(s, r, g, bl, a) cr, cg, cb = r, g, bl; origSCT(s, r, g, bl, a) end
+			end
+			return t
+		end
+		SK.StyleAchievementCard(b)
+		return cr, cg, cb
+	end
+	local lr, lg, lb = cardStripeRGB(8801, 0, false)
+	check("Legacy card uses purple", lr == 0.8 and lg == 0.45 and lb == 1, tostring(lr) .. "," .. tostring(lg) .. "," .. tostring(lb))
+	local wr, wg, wb = cardStripeRGB(8803, 25, true)
+	check("Warband achievement card uses same gold as regular achievements", wr == 1 and wg == 0.8 and wb == 0.22, tostring(wr) .. "," .. tostring(wg) .. "," .. tostring(wb))
+	local fr, fg, fb = cardStripeRGB(8802, 0, false)
+	check("Feat of Strength card uses legendary orange", fr == 1 and fg == 0.5 and fb == 0, tostring(fr) .. "," .. tostring(fg) .. "," .. tostring(fb))
+	_G.GetAchievementCategory, _G.GetCategoryInfo = oldCat, oldCatInfo
+
+	-- OverlayPlayerCastingBarFrame (Activating Specialization / Changing Talents) flat castbar skin
+	local ov = MOCK.NewObj("StatusBar", "OverlayPlayerCastingBarFrame", UIParent)
+	ov.Border = MOCK.NewObj("Texture", nil, ov)
+	ov.TextBorder = MOCK.NewObj("Texture", nil, ov)
+	ov.Background = MOCK.NewObj("Texture", nil, ov)
+	ov.Spark = MOCK.NewObj("Texture", nil, ov)
+	ov.Text = MOCK.NewObj("FontString", nil, ov)
+	local ovTex, ovW, ovH
+	ov.SetStatusBarTexture = function(_, t) ovTex = t end
+	local origSetSize = ov.SetSize
+	ov.SetSize = function(s, w, h) ovW, ovH = w, h; origSetSize(s, w, h) end
+	ov.SetLook = function(self) self.Border:SetAlpha(1); ovTex = "atlas" end
+	_G.OverlayPlayerCastingBarFrame = ov
+	SK.SkinOverlayCastbar()
+	check("OverlayPlayerCastingBarFrame hides Blizzard border/spark and applies flat castbar texture",
+		ov.Border._alpha == 0 and ov.TextBorder._alpha == 0 and ov.Spark._alpha == 0
+		and ovTex == ns.TEXTURE and ovW >= 208 and ovH >= 18)
+	ov:SetLook("OVERLAY")
+	check("OverlayPlayerCastingBarFrame post-hook re-applies flat style after Blizzard SetLook",
+		ov.Border._alpha == 0 and ovTex == ns.TEXTURE)
+	_G.OverlayPlayerCastingBarFrame = nil
+	flushErrors("Achievement header, dragging, and toast cards")
+end
+
+-- Statistics panel skin, tab label centering, and Reputation/Currency headers
+do
+	local SK = ns.Skins
+	-- Statistics panel: strips parchment/borders and styles header + zebra stat rows
+	local statsFrame = MOCK.NewObj("Frame", "AchievementFrameStats", UIParent)
+	statsFrame.Background = MOCK.NewObj("Texture", nil, statsFrame)
+	local statRow = MOCK.NewObj("Button", nil, statsFrame)
+	statRow.Background = MOCK.NewObj("Texture", nil, statRow)
+	statRow.Left = MOCK.NewObj("Texture", nil, statRow)
+	statRow.Middle = MOCK.NewObj("Texture", nil, statRow)
+	statRow.Right = MOCK.NewObj("Texture", nil, statRow)
+	statRow.Title = MOCK.NewObj("FontString", nil, statRow)
+	statRow.Text = MOCK.NewObj("FontString", nil, statRow)
+	statRow.Value = MOCK.NewObj("FontString", nil, statRow)
+	statRow.Value:SetText("1943")
+	statRow.isHeader = true
+	statRow.Init = function(self, d)
+		self.isHeader = d and d.header or false
+		self.Background:SetAlpha(1)
+	end
+	statsFrame.ScrollBox = MOCK.NewObj("Frame", nil, statsFrame)
+	statsFrame.ScrollBox.ForEachFrame = function(_, fn) fn(statRow) end
+	statsFrame.ScrollBox.Update = function() end
+	_G.AchievementFrameStats = statsFrame
+	SK.SkinAchievementStats()
+	check("Statistics panel strips parchment and hides stat row Blizzard textures",
+		statsFrame.Background._alpha == 0 and statRow.Background._alpha == 0 and statRow.Left._alpha == 0)
+	statRow:Init({ header = false, colorIndex = 1 })
+	check("Statistics row Init post-hook keeps Blizzard Background hidden", statRow.Background._alpha == 0)
+	_G.AchievementFrameStats = nil
+
+	-- Tab label stays locked at CENTER of flat tab box on both selected and unselected states
+	local tabBtn = MOCK.NewObj("Button", nil, UIParent)
+	tabBtn.Text = MOCK.NewObj("FontString", nil, tabBtn)
+	local tabPt, tabRel, tabX, tabY
+	tabBtn.Text.SetPoint = function(_, p, rel, _, x, y) tabPt, tabRel, tabX, tabY = p, rel, x, y end
+	tabBtn.SUIFlat = MOCK.NewObj("Frame", nil, tabBtn)
+	tabBtn.SUIFlat.tex = MOCK.NewObj("Texture", nil, tabBtn.SUIFlat)
+	SK.PaintTab(tabBtn, true)
+	local selOk = (tabPt == "CENTER" and tabRel == tabBtn.SUIFlat and tabX == 0 and tabY == 0)
+	SK.PaintTab(tabBtn, false)
+	local unselOk = (tabPt == "CENTER" and tabRel == tabBtn.SUIFlat and tabX == 0 and tabY == 0)
+	check("PaintTab centers label identically in selected and unselected states", selOk and unselOk)
+
+	-- CharacterFrame Reputation/Currency header band shows only when PaperDollFrame is hidden and centers TitleText
+	local oldCF, oldPD = _G.CharacterFrame, _G.PaperDollFrame
+	local cf = MOCK.NewObj("Frame", "CharacterFrame", UIParent)
+	cf.Inset = MOCK.NewObj("Frame", nil, cf)
+	cf.SUIFlat = MOCK.NewObj("Frame", nil, cf)
+	cf.SUIFlat:SetWidth(360)
+	cf.TitleContainer = MOCK.NewObj("Frame", nil, cf)
+	cf.TitleContainer.TitleText = MOCK.NewObj("FontString", nil, cf.TitleContainer)
+	local tPt, tRel
+	cf.TitleContainer.TitleText.SetPoint = function(_, p, rel) tPt, tRel = p, rel end
+	local pd = MOCK.NewObj("Frame", "PaperDollFrame", cf)
+	pd:Hide()
+	_G.CharacterFrame, _G.PaperDollFrame = cf, pd
+	ns.CharacterSheet.CenterHeader()
+	check("Reputation/Currency tab shows plum header band and centers title on it",
+		cf.SUISubHeader ~= nil and cf.SUISubHeader:IsShown() and tPt == "CENTER" and tRel == cf.SUISubHeader)
+	pd:Show()
+	ns.CharacterSheet.CenterHeader()
+	check("Main Character tab hides sub-tab header band (keeps Character page styling untouched)",
+		not cf.SUISubHeader:IsShown())
+	_G.CharacterFrame, _G.PaperDollFrame = oldCF, oldPD
+
+	flushErrors("Statistics skin, tab centering, and Rep/Currency headers")
+end
+
+-- Adventure Guide tabs, Achievement tab text re-centering, Game Menu, and SettingsPanel (Options)
+do
+	local SK = ns.Skins
+
+	-- Achievement tab label re-centered after AchievementFrame_UpdateTabs shifts it down (keeps native tab font size)
+	local achTab1 = MOCK.NewObj("Button", "AchievementFrameTab1", _G.AchievementFrame)
+	achTab1.Text = MOCK.NewObj("FontString", nil, achTab1)
+	achTab1.SUIFlat = MOCK.NewObj("Frame", nil, achTab1)
+	achTab1.SUIFlat.tex = MOCK.NewObj("Texture", nil, achTab1.SUIFlat)
+	local atPt, atRel, atY, atFontSize
+	achTab1.Text.SetPoint = function(_, p, rel, _, _, y) atPt, atRel, atY = p, rel, y end
+	achTab1.Text.SetFont = function(_, _, sz) atFontSize = sz end
+	_G.AchievementFrameTab1 = achTab1
+	SK.AchievementTitleForTab()
+	check("AchievementTitleForTab centers AchievementFrameTab1 label without inflating font size",
+		atPt == "CENTER" and atRel == achTab1.SUIFlat and atY == 0 and atFontSize == nil)
+	_G.AchievementFrameTab1 = nil
+
+	-- Adventure Guide (EncounterJournal) skins all 7 bottom tabs
+	local ej = MOCK.NewObj("Frame", "EncounterJournal", UIParent)
+	ej.JourneysTab = MOCK.NewObj("Button", nil, ej)
+	ej.MonthlyActivitiesTab = MOCK.NewObj("Button", nil, ej)
+	ej.suggestTab = MOCK.NewObj("Button", nil, ej)
+	ej.dungeonsTab = MOCK.NewObj("Button", nil, ej)
+	ej.raidsTab = MOCK.NewObj("Button", nil, ej)
+	ej.LootJournalTab = MOCK.NewObj("Button", nil, ej)
+	ej.TutorialsTab = MOCK.NewObj("Button", nil, ej)
+	ej.JourneysTab.LeftDisabled = MOCK.NewObj("Texture", nil, ej.JourneysTab)
+	_G.EncounterJournal = ej
+	local ejDef
+	for _, d in ipairs(SK.WINDOWS) do if d.frame == "EncounterJournal" then ejDef = d end end
+	SK.SkinWindow(ejDef)
+	check("EncounterJournal skins all bottom tabs and hides disabled tab art",
+		ej.JourneysTab.SUIFlat ~= nil and ej.MonthlyActivitiesTab.SUIFlat ~= nil
+		and ej.suggestTab.SUIFlat ~= nil and ej.dungeonsTab.SUIFlat ~= nil
+		and ej.raidsTab.SUIFlat ~= nil and ej.LootJournalTab.SUIFlat ~= nil
+		and ej.TutorialsTab.SUIFlat ~= nil and ej.JourneysTab.LeftDisabled._alpha == 0)
+	_G.EncounterJournal = nil
+
+	-- GameMenuFrame: safe full skin (header band + pooled flat buttons, zero fields written on frame)
+	local gm = MOCK.NewObj("Frame", "GameMenuFrame", UIParent)
+	gm.Border = MOCK.NewObj("Frame", nil, gm)
+	gm.Header = MOCK.NewObj("Frame", nil, gm)
+	gm.Header.CenterBG = MOCK.NewObj("Texture", nil, gm.Header)
+	gm.Header.Text = MOCK.NewObj("FontString", nil, gm.Header)
+	local gmBtn = MOCK.NewObj("Button", nil, gm)
+	gmBtn.Left = MOCK.NewObj("Texture", nil, gmBtn)
+	gmBtn.Center = MOCK.NewObj("Texture", nil, gmBtn)
+	gmBtn.Right = MOCK.NewObj("Texture", nil, gmBtn)
+	gmBtn.Text = MOCK.NewObj("FontString", nil, gmBtn)
+	gm.buttonPool = {
+		EnumerateActive = function()
+			local done
+			return function() if not done then done = true; return gmBtn end end
+		end,
+	}
+	gm.InitButtons = function()
+		gmBtn.Left:SetAlpha(1)
+		gmBtn.Center:SetAlpha(1)
+		gmBtn:SetScript("OnEnter", nil)
+	end
+	_G.GameMenuFrame = gm
+	local gmDef
+	for _, d in ipairs(SK.WINDOWS) do if d.frame == "GameMenuFrame" then gmDef = d end end
+	SK.SkinWindow(gmDef)
+	check("GameMenuFrame skinned safely with plum header and flat buttons (Center slice hidden, no fields written)",
+		SK.GetBackdrop(gm) ~= nil and SK.GetBackdrop(gm).band ~= nil and SK.GetBackdrop(gm).ignoreInLayout == true
+		and gm.Border._alpha == 0 and gm.Header.CenterBG._alpha == 0
+		and gmBtn.Left._alpha == 0 and gmBtn.Center._alpha == 0 and gmBtn.Right._alpha == 0
+		and rawget(gm, "SUISkin") == nil and rawget(gm, "SUISkinned") == nil)
+	gm:InitButtons()
+	check("GameMenuFrame InitButtons post-hook keeps ThreeSlice Center hidden and re-attaches hover hook",
+		gmBtn.Left._alpha == 0 and gmBtn.Center._alpha == 0 and gmBtn:GetScript("OnEnter") ~= nil)
+	_G.GameMenuFrame = nil
+
+	-- SettingsPanel (Options): safe skin with header, Game/AddOns tabs, buttons, and inset panels
+	local sp = MOCK.NewObj("Frame", "SettingsPanel", UIParent)
+	sp.Bg = MOCK.NewObj("Frame", nil, sp)
+	sp.NineSlice = MOCK.NewObj("Frame", nil, sp)
+	sp.NineSlice.TopEdge = MOCK.NewObj("Texture", nil, sp.NineSlice)
+	sp.NineSlice.Text = MOCK.NewObj("FontString", nil, sp.NineSlice)
+	sp.GameTab = MOCK.NewObj("Button", nil, sp)
+	sp.GameTab.Left = MOCK.NewObj("Texture", nil, sp.GameTab)
+	sp.GameTab.Text = MOCK.NewObj("FontString", nil, sp.GameTab)
+	sp.GameTab.SetSelected = function() end
+	local spTabY
+	sp.GameTab.SetPoint = function(_, _, _, _, _, y) spTabY = y end
+	sp.AddOnsTab = MOCK.NewObj("Button", nil, sp)
+	sp.AddOnsTab.Left = MOCK.NewObj("Texture", nil, sp.AddOnsTab)
+	sp.AddOnsTab.Text = MOCK.NewObj("FontString", nil, sp.AddOnsTab)
+	sp.CloseButton = MOCK.NewObj("Button", nil, sp)
+	sp.CloseButton.Left = MOCK.NewObj("Texture", nil, sp.CloseButton)
+	sp.ApplyButton = MOCK.NewObj("Button", nil, sp)
+	sp.CategoryList = MOCK.NewObj("Frame", nil, sp)
+	sp.Container = MOCK.NewObj("Frame", nil, sp)
+	sp.Container.SettingsList = { Header = { DefaultsButton = MOCK.NewObj("Button", nil, sp.Container) } }
+	sp.Container.SettingsList.Header.DefaultsButton.Left = MOCK.NewObj("Texture", nil, sp.Container.SettingsList.Header.DefaultsButton)
+	_G.SettingsPanel = sp
+	local spDef
+	for _, d in ipairs(SK.WINDOWS) do if d.frame == "SettingsPanel" then spDef = d end end
+	SK.SkinWindow(spDef)
+	check("SettingsPanel skinned safely with header, tabs below accent line, flat buttons, and zero frame fields",
+		SK.GetBackdrop(sp) ~= nil and SK.GetBackdrop(sp).band ~= nil
+		and sp.Bg._alpha == 0 and sp.NineSlice.TopEdge._alpha == 0
+		and sp.GameTab.Left._alpha == 0 and sp.AddOnsTab.Left._alpha == 0
+		and spTabY == -33 and sp.GameTab:GetHeight() == 28 and sp.AddOnsTab:GetHeight() == 28
+		and sp.CloseButton.Left._alpha == 0
+		and sp.Container.SettingsList.Header.DefaultsButton.Left._alpha == 0
+		and rawget(sp, "SUISkin") == nil and rawget(sp, "SUISkinned") == nil)
+	_G.SettingsPanel = nil
+
+	flushErrors("Adventure Guide tabs, Game Menu, and Options skin")
+end
+
+-- Character Sheet right sidebar panes (Titles & Equipment Sets) + AddOns & Support window skins
+do
+	local CS = ns.CharacterSheet
+	local SK = ns.Skins
+
+	-- Titles and Equipment Sets stretch to the bottom of CharacterFrameInsetRight
+	local origPdf, origIr = _G.PaperDollFrame, _G.CharacterFrameInsetRight
+	local ir = MOCK.NewObj("Frame", "CharacterFrameInsetRight", UIParent)
+	local pdf = MOCK.NewObj("Frame", "PaperDollFrame", UIParent)
+	pdf.TitleManagerPane = MOCK.NewObj("Frame", nil, pdf)
+	pdf.TitleManagerPane.ScrollBox = MOCK.NewObj("Frame", nil, pdf.TitleManagerPane)
+	pdf.EquipmentManagerPane = MOCK.NewObj("Frame", nil, pdf)
+	pdf.EquipmentManagerPane.ScrollBox = MOCK.NewObj("Frame", nil, pdf.EquipmentManagerPane)
+	pdf.EquipmentManagerPane.ScrollBar = MOCK.NewObj("Frame", nil, pdf.EquipmentManagerPane)
+	local tmBottom, emBottom, emBarBottom
+	pdf.TitleManagerPane.ScrollBox.SetPoint = function(_, p, rel, rp, _, y)
+		if p == "BOTTOMLEFT" then tmBottom = { rel = rel, rp = rp, y = y } end
+	end
+	pdf.EquipmentManagerPane.ScrollBox.SetPoint = function(_, p, rel, rp, _, y)
+		if p == "BOTTOMLEFT" then emBottom = { rel = rel, rp = rp, y = y } end
+	end
+	pdf.EquipmentManagerPane.ScrollBar.SetPoint = function(_, p, rel, rp, _, y)
+		if p == "BOTTOMLEFT" then emBarBottom = { rel = rel, rp = rp, y = y } end
+	end
+	_G.PaperDollFrame, _G.CharacterFrameInsetRight = pdf, ir
+	CS.LayoutSidebarPanes()
+	local _, eh = CS.Extra()
+	check("TitleManagerPane & ScrollBox stretch to bottom of CharacterFrameInsetRight",
+		pdf.TitleManagerPane:GetHeight() == 354 + eh
+		and tmBottom and tmBottom.rel == ir and tmBottom.rp == "BOTTOMLEFT" and tmBottom.y == 4)
+	check("EquipmentManagerPane ScrollBox & ScrollBar stretch to bottom of CharacterFrameInsetRight",
+		pdf.EquipmentManagerPane:GetHeight() == 331 + eh
+		and emBottom and emBottom.rel == ir and emBottom.rp == "BOTTOMLEFT" and emBottom.y == 4
+		and emBarBottom and emBarBottom.rel == pdf.EquipmentManagerPane.ScrollBox and emBarBottom.y == 4)
+	_G.PaperDollFrame, _G.CharacterFrameInsetRight = origPdf, origIr
+
+	-- AddonList: safe skin with plum header, flat buttons, ScrollBox inset, zero fields written
+	local al = MOCK.NewObj("Frame", "AddonList", UIParent)
+	al.NineSlice = MOCK.NewObj("Frame", nil, al)
+	al.Bg = MOCK.NewObj("Frame", nil, al)
+	al.TitleContainer = MOCK.NewObj("Frame", nil, al)
+	al.TitleContainer.TitleText = MOCK.NewObj("FontString", nil, al.TitleContainer)
+	al.EnableAllButton = MOCK.NewObj("Button", nil, al)
+	al.EnableAllButton.Center = MOCK.NewObj("Texture", nil, al.EnableAllButton)
+	al.DisableAllButton = MOCK.NewObj("Button", nil, al)
+	al.OkayButton = MOCK.NewObj("Button", nil, al)
+	al.CancelButton = MOCK.NewObj("Button", nil, al)
+	al.ScrollBox = MOCK.NewObj("Frame", nil, al)
+	_G.AddonList = al
+	local alDef
+	for _, d in ipairs(SK.WINDOWS) do if d.frame == "AddonList" then alDef = d end end
+	SK.SkinWindow(alDef)
+	check("AddonList skinned safely with header, flat buttons (Center hidden), and zero fields",
+		SK.GetBackdrop(al) ~= nil and SK.GetBackdrop(al).band ~= nil
+		and al.NineSlice._alpha == 0 and al.Bg._alpha == 0
+		and al.EnableAllButton.Center._alpha == 0
+		and rawget(al, "SUISkin") == nil and rawget(al, "SUISkinned") == nil)
+	_G.AddonList = nil
+
+	-- HelpFrame (Support): safe outer frame skin + Browser inset cleanly below plum header
+	local hf = MOCK.NewObj("Frame", "HelpFrame", UIParent)
+	hf.NineSlice = MOCK.NewObj("Frame", nil, hf)
+	hf.Bg = MOCK.NewObj("Frame", nil, hf)
+	hf.TitleContainer = MOCK.NewObj("Frame", nil, hf)
+	hf.TitleContainer.TitleText = MOCK.NewObj("FontString", nil, hf.TitleContainer)
+	hf.Browser = MOCK.NewObj("Frame", nil, hf)
+	hf.Browser.BrowserInset = MOCK.NewObj("Frame", nil, hf.Browser)
+	hf.Browser.BrowserInset.NineSlice = MOCK.NewObj("Frame", nil, hf.Browser.BrowserInset)
+	local hfBrowserTopY
+	hf.Browser.SetPoint = function(_, p, _, _, _, y)
+		if p == "TOPLEFT" then hfBrowserTopY = y end
+	end
+	_G.HelpFrame = hf
+	local hfDef
+	for _, d in ipairs(SK.WINDOWS) do if d.frame == "HelpFrame" then hfDef = d end end
+	SK.SkinWindow(hfDef)
+	check("HelpFrame skinned safely with header, Browser offset below header, and zero fields",
+		SK.GetBackdrop(hf) ~= nil and SK.GetBackdrop(hf).band ~= nil
+		and hf.NineSlice._alpha == 0 and hf.Browser.BrowserInset.NineSlice._alpha == 0
+		and hfBrowserTopY == -28
+		and rawget(hf, "SUISkin") == nil and rawget(hf, "SUISkinned") == nil)
+	_G.HelpFrame = nil
+
+	flushErrors("Sidebar panes, AddonList, and HelpFrame skin")
 end
 
 -- calls to names the mock doesn't know: any that match one of our own local functions means a

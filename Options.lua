@@ -479,17 +479,24 @@ function PageMixin:Position(title, getKey, note)
 			local m = mover()
 			if not eb:HasFocus() then eb:SetText(m and m.getPoint()[idx + 1] or "") end
 		end
-		eb:SetScript("OnEnterPressed", function(self)
+		local function commit(self)
 			local m, v = mover(), tonumber(self:GetText())
 			if m and v then
 				local p = m.getPoint()
-				local np = { p[1], p[2], p[3] }
-				np[idx + 1] = math.floor(v + 0.5)
-				ns:SetMoverPoint(getKey(), np)
+				local rounded = math.floor(v + 0.5)
+				if p[idx + 1] ~= rounded then
+					local np = { p[1], p[2], p[3] }
+					np[idx + 1] = rounded
+					ns:SetMoverPoint(getKey(), np)
+				end
 			end
-			self:ClearFocus()
 			sync()
+		end
+		eb:SetScript("OnEnterPressed", function(self)
+			commit(self)
+			self:ClearFocus()
 		end)
+		eb:SetScript("OnEditFocusLost", commit)
 		local prev = eb
 		for _, step in ipairs({ -10, -1, 1, 10 }) do
 			local b = FlatButton(holder, (step > 0 and "+" or "") .. step, 36, function()
@@ -646,7 +653,14 @@ end
 -- Page builders
 ---------------------------------------------------------------------------
 local healthTextChoices = { { "none", "None" }, { "percent", "%" }, { "current", "HP" }, { "both", "Both" } }
-local healthPrecisionChoices = { { "short", "1M" }, { "decimal", "1.2M" }, { "thousands", "1045K" }, { "exact", "990,231" } }
+local healthPrecisionChoices = { { "short", "1M" }, { "decimal", "1.2M" }, { "exact", "1,245,678" } }
+local function PrecisionGetter(t, k)
+	return function()
+		local v = t()[k]
+		if v == "thousands" then return "decimal" end
+		return v or "short"
+	end
+end
 
 local function Getter(t, k) return function() return t()[k] end end
 local function Setter(t, k) return function(v) t()[k] = v end end
@@ -754,9 +768,27 @@ local function BuildUnitPage(page, unit)
 		page:Check("Group leader icon", Getter(cfg, "leaderIcon"), Setter(cfg, "leaderIcon"))
 	end
 	page:Choice("Health text", healthTextChoices, Getter(cfg, "healthText"), Setter(cfg, "healthText"))
-	page:Choice("Health number format", healthPrecisionChoices, Getter(cfg, "healthPrecision"), Setter(cfg, "healthPrecision"))
+	page:Choice("Health number format", healthPrecisionChoices, PrecisionGetter(cfg, "healthPrecision"), Setter(cfg, "healthPrecision"))
 	page:TextStyle("Name text", function() return cfg().nameStyle end, { classColor = true })
 	page:TextStyle("Health text", function() return cfg().healthStyle end)
+	page:Header("Raid icon")
+	page:Check("Raid icon (star, skull...)", Getter(cfg, "marker"), Setter(cfg, "marker"))
+	page:Slider("Raid icon size", 8, 60, 1, Getter(cfg, "markerSize"), Setter(cfg, "markerSize"))
+	page:Dropdown("Raid icon goes", { { "TOP", "Top edge" }, { "BOTTOM", "Bottom edge" }, { "LEFT", "Left edge" }, { "RIGHT", "Right edge" }, { "CENTER", "Middle" } },
+		Getter(cfg, "markerAnchor"), Setter(cfg, "markerAnchor"))
+	page:Slider("Raid icon X", -200, 200, 1, Getter(cfg, "markerX"), Setter(cfg, "markerX"))
+	page:Slider("Raid icon Y", -200, 200, 1, Getter(cfg, "markerY"), Setter(cfg, "markerY"))
+	page:Header("Out-of-combat icon (Sap)")
+	page:Check("Show Sap icon when out of combat", Getter(cfg, "oocIcon"), Setter(cfg, "oocIcon"))
+	page:Slider("Sap icon size", 8, 60, 1, Getter(cfg, "oocIconSize"), Setter(cfg, "oocIconSize"))
+	page:Dropdown("Sap icon goes", {
+		{ "TOPLEFT", "Top left" }, { "TOPRIGHT", "Top right" },
+		{ "BOTTOMLEFT", "Bottom left" }, { "BOTTOMRIGHT", "Bottom right" },
+		{ "TOP", "Top edge" }, { "BOTTOM", "Bottom edge" },
+		{ "LEFT", "Left edge" }, { "RIGHT", "Right edge" }, { "CENTER", "Middle" },
+	}, Getter(cfg, "oocIconAnchor"), Setter(cfg, "oocIconAnchor"))
+	page:Slider("Sap icon X", -200, 200, 1, Getter(cfg, "oocIconX"), Setter(cfg, "oocIconX"))
+	page:Slider("Sap icon Y", -200, 200, 1, Getter(cfg, "oocIconY"), Setter(cfg, "oocIconY"))
 end
 
 local function BuildCastbarPage(page)
@@ -874,7 +906,7 @@ local function BuildPartyPage(page)
 	page:Choice("Name shows", nameChoices, Getter(cfg, "nameFormat"), Setter(cfg, "nameFormat"))
 	page:Check("Show level", Getter(cfg, "showLevel"), Setter(cfg, "showLevel"))
 	page:Choice("Health text", healthTextChoices, Getter(cfg, "healthText"), Setter(cfg, "healthText"))
-	page:Choice("Health number format", healthPrecisionChoices, Getter(cfg, "healthPrecision"), Setter(cfg, "healthPrecision"))
+	page:Choice("Health number format", healthPrecisionChoices, PrecisionGetter(cfg, "healthPrecision"), Setter(cfg, "healthPrecision"))
 	page:TextStyle("Name text", function() return cfg().nameStyle end, { classColor = true })
 	page:TextStyle("Health text", function() return cfg().healthStyle end)
 	page:TextStyle("Castbar text", function() return ccfg().textStyle end)
@@ -1114,7 +1146,7 @@ local function BuildPlateEnemyPage(page)
 				c.healthTextMode = v
 			end
 		end)
-	page:Choice("Health number format", healthPrecisionChoices, Getter(cfg, "healthPrecision"), Setter(cfg, "healthPrecision"))
+	page:Choice("Health number format", healthPrecisionChoices, PrecisionGetter(cfg, "healthPrecision"), Setter(cfg, "healthPrecision"))
 	page:Check("Name inside the bar", Getter(cfg, "nameInBar"), Setter(cfg, "nameInBar"))
 	page:Choice("Name shows", nameChoices, Getter(cfg, "nameFormat"), Setter(cfg, "nameFormat"))
 	page:Note("Stormwind Guard: First is Stormwind, Last is Guard. Names the game hides in PvP stay whole.", 36)
@@ -1150,7 +1182,7 @@ local function BuildPlateFriendlyPage(page)
 				c.friendlyHealthTextMode = v
 			end
 		end)
-	page:Choice("Health number format", healthPrecisionChoices, Getter(cfg, "friendlyHealthPrecision"), Setter(cfg, "friendlyHealthPrecision"))
+	page:Choice("Health number format", healthPrecisionChoices, PrecisionGetter(cfg, "friendlyHealthPrecision"), Setter(cfg, "friendlyHealthPrecision"))
 	page:Check("Name on the health bar", Getter(cfg, "friendlyNameInBar"), Setter(cfg, "friendlyNameInBar"))
 	page:Choice("Name shows", nameChoices, Getter(cfg, "friendlyNameFormat"), Setter(cfg, "friendlyNameFormat"))
 	page:Slider("Max name length (0 = full)", 0, 40, 1, Getter(cfg, "friendlyNameMaxChars"), Setter(cfg, "friendlyNameMaxChars"))
@@ -1198,6 +1230,14 @@ local function BuildPlateIconsPage(page)
 		Getter(cfg, "questIconAnchor"), Setter(cfg, "questIconAnchor"))
 	page:Slider("Quest mark X", -200, 200, 1, Getter(cfg, "questIconX"), Setter(cfg, "questIconX"))
 	page:Slider("Quest mark Y", -200, 200, 1, Getter(cfg, "questIconY"), Setter(cfg, "questIconY"))
+	page:Header("Out-of-combat icon (Sap)")
+	page:Check("Sap icon on enemies out of combat", Getter(cfg, "oocIcon"), Setter(cfg, "oocIcon"))
+	page:Check("Only on enemy players", Getter(cfg, "oocIconPlayersOnly"), Setter(cfg, "oocIconPlayersOnly"))
+	page:Slider("Sap icon size", 8, 64, 1, Getter(cfg, "oocIconSize"), Setter(cfg, "oocIconSize"))
+	page:Choice("Sap icon goes", { { "LEFT", "Left" }, { "RIGHT", "Right" }, { "TOP", "Above" }, { "BOTTOM", "Below" } },
+		Getter(cfg, "oocIconAnchor"), Setter(cfg, "oocIconAnchor"))
+	page:Slider("Sap icon X", -200, 200, 1, Getter(cfg, "oocIconX"), Setter(cfg, "oocIconX"))
+	page:Slider("Sap icon Y", -200, 200, 1, Getter(cfg, "oocIconY"), Setter(cfg, "oocIconY"))
 	page:Header("Healers and elites")
 	page:Check("Red cross over enemy healers", Getter(cfg, "enemyHealerIcon"), Setter(cfg, "enemyHealerIcon"))
 	page:Slider("Enemy cross size", 6, 100, 1, Getter(cfg, "healerSize"), Setter(cfg, "healerSize"))
@@ -1843,11 +1883,22 @@ local function BuildArenaPage(page)
 		page:Check(ns.Arena.DR_LABELS[key], Getter(cats, key), Setter(cats, key))
 	end
 	page:Note("Category picking needs Blizzard to tell us which category each icon is. If it hides that in rated games, every category shows; 'Only DRs I can apply' always works.", 62)
+	page:Header("Out-of-combat icon (Sap)")
+	page:Check("Show Sap icon when out of combat", Getter(cfg, "oocIcon"), Setter(cfg, "oocIcon"))
+	page:Slider("Sap icon size", 8, 60, 1, Getter(cfg, "oocIconSize"), Setter(cfg, "oocIconSize"))
+	page:Dropdown("Sap icon goes", {
+		{ "TOPLEFT", "Top left" }, { "TOPRIGHT", "Top right" },
+		{ "BOTTOMLEFT", "Bottom left" }, { "BOTTOMRIGHT", "Bottom right" },
+		{ "TOP", "Top edge" }, { "BOTTOM", "Bottom edge" },
+		{ "LEFT", "Left edge" }, { "RIGHT", "Right edge" }, { "CENTER", "Middle" },
+	}, Getter(cfg, "oocIconAnchor"), Setter(cfg, "oocIconAnchor"))
+	page:Slider("Sap icon X", -200, 200, 1, Getter(cfg, "oocIconX"), Setter(cfg, "oocIconX"))
+	page:Slider("Sap icon Y", -200, 200, 1, Getter(cfg, "oocIconY"), Setter(cfg, "oocIconY"))
 	page:Header("Text")
 	page:Choice("Name shows", nameChoices, Getter(cfg, "nameFormat"), Setter(cfg, "nameFormat"))
 	page:Check("Show level", Getter(cfg, "showLevel"), Setter(cfg, "showLevel"))
 	page:Choice("Health text", healthTextChoices, Getter(cfg, "healthText"), Setter(cfg, "healthText"))
-	page:Choice("Health number format", healthPrecisionChoices, Getter(cfg, "healthPrecision"), Setter(cfg, "healthPrecision"))
+	page:Choice("Health number format", healthPrecisionChoices, PrecisionGetter(cfg, "healthPrecision"), Setter(cfg, "healthPrecision"))
 	page:TextStyle("Name text", function() return cfg().nameStyle end, { classColor = true })
 	page:TextStyle("Health text", function() return cfg().healthStyle end)
 	page:TextStyle("Castbar text", function() return ccfg().textStyle end)
@@ -1897,6 +1948,14 @@ local function BuildBGPage(page)
 	page:Note("Mouseover macros and mouseover casts work on teammates' rows. They can't on enemy rows: the game gives addons no unit for an enemy there.", 48)
 	page:Note("Enemies show live health while visible (nameplate, target, focus, mouseover, carriers) and keep their last known health, faded, when out of sight.", 48)
 	page:Note("Once a match is live, specs may only be available as text and roles can't be used for sorting.", 36)
+	page:Header("Out-of-combat icon (Sap)")
+	page:Check("Show Sap icon when out of combat", Getter(cfg, "oocIcon"), Setter(cfg, "oocIcon"))
+	page:Slider("Sap icon size", 8, 48, 1, Getter(cfg, "oocIconSize"), Setter(cfg, "oocIconSize"))
+	page:Choice("Sap icon goes", { { "LEFT", "Left" }, { "CENTER", "Middle" }, { "RIGHT", "Right" } },
+		Getter(cfg, "oocIconAnchor"), Setter(cfg, "oocIconAnchor"))
+	page:Slider("Sap icon X", -200, 200, 1, Getter(cfg, "oocIconX"), Setter(cfg, "oocIconX"))
+	page:Slider("Sap icon Y", -200, 200, 1, Getter(cfg, "oocIconY"), Setter(cfg, "oocIconY"))
+	page:Note("Per side (Enemies or Allies). On enemies it shows while they're visible (nameplate, target, focus, mouseover, carrier) and hides when out of sight.", 48)
 	local function allies() return ns.db.bgAllies end
 	page:Header("Buffs on allies")
 	page:Check("Color health bar when dispellable", Getter(allies, "dispelColor"), Setter(allies, "dispelColor"))
@@ -2075,9 +2134,10 @@ local function BuildMatchHistoryPage(page)
 	page:Column(2)
 	page:Header("Mythic+ & Raids")
 	page:Check("Mythic+ runs", Getter(cfg, "mplus"), Setter(cfg, "mplus"))
+	page:Check("Abandoned keys (when abandon vote passes)", Getter(cfg, "mplusAbandoned"), Setter(cfg, "mplusAbandoned"))
 	page:Check("Raid boss kills", Getter(cfg, "raid"), Setter(cfg, "raid"))
 	page:Check("Raid wipes (track pull progress)", Getter(cfg, "raidWipes"), Setter(cfg, "raidWipes"))
-	page:Note("Mythic+ saves key level, timed/depleted, score, timer, party deaths and everyone's damage, healing, interrupts and dispels. Raids save difficulty, boss, kill/wipe, length, deaths and raid stats.", 76)
+	page:Note("Mythic+ saves key level, timed/depleted/abandoned, score, timer, party deaths and everyone's damage, healing, interrupts and dispels. Raids save difficulty, boss, kill/wipe, length, deaths and raid stats.", 76)
 	page:Header("Import & Export")
 	page:Note("Bring in your Rated Tracker PvP history (Rated Tracker has to be enabled for that session; duplicates are skipped).", 44)
 	page:Button("Import Rated Tracker history", function() ns.MatchRecorder.Import() end, 240)
@@ -2387,6 +2447,34 @@ local function BuildMythicPlusPage(page)
 	page:Note("Auto-insert slots your keystone as soon as you open the Font of Power. The !keys responder replies in party or guild chat with a clickable link to your current keystone.", 54)
 end
 
+local function BuildBattleResPage(page)
+	local function cfg() return ns.db.misc.battleRes end
+	page:Column(1)
+	page:Header("Battle Res")
+	page:Check("Enabled", Getter(cfg, "enabled"), Setter(cfg, "enabled"))
+	page:Button("Test mode on / off", function()
+		if ns.BattleRes and ns.BattleRes.SetTestMode then ns.BattleRes.SetTestMode(not ns.BattleRes.testMode) end
+	end)
+	page:Note("Standalone button for your battle res (Rebirth, Soulstone, Raise Ally or Intercession). Hidden on classes without one. Shows available charges, the refill swipe while recharging, and the countdown timer when none are left.", 72)
+	page:Dropdown("Show in", {
+		{ "pve", "Dungeons & Raids" },
+		{ "mplusRaid", "Mythic+ & Raids" },
+		{ "always", "Always" },
+	}, Getter(cfg, "where"), Setter(cfg, "where"))
+	page:Check("Only while in combat", Getter(cfg, "onlyInCombat"), Setter(cfg, "onlyInCombat"))
+	page:Check("Only when a party or raid member is dead", Getter(cfg, "onlyWhenDead"), Setter(cfg, "onlyWhenDead"))
+	page:Check("Click button to cast", Getter(cfg, "clickable"), Setter(cfg, "clickable"))
+	page:Check("Show spell tooltip on hover", Getter(cfg, "showTooltip"), Setter(cfg, "showTooltip"))
+	page:Check("Show refill swipe while recharging", Getter(cfg, "showRefillSwipe"), Setter(cfg, "showRefillSwipe"))
+	page:Position(nil, function() return "battleRes" end)
+
+	page:Column(2)
+	page:Header("Look")
+	page:Slider("Icon size", 20, 120, 2, Getter(cfg, "size"), Setter(cfg, "size"))
+	page:Slider("Timer text size (0 = auto)", 0, 48, 1, Getter(cfg, "timerSize"), Setter(cfg, "timerSize"))
+	page:TextStyle("Charge count text", function() return cfg().countStyle end, { maxSize = 64 })
+end
+
 local function BuildBossWarningsPage(page)
 	local BW = ns.BossWarnings
 	local fallback = {}
@@ -2447,6 +2535,31 @@ local function BuildSkinsPage(page)
 		page:Check(def.label, Getter(cfg, def.key), Setter(cfg, def.key), true)
 	end
 	page:Note("Protected windows (Bags, Bank, Transmogrify, Auction House, Map, Talents, Popups, etc.) only restyle their outer frame and tabs out of combat so item, spell and talent buttons stay untainted.", 62)
+	page:Header("Achievement & Alert Toasts")
+	page:Check("Achievement & criteria toasts (flat card + glow sweep & sparkles)", Getter(cfg, "achievementToasts"), Setter(cfg, "achievementToasts"))
+	page:Check("Show reward / description on achievement toasts", Getter(cfg, "achievementReward"), Setter(cfg, "achievementReward"))
+	page:Check("Other toasts (Loot, Collections, World Quest)", Getter(cfg, "otherToasts"), Setter(cfg, "otherToasts"))
+	page:Slider("Toast size", 0.60, 2.00, 0.05, function() return cfg().toastScale or 1.25 end, Setter(cfg, "toastScale"))
+	page:Check("Move toasts (custom position)", Getter(cfg, "toastMove"), Setter(cfg, "toastMove"))
+	page:Choice("Stack direction", { { "UP", "Up" }, { "DOWN", "Down" } }, function() return cfg().toastGrowth or "UP" end, Setter(cfg, "toastGrowth"))
+	page:Position("Toast position", function() return "toasts" end)
+	page:Choice("Auto-screenshot achievements", { { "off", "Off" }, { "all", "All new" }, { "fos", "Feats of Strength" } },
+		function()
+			local c = cfg()
+			if not c.achievementScreenshot then return "off" end
+			return c.achievementScreenshotFoSOnly and "fos" or "all"
+		end,
+		function(v)
+			local c = cfg()
+			c.achievementScreenshot = (v ~= "off")
+			c.achievementScreenshotFoSOnly = (v == "fos")
+		end)
+	page:Note("Click any preview button below to compare the styled cards live (click a preview toast to dismiss it).", 36)
+	page:Button("Preview: Achievement", function() if ns.Skins and ns.Skins.PreviewToast then ns.Skins.PreviewToast("achievement") end end)
+	page:Button("Preview: Feat of Strength", function() if ns.Skins and ns.Skins.PreviewToast then ns.Skins.PreviewToast("fos") end end)
+	page:Button("Preview: Guild Achievement", function() if ns.Skins and ns.Skins.PreviewToast then ns.Skins.PreviewToast("guild") end end)
+	page:Button("Preview: Loot Toast", function() if ns.Skins and ns.Skins.PreviewToast then ns.Skins.PreviewToast("loot") end end)
+	page:Button("Preview: Collection (Mount)", function() if ns.Skins and ns.Skins.PreviewToast then ns.Skins.PreviewToast("mount") end end)
 end
 
 local function BuildTooltipPage(page)
@@ -2454,6 +2567,8 @@ local function BuildTooltipPage(page)
 	page:Column(1)
 	page:Header("Tooltip")
 	page:Check("Enabled", Getter(cfg, "enabled"), Setter(cfg, "enabled"), true)
+	page:Check("Flat look (1px border, flat health bar)", Getter(cfg, "skin"), Setter(cfg, "skin"))
+	page:Slider("Background opacity", 0, 1, 0.05, Getter(cfg, "bgAlpha"), Setter(cfg, "bgAlpha"))
 	page:Slider("Size", 0.5, 2, 0.05, Getter(cfg, "scale"), Setter(cfg, "scale"))
 	page:Header("Where it shows")
 	page:Choice("Anchor", { { "mouse", "Mouse" }, { "fixed", "Fixed spot" }, { "blizzard", "Blizzard" } }, Getter(cfg, "anchor"), Setter(cfg, "anchor"))
@@ -2584,7 +2699,7 @@ local function BuildPartyTargetsPage(page)
 	page:Choice("Name shows", nameChoices, Getter(cfg, "nameFormat"), Setter(cfg, "nameFormat"))
 	page:Check("Show level", Getter(cfg, "showLevel"), Setter(cfg, "showLevel"))
 	page:Choice("Health text", healthTextChoices, Getter(cfg, "healthText"), Setter(cfg, "healthText"))
-	page:Choice("Health number format", healthPrecisionChoices, Getter(cfg, "healthPrecision"), Setter(cfg, "healthPrecision"))
+	page:Choice("Health number format", healthPrecisionChoices, PrecisionGetter(cfg, "healthPrecision"), Setter(cfg, "healthPrecision"))
 	page:TextStyle("Name text", function() return cfg().nameStyle end, { classColor = true })
 	page:TextStyle("Health text", function() return cfg().healthStyle end)
 end
@@ -2647,7 +2762,7 @@ local function BuildRaidPage(page)
 	page:Slider("Max name length (0 = full)", 0, 20, 1, Getter(cfg, "nameMaxChars"), Setter(cfg, "nameMaxChars"))
 	page:Choice("Name goes", { { "TOPLEFT", "Top left" }, { "TOP", "Top middle" } }, Getter(cfg, "namePosition"), Setter(cfg, "namePosition"))
 	page:Choice("Health text", healthTextChoices, Getter(cfg, "healthText"), Setter(cfg, "healthText"))
-	page:Choice("Health number format", healthPrecisionChoices, Getter(cfg, "healthPrecision"), Setter(cfg, "healthPrecision"))
+	page:Choice("Health number format", healthPrecisionChoices, PrecisionGetter(cfg, "healthPrecision"), Setter(cfg, "healthPrecision"))
 	page:Choice("Health text goes", { { "CENTER", "Middle" }, { "BOTTOM", "Bottom" }, { "TOPRIGHT", "Top right" } }, Getter(cfg, "healthPosition"), Setter(cfg, "healthPosition"))
 	page:Note("\"Dead\" and \"Offline\" show even with the health text off.", 22)
 	page:TextStyle("Name text", function() return cfg().nameStyle end, { classColor = true })
@@ -2719,7 +2834,7 @@ local function BuildBossPage(page)
 	page:Choice("Name shows", nameChoices, Getter(cfg, "nameFormat"), Setter(cfg, "nameFormat"))
 	page:Check("Show level", Getter(cfg, "showLevel"), Setter(cfg, "showLevel"))
 	page:Choice("Health text", healthTextChoices, Getter(cfg, "healthText"), Setter(cfg, "healthText"))
-	page:Choice("Health number format", healthPrecisionChoices, Getter(cfg, "healthPrecision"), Setter(cfg, "healthPrecision"))
+	page:Choice("Health number format", healthPrecisionChoices, PrecisionGetter(cfg, "healthPrecision"), Setter(cfg, "healthPrecision"))
 	page:TextStyle("Name text", function() return cfg().nameStyle end)
 	page:TextStyle("Health text", function() return cfg().healthStyle end)
 end
@@ -3332,6 +3447,7 @@ local pages = {
 	} },
 	{ "PvE", children = {
 		{ "Mythic+", BuildMythicPlusPage },
+		{ "Battle Res", BuildBattleResPage },
 		{ "Boss Warnings", BuildBossWarningsPage },
 	} },
 	{ "History", BuildMatchHistoryPage },
@@ -3644,6 +3760,7 @@ local function CreateWindow()
 		["PvP > Blitz Map"] = { "blitzMap" },
 		["PvP > Queue Time & MMR"] = { "queueInfo" },
 		["PvE > Mythic+"] = { { "misc", "mplusTeleport" }, { "misc", "auto", "autoKeystone" }, { "misc", "auto", "keysResponder" } },
+		["PvE > Battle Res"] = { { "misc", "battleRes" } },
 		["PvE > Boss Warnings"] = { "bossWarnings" },
 		["History"] = { "matchHistory" },
 		["Interface > Action Bars"] = { "actionBars" },

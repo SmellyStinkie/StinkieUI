@@ -12,6 +12,7 @@ local function dcfg() return ns.db.misc.decor end
 local function qcfg() return ns.db.misc.quickBuy end
 local function acfg() return ns.db.misc.auto end
 local function tpcfg() return ns.db.misc.mplusTeleport end
+local function brcfg() return ns.db.misc.battleRes end
 local function rcfg() return ns.db.misc.reminders end
 
 ---------------------------------------------------------------------------
@@ -1011,19 +1012,51 @@ function MISC.ApplyCameraZoom()
 	end
 end
 
-function MISC.OnCinematic()
+-- Skips cinematics and in-engine scripted scenes safely. Never call StopCinematic() on a
+-- scripted scene (canBeCancelled=false): that hides Blizzard's CinematicFrame while leaving the
+-- scene camera running, breaking Esc/manual cancel. Scenes must use CancelScene() instead.
+local function SkipCinematicNow(canBeCancelled)
 	if not acfg().skipCinematics or (IsShiftKeyDown and IsShiftKeyDown()) then return false end
-	if StopCinematic then pcall(StopCinematic) end
-	Say("Skipped cinematic (hold Shift to watch).")
+	if canBeCancelled then
+		if StopCinematic then pcall(StopCinematic) end
+		Say("Skipped cinematic (hold Shift to watch).")
+		return true
+	end
+	if IsInCinematicScene and IsInCinematicScene() and CanCancelScene and CanCancelScene() and CancelScene then
+		pcall(CancelScene)
+		Say("Skipped cutscene (hold Shift to watch).")
+		return true
+	end
+	return false
+end
+
+function MISC.OnCinematic(event, canBeCancelled)
+	if not acfg().skipCinematics or (IsShiftKeyDown and IsShiftKeyDown()) then return false end
+	local isReal = (canBeCancelled == true)
+	if C_Timer and C_Timer.After then
+		C_Timer.After(0, function() SkipCinematicNow(isReal) end)
+		return true
+	end
+	return SkipCinematicNow(isReal)
+end
+
+local function SkipMovieNow()
+	if not acfg().skipCinematics or (IsShiftKeyDown and IsShiftKeyDown()) then return false end
+	local mf = _G.MovieFrame
+	if not mf then return false end
+	if mf.StopMovie then pcall(mf.StopMovie, mf) end
+	if mf.Hide then pcall(mf.Hide, mf) end
+	Say("Skipped movie (hold Shift to watch).")
 	return true
 end
 
 function MISC.OnMovie()
 	if not acfg().skipCinematics or (IsShiftKeyDown and IsShiftKeyDown()) then return false end
-	local mf = _G.MovieFrame
-	if mf and mf.StopMovie then pcall(mf.StopMovie, mf) end
-	Say("Skipped movie (hold Shift to watch).")
-	return true
+	if C_Timer and C_Timer.After then
+		C_Timer.After(0, SkipMovieNow)
+		return true
+	end
+	return SkipMovieNow()
 end
 
 function MISC.OnDuel(event, sender)
@@ -1857,6 +1890,19 @@ function TP.UpdateCooldown()
 	end
 end
 
+local tpActiveEv
+local function SyncTPActiveEvents(on)
+	if not tpActiveEv then return end
+	if on and not tpActiveEv.listening then
+		tpActiveEv.listening = true
+		tpActiveEv:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
+		tpActiveEv:RegisterEvent("SPELL_UPDATE_COOLDOWN")
+	elseif not on and tpActiveEv.listening then
+		tpActiveEv.listening = nil
+		tpActiveEv:UnregisterAllEvents()
+	end
+end
+
 function TP.Show(spellID, dungeonName, mapID, isTest)
 	if not spellID then return false end
 	ns:RunOOC(function()
@@ -1874,6 +1920,7 @@ function TP.Show(spellID, dungeonName, mapID, isTest)
 		ns:ApplyPoint(f, tpcfg().point)
 		f:Show()
 		if TP.esc then TP.esc:Show() end
+		SyncTPActiveEvents(true)
 		TP.UpdateCooldown()
 	end)
 	return true
@@ -1881,6 +1928,7 @@ end
 
 function TP.Hide()
 	TP.spellID, TP.mapID, TP.isTest = nil, nil, nil
+	SyncTPActiveEvents(false)
 	if TP.esc and TP.esc:IsShown() then TP.esc:Hide() end
 	if TP.frame then
 		ns:RunOOC(function()
@@ -1981,9 +2029,15 @@ local function InitMPlusTeleport()
 			pcall(TP.OnJoinedGroup, searchResultID)
 		end
 	end)
-	ns:On("UNIT_SPELLCAST_SUCCEEDED", function(_, unit, _, spellID)
-		if unit == "player" and TP.spellID and not issecret(spellID) and spellID == TP.spellID then
-			TP.Hide()
+	-- Only listen to player spellcasts and cooldowns while the teleport popup is actually open.
+	tpActiveEv = CreateFrame("Frame")
+	tpActiveEv:SetScript("OnEvent", function(_, event, unit, _, spellID)
+		if event == "UNIT_SPELLCAST_SUCCEEDED" then
+			if unit == "player" and TP.spellID and not issecret(spellID) and spellID == TP.spellID then
+				TP.Hide()
+			end
+		elseif event == "SPELL_UPDATE_COOLDOWN" then
+			if TP.frame and TP.frame:IsShown() then TP.UpdateCooldown() end
 		end
 	end)
 	ns:On("PLAYER_ENTERING_WORLD", function()
@@ -1997,9 +2051,6 @@ local function InitMPlusTeleport()
 	end)
 	ns:On("GROUP_ROSTER_UPDATE", function()
 		if TP.frame and TP.frame:IsShown() and not TP.isTest and not IsInGroup() then TP.Hide() end
-	end)
-	ns:On("SPELL_UPDATE_COOLDOWN", function()
-		if TP.frame and TP.frame:IsShown() then TP.UpdateCooldown() end
 	end)
 end
 
@@ -2428,22 +2479,446 @@ local function InitReminders()
 	REM.buffFrame:Hide()
 	REM.ssFrame = CreateAlertBox("StinkieUI_SoulstoneRaid", "soulstoneRaid", "Raid Soulstone", "soulstonePoint", 136210, { 0.72, 0.45, 1.00 })
 
-	for _, ev in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
-		"UNIT_PET", "GROUP_ROSTER_UPDATE", "PVP_MATCH_STATE_CHANGED", "PLAYER_MOUNT_DISPLAY_CHANGED", "PLAYER_DEAD", "PLAYER_ALIVE",
-		"PLAYER_UNGHOST", "PLAYER_SPECIALIZATION_CHANGED", "SPELLS_CHANGED", "CHALLENGE_MODE_START" }) do
-		ns:On(ev, QueueReminders)
-	end
-	ns:On("UNIT_AURA", function(_, unit)
-		if UnitAffectingCombat("player") then return end
-		if not (rcfg().missingPet or rcfg().missingBuffs or rcfg().soulstoneRaid) then return end
+	-- Dedicated UNIT_AURA listener: only active out of combat when at least one reminder is on,
+	-- avoiding hundreds of wasted aura events per second during raids and M+ pulls.
+	local remAuraEv = CreateFrame("Frame")
+	remAuraEv:SetScript("OnEvent", function(_, _, unit)
 		if unit == "player" or (type(unit) == "string" and (unit:find("^party") or unit:find("^raid"))) then
 			QueueReminders()
 		end
 	end)
+	local function SyncRemAuraEvent(inCombat)
+		local c = rcfg()
+		local want = (not inCombat) and (c.missingPet or c.missingBuffs or c.soulstoneRaid) and true or false
+		if want and not remAuraEv.listening then
+			remAuraEv.listening = true
+			remAuraEv:RegisterEvent("UNIT_AURA")
+		elseif not want and remAuraEv.listening then
+			remAuraEv.listening = nil
+			remAuraEv:UnregisterAllEvents()
+		end
+	end
+	REM.SyncAuraEvent = SyncRemAuraEvent
+
+	for _, ev in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA",
+		"UNIT_PET", "GROUP_ROSTER_UPDATE", "PVP_MATCH_STATE_CHANGED", "PLAYER_MOUNT_DISPLAY_CHANGED", "PLAYER_DEAD", "PLAYER_ALIVE",
+		"PLAYER_UNGHOST", "PLAYER_SPECIALIZATION_CHANGED", "SPELLS_CHANGED", "CHALLENGE_MODE_START" }) do
+		ns:On(ev, QueueReminders)
+	end
+	ns:On("PLAYER_REGEN_DISABLED", function() SyncRemAuraEvent(true); QueueReminders() end)
+	ns:On("PLAYER_REGEN_ENABLED", function() SyncRemAuraEvent(false); QueueReminders() end)
 	table.insert(ns.lockCallbacks, function(unlocked)
 		REM.SetTestMode(unlocked)
 	end)
+	SyncRemAuraEvent(UnitAffectingCombat("player") and true or false)
 	REM.Update()
+end
+
+---------------------------------------------------------------------------
+-- Battle Res standalone button (PvE): shows your class's battle res
+-- (Rebirth, Soulstone, Raise Ally, Intercession) with available charge
+-- count, recharge refill swipe, and cooldown timer when 0 charges remain.
+-- SecureActionButtonTemplate: geometry/attributes only change out of combat
+-- via ns:RunOOC; cooldown & charge visuals update safely in combat and handle
+-- Midnight secret charge/cooldown values via DurationObjects and SetText.
+---------------------------------------------------------------------------
+local BR = {}
+ns.BattleRes = BR
+
+BR.SPELLS = {
+	20484,  -- Rebirth (Druid)
+	20707,  -- Soulstone (Warlock)
+	61999,  -- Raise Ally (Death Knight)
+	391054, -- Intercession (Paladin)
+}
+local BRES_PREVIEW_SPELL = 20707
+local BRES_FALLBACK_ICON = [[Interface\Icons\Spell_Shadow_SoulGem]]
+
+local function BresSpellKnown(id)
+	local SB = C_SpellBook
+	if SB then
+		if SB.IsSpellKnownOrInSpellBook and SB.IsSpellKnownOrInSpellBook(id) then return true end
+		if SB.IsSpellKnown and SB.IsSpellKnown(id) then return true end
+	end
+	if IsPlayerSpell and IsPlayerSpell(id) then return true end
+	if IsSpellKnown and IsSpellKnown(id) then return true end
+	return false
+end
+
+function BR.FindSpell()
+	for _, id in ipairs(BR.SPELLS) do
+		if BresSpellKnown(id) then return id end
+	end
+	return nil
+end
+
+function BR.InWhere(where)
+	if where == "always" then return true end
+	local _, instanceType = IsInInstance()
+	if where == "mplusRaid" then
+		if instanceType == "raid" then return true end
+		local active = C_ChallengeMode and C_ChallengeMode.IsChallengeModeActive and C_ChallengeMode.IsChallengeModeActive()
+		return active and true or false
+	end
+	-- "pve" (default): dungeons (including M+) and raids
+	return instanceType == "party" or instanceType == "raid"
+end
+
+-- True when any connected party or raid teammate (excluding yourself and Feign Death) is dead.
+-- Remembers BR.deadUnit so raid UNIT_HEALTH ticks stay O(1) even while someone is dead.
+function BR.AnyGroupMemberDead()
+	if IsInRaid and IsInRaid() then
+		local n = GetNumGroupMembers and GetNumGroupMembers() or 0
+		for i = 1, n do
+			local u = "raid" .. i
+			if UnitExists(u) then
+				local isMe = UnitIsUnit(u, "player")
+				if issecret(isMe) or not isMe then
+					local conn = UnitIsConnected and UnitIsConnected(u)
+					if issecret(conn) or conn ~= false then
+						local dead = UnitIsDeadOrGhost(u)
+						if not issecret(dead) and dead then
+							local feign = UnitIsFeignDeath and UnitIsFeignDeath(u)
+							if issecret(feign) or not feign then
+								BR.deadUnit = u
+								return true
+							end
+						end
+					end
+				end
+			end
+		end
+	elseif IsInGroup and IsInGroup() then
+		for i = 1, 4 do
+			local u = "party" .. i
+			if UnitExists(u) then
+				local conn = UnitIsConnected and UnitIsConnected(u)
+				if issecret(conn) or conn ~= false then
+					local dead = UnitIsDeadOrGhost(u)
+					if not issecret(dead) and dead then
+						local feign = UnitIsFeignDeath and UnitIsFeignDeath(u)
+						if issecret(feign) or not feign then
+							BR.deadUnit = u
+							return true
+						end
+					end
+				end
+			end
+		end
+	end
+	BR.deadUnit = nil
+	return false
+end
+
+local function ApplyCooldownDuration(cd, durObj, start, dur)
+	if durObj and cd.SetCooldownFromDurationObject then
+		cd:SetCooldownFromDurationObject(durObj)
+	elseif start and dur and not issecret(start) and not issecret(dur) and dur > 0 then
+		cd:SetCooldown(start, dur)
+	else
+		cd:Clear()
+	end
+end
+
+local function BuildBattleResButton()
+	if BR.btn then return BR.btn end
+	local btn = CreateFrame("Button", "StinkieUI_BattleResButton", UIParent, "SecureActionButtonTemplate")
+	btn:RegisterForClicks("AnyUp", "AnyDown")
+	btn:SetClampedToScreen(true)
+	ns.CreateBackdrop(btn, 0)
+
+	local icon = btn:CreateTexture(nil, "ARTWORK")
+	icon:SetAllPoints()
+	ns.ZoomIcon(icon)
+	btn.Icon = icon
+
+	-- Charge refill sweep (subtle swipe + edge, no countdown text)
+	local chargeCD = CreateFrame("Cooldown", nil, btn, "CooldownFrameTemplate")
+	chargeCD:SetAllPoints()
+	chargeCD:SetFrameLevel(btn:GetFrameLevel() + 1)
+	chargeCD:SetSwipeTexture(ns.TEXTURE)
+	chargeCD:SetSwipeColor(0, 0, 0, 0.35)
+	chargeCD:SetDrawBling(false)
+	chargeCD:SetDrawEdge(true)
+	chargeCD:SetDrawSwipe(true)
+	chargeCD:SetHideCountdownNumbers(true)
+	btn.ChargeCooldown = chargeCD
+
+	-- Main cooldown swipe + countdown text (shown when 0 charges left or on regular CD)
+	local cd = CreateFrame("Cooldown", nil, btn, "CooldownFrameTemplate")
+	cd:SetAllPoints()
+	cd:SetFrameLevel(btn:GetFrameLevel() + 2)
+	cd:SetSwipeTexture(ns.TEXTURE)
+	cd:SetSwipeColor(0, 0, 0, 0.75)
+	cd:SetDrawBling(false)
+	cd:SetDrawEdge(false)
+	cd:SetHideCountdownNumbers(false)
+	btn.Cooldown = cd
+
+	local textLayer = CreateFrame("Frame", nil, btn)
+	textLayer:SetAllPoints()
+	textLayer:SetFrameLevel(btn:GetFrameLevel() + 4)
+	btn.Count = ns.CreateText(textLayer, 16, "RIGHT")
+	btn.Count:SetPoint("BOTTOMRIGHT", -2, 2)
+
+	btn:SetScript("OnEnter", function(self)
+		if self:GetAlpha() == 0 or not brcfg().showTooltip or not self.spellID then return end
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:SetSpellByID(self.spellID)
+		GameTooltip:Show()
+	end)
+	btn:SetScript("OnLeave", function()
+		if GameTooltip then GameTooltip:Hide() end
+	end)
+	btn:HookScript("OnShow", function()
+		BR.UpdateVisibility()
+		BR.UpdateCooldown()
+	end)
+
+	ns:RegisterMover("battleRes", btn, "Battle Res",
+		function() return brcfg().point end,
+		function(p) brcfg().point = p end)
+	btn:Hide()
+	BR.btn = btn
+	return btn
+end
+
+function BR.UpdateVisibility()
+	local btn = BR.btn
+	if not btn then return end
+	local c = brcfg()
+	local preview = BR.testMode or (ns.unlocked and c.enabled)
+	if preview then
+		btn:SetAlpha(1)
+		return
+	end
+	local wasAlpha = btn:GetAlpha() or 0
+	local visible = true
+	if c.onlyInCombat then
+		local inCombat = UnitAffectingCombat("player")
+		if not issecret(inCombat) and not inCombat then visible = false end
+	end
+	if visible and c.onlyWhenDead and not BR.AnyGroupMemberDead() then
+		visible = false
+	end
+	btn:SetAlpha(visible and 1 or 0)
+	if visible and wasAlpha == 0 and btn:IsShown() then BR.UpdateCooldown() end
+end
+
+function BR.UpdateCooldown()
+	local btn = BR.btn
+	if not btn or not btn:IsShown() or btn:GetAlpha() == 0 then return end
+	local c = brcfg()
+	local cc = c.countStyle and c.countStyle.color or { 1, 1, 1 }
+	if BR.testMode or (ns.unlocked and c.enabled) then
+		btn.Icon:SetDesaturated(false)
+		btn.Count:SetText("2")
+		btn.Count:SetTextColor(cc[1], cc[2], cc[3])
+		btn.Cooldown:Clear()
+		if c.showRefillSwipe ~= false then
+			btn.ChargeCooldown:SetCooldown(GetTime() - 180, 600)
+		else
+			btn.ChargeCooldown:Clear()
+		end
+		return
+	end
+	local id = btn.spellID
+	if not id then return end
+
+	local charges = C_Spell and C_Spell.GetSpellCharges and C_Spell.GetSpellCharges(id)
+	local cdInfo = C_Spell and C_Spell.GetSpellCooldown and C_Spell.GetSpellCooldown(id)
+	local chargeDur = C_Spell and C_Spell.GetSpellChargeDuration and C_Spell.GetSpellChargeDuration(id)
+	local cdDur = C_Spell and C_Spell.GetSpellCooldownDuration and C_Spell.GetSpellCooldownDuration(id, true)
+
+	if charges then
+		local cur, mx = charges.currentCharges, charges.maxCharges
+		if not issecret(cur) and not issecret(mx) then
+			btn.Count:SetText(tostring(cur))
+			if cur == 0 then
+				btn.Count:SetTextColor(1, 0.25, 0.25)
+				btn.Icon:SetDesaturated(true)
+				btn.ChargeCooldown:Clear()
+				ApplyCooldownDuration(btn.Cooldown, chargeDur or cdDur, charges.cooldownStartTime, charges.cooldownDuration)
+			else
+				btn.Count:SetTextColor(cc[1], cc[2], cc[3])
+				btn.Icon:SetDesaturated(false)
+				btn.Cooldown:Clear()
+				if cur < mx and c.showRefillSwipe ~= false then
+					ApplyCooldownDuration(btn.ChargeCooldown, chargeDur, charges.cooldownStartTime, charges.cooldownDuration)
+				else
+					btn.ChargeCooldown:Clear()
+				end
+			end
+		else
+			-- Secret charge values in Midnight combat: hand values straight to Blizzard widgets.
+			btn.Count:SetText(cur)
+			btn.Count:SetTextColor(cc[1], cc[2], cc[3])
+			btn.Icon:SetDesaturated(false)
+			if c.showRefillSwipe ~= false then
+				ApplyCooldownDuration(btn.ChargeCooldown, chargeDur)
+			else
+				btn.ChargeCooldown:Clear()
+			end
+			ApplyCooldownDuration(btn.Cooldown, cdDur)
+		end
+	else
+		btn.Count:SetText("")
+		btn.ChargeCooldown:Clear()
+		if cdInfo and not issecret(cdInfo.isActive) and not issecret(cdInfo.isOnGCD) then
+			local onCD = cdInfo.isActive and not cdInfo.isOnGCD
+			btn.Icon:SetDesaturated(onCD and true or false)
+			if onCD then
+				ApplyCooldownDuration(btn.Cooldown, cdDur, cdInfo.startTime, cdInfo.duration)
+			else
+				btn.Cooldown:Clear()
+			end
+		else
+			btn.Icon:SetDesaturated(false)
+			ApplyCooldownDuration(btn.Cooldown, cdDur, cdInfo and cdInfo.startTime, cdInfo and cdInfo.duration)
+		end
+	end
+end
+
+function BR.Refresh()
+	local btn = BR.btn
+	if not btn then return end
+	local c = brcfg()
+	local preview = BR.testMode or (ns.unlocked and c.enabled)
+	local spellID = BR.FindSpell()
+	local eligible = (c.enabled and spellID ~= nil and BR.InWhere(c.where or "pve")) and true or false
+	local show = (preview or eligible) and true or false
+	btn.SUIActive = (c.enabled or BR.testMode) and true or false
+
+	local displayID = spellID or (preview and BRES_PREVIEW_SPELL) or nil
+	btn.spellID = displayID
+	if displayID then
+		local tex = (C_Spell and C_Spell.GetSpellTexture and C_Spell.GetSpellTexture(displayID)) or BRES_FALLBACK_ICON
+		btn.Icon:SetTexture(tex)
+	end
+
+	local size = math.max(16, tonumber(c.size) or 44)
+	local tsize = (tonumber(c.timerSize) or 0) > 0 and tonumber(c.timerSize) or math.max(10, math.floor(size * 0.40))
+	ns.ApplyText(btn.Count, c.countStyle)
+	btn.Cooldown:SetCountdownFont(ns.GetCountdownFont(tsize))
+	ns.ZoomIcon(btn.Icon)
+
+	if show and btn:IsShown() then
+		BR.UpdateVisibility()
+		BR.UpdateCooldown()
+	end
+
+	ns:RunOOC(function()
+		btn:SetScale(ns.db.scale)
+		btn:SetSize(size, size)
+		ns:ApplyPoint(btn, c.point)
+		ns.UpdateBackdrop(btn)
+		if c.clickable ~= false and spellID and not preview then
+			btn:SetAttribute("type", "spell")
+			btn:SetAttribute("spell", spellID)
+			btn:EnableMouse(true)
+		else
+			btn:SetAttribute("type", nil)
+			btn:SetAttribute("spell", nil)
+			btn:EnableMouse(c.showTooltip and true or false)
+		end
+		if UnregisterStateDriver then UnregisterStateDriver(btn, "visibility") end
+		if preview then
+			btn:Show()
+		elseif not eligible then
+			btn:Hide()
+		elseif c.onlyInCombat then
+			btn:SetShown(UnitAffectingCombat("player") and true or false)
+			if RegisterStateDriver then RegisterStateDriver(btn, "visibility", "[combat] show; hide") end
+		else
+			btn:Show()
+		end
+		if BR.SyncActiveEvents then BR.SyncActiveEvents(eligible and not preview, eligible and not preview and c.onlyWhenDead) end
+		BR.UpdateVisibility()
+		if show then BR.UpdateCooldown() end
+	end)
+end
+
+function BR.SetTestMode(on)
+	if InCombatLockdown() then
+		ns:Print("Can't toggle Battle Res test mode in combat.")
+		return
+	end
+	BR.testMode = on and true or nil
+	BR.Refresh()
+end
+
+local function InitBattleRes()
+	BuildBattleResButton()
+	local activeEv = CreateFrame("Frame")
+	BR.activeEv = activeEv
+	local deadEv = CreateFrame("Frame")
+	BR.deadEv = deadEv
+	function BR.SyncActiveEvents(on, watchDead)
+		if on and not activeEv.listening then
+			activeEv.listening = true
+			activeEv:RegisterEvent("SPELL_UPDATE_COOLDOWN")
+			activeEv:RegisterEvent("SPELL_UPDATE_CHARGES")
+			activeEv:RegisterEvent("SPELL_UPDATE_USABLE")
+			activeEv:RegisterEvent("PLAYER_REGEN_DISABLED")
+			activeEv:RegisterEvent("PLAYER_REGEN_ENABLED")
+		elseif not on and activeEv.listening then
+			activeEv.listening = nil
+			activeEv:UnregisterAllEvents()
+		end
+		if watchDead and not deadEv.listening then
+			deadEv.listening = true
+			deadEv:RegisterEvent("UNIT_HEALTH")
+			deadEv:RegisterEvent("UNIT_FLAGS")
+			deadEv:RegisterEvent("GROUP_ROSTER_UPDATE")
+		elseif not watchDead and deadEv.listening then
+			deadEv.listening = nil
+			deadEv:UnregisterAllEvents()
+		end
+	end
+	activeEv:SetScript("OnEvent", function(_, event)
+		if event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
+			BR.UpdateVisibility()
+		else
+			BR.UpdateCooldown()
+		end
+	end)
+	deadEv:SetScript("OnEvent", function(_, event, unit)
+		if event == "UNIT_HEALTH" or event == "UNIT_FLAGS" then
+			if type(unit) ~= "string" or not (unit:match("^party%d+$") or unit:match("^raid%d+$")) then
+				return
+			end
+			-- Fast O(1) short-circuit during heavy raid AoE: skip full roster scans unless a
+			-- member's alive/dead state can actually change button visibility.
+			local btn = BR.btn
+			if btn and not BR.testMode then
+				local shownNow = (btn:GetAlpha() or 0) > 0
+				if not shownNow then
+					local dead = UnitIsDeadOrGhost(unit)
+					if not issecret(dead) and not dead then return end
+				elseif BR.deadUnit and unit ~= BR.deadUnit then
+					local du = BR.deadUnit
+					local isMe = UnitIsUnit(du, "player")
+					if UnitExists(du) and (issecret(isMe) or not isMe) then
+						local d = UnitIsDeadOrGhost(du)
+						local f = UnitIsFeignDeath and UnitIsFeignDeath(du)
+						if not issecret(d) and d and (issecret(f) or not f) then return end
+					end
+				end
+			end
+		end
+		BR.UpdateVisibility()
+	end)
+
+	for _, ev in ipairs({
+		"PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA",
+		"SPELLS_CHANGED", "PLAYER_SPECIALIZATION_CHANGED",
+		"CHALLENGE_MODE_START", "CHALLENGE_MODE_COMPLETED", "CHALLENGE_MODE_RESET",
+		"ENCOUNTER_START", "ENCOUNTER_END",
+	}) do
+		ns:On(ev, function() BR.Refresh() end)
+	end
+	table.insert(ns.lockCallbacks, function() BR.Refresh() end)
+	BR.Refresh()
 end
 
 ---------------------------------------------------------------------------
@@ -2457,6 +2932,7 @@ function MISC:Init()
 	InitMPlusTeleport()
 	InitMPlusQoL()
 	InitReminders()
+	InitBattleRes()
 end
 
 function MISC:Refresh()
@@ -2464,7 +2940,9 @@ function MISC:Refresh()
 	MISC.ApplyHideBagSort()
 	MISC.ApplyBlitzAssist()
 	MISC.ApplyCameraZoom()
+	if REM.SyncAuraEvent then REM.SyncAuraEvent(UnitAffectingCombat("player") and true or false) end
 	REM.Update()
+	BR.Refresh()
 	if not holder then return end
 	LayoutHolder()
 	for _, e in ipairs(icons) do

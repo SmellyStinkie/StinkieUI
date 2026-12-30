@@ -132,6 +132,7 @@ local function ResultText(s)
 			return "|cff55ff55" .. u .. "Timed|r"
 		end
 		if s.result == "L" then return "|cffff5555Depleted|r" end
+		if s.result == "A" then return "|cffffaa44Abandoned|r" end
 		return "-"
 	elseif mode == "raid" then
 		if s.result == "W" then return "|cff55ff55Kill|r" end
@@ -194,6 +195,8 @@ function GroupLabel(by, key)
 	if by == "season" then return D.SeasonName(key, CurrentMode()) end
 	if by == "keyLevel" then return "+" .. tostring(key) end
 	if by == "upgrade" then
+		if key == "Abandoned" then return "|cffffaa44Abandoned|r" end
+		if key == "Depleted" then return "|cffff5555Depleted|r" end
 		local u = tonumber(key) or 0
 		return u > 0 and ("|cff55ff55+" .. u .. " Timed|r") or "|cffff5555Depleted|r"
 	end
@@ -319,7 +322,7 @@ end
 
 local function ResultFilterItems()
 	local m = CurrentMode()
-	if m == "mplus" then return { { nil, "All" }, { "W", "Timed" }, { "L", "Depleted" } } end
+	if m == "mplus" then return { { nil, "All" }, { "NO_A", "Completed" }, { "W", "Timed" }, { "L", "Depleted" }, { "A", "Abandoned" } } end
 	if m == "raid" then return { { nil, "All" }, { "W", "Kills" }, { "L", "Wipes" } } end
 	return { { nil, "All" }, { "W", "Wins" }, { "L", "Losses" } }
 end
@@ -405,6 +408,7 @@ function H.SetMode(mode, skipSave)
 	end
 	view.mode = mode
 	filters.bracket, filters.keyMin, filters.map, filters.boss = nil, nil, nil, nil
+	if mode ~= "mplus" and (filters.result == "A" or filters.result == "NO_A") then filters.result = nil end
 	filters.drillBy, filters.drillKey, filters.drillLabel = nil, nil, nil
 	filters.tMin, filters.tMax, filters.sessionLabel = nil, nil, nil
 	view.offset, view.statOffset = 0, 0
@@ -1594,7 +1598,9 @@ function H.SortRows(rows)
 	local by = view.groupBy
 	for _, r in ipairs(rows) do
 		if col == 1 then
-			if by == "weekday" or by == "hour" or by == "mmrBand" or by == "season" or by == "keyLevel" or by == "upgrade" then
+			if by == "upgrade" then
+				r.label = r.key == "Abandoned" and -1 or (r.key == "Depleted" and 0 or (tonumber(r.key) or 0))
+			elseif by == "weekday" or by == "hour" or by == "mmrBand" or by == "season" or by == "keyLevel" then
 				r.label = tonumber(r.key) or 0
 			elseif by == "length" then
 				r.label = LENGTH_ORDER[r.key] or 99
@@ -1773,7 +1779,7 @@ function H.RenderStats()
 		local rateLabel = mode == "mplus" and "TIMED RATE" or (mode == "raid" and "KILL RATE" or (shuffleOnly and "ROUND WIN RATE" or "WIN RATE"))
 		local recordSub
 		if mode == "mplus" then
-			recordSub = string.format("%d timed · %d depleted", all.w, all.l)
+			recordSub = string.format("%d timed · %d depleted%s", all.w, all.l, all.a > 0 and (" · " .. all.a .. " abnd") or "")
 		elseif mode == "raid" then
 			recordSub = string.format("%d kills · %d wipes", all.w, all.l)
 		else
@@ -1858,7 +1864,7 @@ function H.RenderStats()
 			c[2]:SetText(g.games)
 			c[3]:SetText(Pct(g.winRate))
 			c[4]:SetText(g.lo and (Pct(g.lo) .. " - " .. Pct(g.hi)) or "")
-			c[5]:SetText(g.w .. "-" .. g.l)
+			c[5]:SetText((mode == "mplus" and g.a and g.a > 0) and (g.w .. "-" .. g.l .. "-" .. g.a) or (g.w .. "-" .. g.l))
 			if mode == "raid" then
 				local dps = GroupAvgDPS(g)
 				c[6]:SetText(dps > 0 and (Short(math.floor(dps)) .. "/s") or "")
@@ -2216,12 +2222,15 @@ local function BuildCharts(parent)
 		local barDep = keys:CreateTexture(nil, "ARTWORK")
 		barDep:SetWidth(bw)
 		barDep:SetColorTexture(0.82, 0.28, 0.24, 0.86)
+		local barAbnd = keys:CreateTexture(nil, "ARTWORK")
+		barAbnd:SetWidth(bw)
+		barAbnd:SetColorTexture(0.88, 0.62, 0.24, 0.86)
 		local cnt = Text(keys, 11, "CENTER", BRAND.cream)
 		cnt:SetWidth(bw + 16)
 		local lbl = Text(keys, 12, "CENTER", ACCENT)
 		lbl:SetPoint("BOTTOMLEFT", x, 66)
 		lbl:SetWidth(bw)
-		keys.bars[i] = { timed = barTimed, dep = barDep, cnt = cnt, lbl = lbl, x = x }
+		keys.bars[i] = { timed = barTimed, dep = barDep, abnd = barAbnd, cnt = cnt, lbl = lbl, x = x }
 	end
 	keys.statBoxes = {}
 	local keyStatDefs = {
@@ -2811,7 +2820,8 @@ function H.RenderCharts()
 	elseif dmode == "shuffle" and appMode == "mplus" then
 		local kd = D.KeyLevelDist(filtered)
 		local agg = D.Aggregate(filtered)
-		p.dist.title:SetText(string.format("Mythic+ Key Levels (%d runs  ·  |cff55ff55Timed|r vs |cffff5555Depleted|r)", kd.total))
+		local abndTitle = kd.abandoned > 0 and " vs |cffffaa44Abandoned|r" or ""
+		p.dist.title:SetText(string.format("Mythic+ Key Levels (%d runs  ·  |cff55ff55Timed|r vs |cffff5555Depleted|r%s)", kd.total, abndTitle))
 		local ks = p.dist.keys
 		-- show up to the highest 10 key levels played
 		local lvls = kd.levels
@@ -2825,7 +2835,9 @@ function H.RenderCharts()
 			if entry and maxT > 0 then
 				local totalH = math.max(10, math.floor(144 * (entry.total / maxT)))
 				local tH = entry.timed > 0 and math.max(4, math.floor(totalH * (entry.timed / entry.total) + 0.5)) or 0
-				local dH = entry.depleted > 0 and math.max(4, totalH - tH) or 0
+				local dH = entry.depleted > 0 and math.max(4, math.floor(totalH * (entry.depleted / entry.total) + 0.5)) or 0
+				local aH = (entry.abandoned or 0) > 0 and math.max(4, totalH - tH - dH) or 0
+				if aH == 0 and dH > 0 then dH = math.max(4, totalH - tH) end
 				if tH > 0 then
 					slot.timed:SetHeight(tH)
 					slot.timed:Show()
@@ -2840,13 +2852,22 @@ function H.RenderCharts()
 				else
 					slot.dep:Hide()
 				end
+				if aH > 0 then
+					slot.abnd:ClearAllPoints()
+					slot.abnd:SetPoint("BOTTOMLEFT", slot.x, 86 + tH + dH)
+					slot.abnd:SetHeight(aH)
+					slot.abnd:Show()
+				else
+					slot.abnd:Hide()
+				end
 				slot.cnt:ClearAllPoints()
-				slot.cnt:SetPoint("BOTTOMLEFT", slot.x - 8, 88 + tH + dH)
+				slot.cnt:SetPoint("BOTTOMLEFT", slot.x - 8, 88 + tH + dH + aH)
 				slot.cnt:SetText(string.format("%d/%d", entry.timed, entry.total))
 				slot.lbl:SetText("+" .. entry.level)
 			else
 				slot.timed:Hide()
 				slot.dep:Hide()
+				slot.abnd:Hide()
 				slot.cnt:SetText("")
 				slot.lbl:SetText("")
 			end
@@ -2915,9 +2936,10 @@ function H.RenderCharts()
 				r.bar:SetColorTexture(good and 0.25 or 0.75, good and 0.68 or 0.25, good and 0.32 or 0.22, 0.85)
 				r.pct:SetText(Pct(g.winRate))
 				r.pct:SetTextColor(good and 0.45 or 1.0, good and 0.95 or 0.45, good and 0.50 or 0.42)
-				r.meta:SetText(string.format("%dT-%dD", g.w, g.l))
+				r.meta:SetText(string.format("%dT-%dD%s", g.w, g.l, (g.a and g.a > 0) and ("-" .. g.a .. "A") or ""))
 				local tLines = {
-					string.format("Timed: %d   ·   Depleted: %d   (%s)", g.w, g.l, Pct(g.winRate)),
+					string.format("Timed: %d   ·   Depleted: %d%s   (%s)", g.w, g.l,
+						(g.a and g.a > 0) and ("   ·   Abandoned: " .. g.a) or "", Pct(g.winRate)),
 				}
 				if g.avgDur then tLines[#tLines + 1] = "Avg run length: " .. Clock(math.floor(g.avgDur)) end
 				if g.avgDmg or g.avgHeal then
@@ -3019,7 +3041,7 @@ end
 local PERIOD_LABEL = { ["30"] = "Last 30d", ["7"] = "Last 7d", today = "Last 24h" }
 local RESULT_LABEL_BY_MODE = {
 	pvp = { W = "Wins", L = "Losses" },
-	mplus = { W = "Timed", L = "Depleted" },
+	mplus = { NO_A = "No abandoned", W = "Timed", L = "Depleted", A = "Abandoned" },
 	raid = { W = "Kills", L = "Wipes" },
 }
 
@@ -3101,7 +3123,7 @@ local function RenderActiveFilters()
 	for _, chip in ipairs(ab.chips) do chip:Hide() end
 	if not hasAny then return end
 	local x = 76
-	local maxX = WIN_W - 28
+	local maxX = CurrentMode() == "mplus" and (WIN_W - 144) or (WIN_W - 28)
 	for i, item in ipairs(active) do
 		local chip = ab.chips[i]
 		if not chip then
@@ -3169,6 +3191,10 @@ function Refresh()
 	end
 	for _, dd in ipairs(win.dropdowns) do dd:Sync() end
 	if win.starFilter then win.starFilter:SetSelected(filters.starred and true or false) end
+	if win.hideAbandonedBtn then
+		win.hideAbandonedBtn:SetShown(m == "mplus")
+		win.hideAbandonedBtn:SetSelected(filters.result == "NO_A")
+	end
 	if win.todayPill then
 		local tf = CurrentFilter()
 		tf.since, tf.tMin, tf.tMax = nil, nil, nil
@@ -3177,7 +3203,7 @@ function Refresh()
 		if td.games == 0 then
 			txt = "|cff9e9a8eLast 24h: 0|r"
 		elseif m == "mplus" then
-			txt = string.format("Last 24h: |cff55ff55%dT|r-|cffff5555%dD|r", td.w, td.l)
+			txt = string.format("Last 24h: |cff55ff55%dT|r-|cffff5555%dD|r%s", td.w, td.l, td.a > 0 and ("-|cffffaa44" .. td.a .. "A|r") or "")
 		elseif m == "raid" then
 			txt = string.format("Last 24h: |cff55ff55%dK|r-|cffff5555%dW|r", td.w, td.l)
 		else
@@ -3405,21 +3431,21 @@ local function CreateWindow()
 	add(Dropdown(bar, 70, { { nil, "All roles" }, { "TANK", "Tank" }, { "HEALER", "Healer" }, { "DAMAGER", "DPS" } },
 		function() return filters.role end, function(v) filters.role = v; view.offset = 0; Refresh() end), 304)
 	add(Dropdown(bar, 90, SpecItems, function() return filters.spec end, function(v) filters.spec = v; view.offset = 0; Refresh() end), 378)
-	add(Dropdown(bar, 134, SeasonItems, function() return filters.season end, function(v) filters.season = v; view.offset = 0; Refresh() end), 472)
+	add(Dropdown(bar, 122, SeasonItems, function() return filters.season end, function(v) filters.season = v; view.offset = 0; Refresh() end), 472)
 	add(Dropdown(bar, 68, { { "all", "All time" }, { "30", "Last 30d" }, { "7", "Last 7d" }, { "today", "Last 24h" } },
-		function() return filters.period end, function(v) filters.period = v; view.offset = 0; Refresh() end), 610)
-	add(Dropdown(bar, 54, ResultFilterItems,
-		function() return filters.result end, function(v) filters.result = v; view.offset = 0; Refresh() end), 682)
+		function() return filters.period end, function(v) filters.period = v; view.offset = 0; Refresh() end), 598)
+	add(Dropdown(bar, 76, ResultFilterItems,
+		function() return filters.result end, function(v) filters.result = v; view.offset = 0; Refresh() end), 670)
 	local starFilter = FlatButton(bar, "Star", 40, function()
 		filters.starred = not filters.starred or nil
 		view.offset = 0
 		Refresh()
 	end)
-	starFilter:SetPoint("LEFT", bar, "LEFT", 740, 0)
+	starFilter:SetPoint("LEFT", bar, "LEFT", 750, 0)
 	w.starFilter = starFilter
-	local search = W.EditBox(bar, 114)
+	local search = W.EditBox(bar, 104)
 	w.search = search
-	search:SetPoint("LEFT", bar, "LEFT", 784, 0)
+	search:SetPoint("LEFT", bar, "LEFT", 794, 0)
 	search:SetJustifyH("LEFT")
 	local hint = Text(search, 12, "LEFT", { 0.5, 0.5, 0.5 })
 	hint:SetPoint("LEFT", 6, 0)
@@ -3479,6 +3505,22 @@ local function CreateWindow()
 	activeBar.empty:SetPoint("LEFT", 2, 0)
 	activeBar.empty:SetText("Showing all loaded matches  ·  Filters apply to Matches, Match Stats and Charts")
 	activeBar.chips = {}
+	local hideAbnd = FlatButton(activeBar, "Hide abandoned", 108, function()
+		filters.result = (filters.result == "NO_A") and nil or "NO_A"
+		view.offset = 0
+		Refresh()
+	end)
+	hideAbnd:SetHeight(18)
+	hideAbnd:SetPoint("RIGHT", activeBar, "RIGHT", 0, 0)
+	hideAbnd:HookScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+		GameTooltip:SetText("Hide abandoned keys", ACCENT[1], ACCENT[2], ACCENT[3])
+		GameTooltip:AddLine("Excludes abandoned Mythic+ runs from Runs, M+ Stats, and Charts.", 0.9, 0.88, 0.82, true)
+		GameTooltip:Show()
+	end)
+	hideAbnd:HookScript("OnLeave", function() GameTooltip:Hide() end)
+	hideAbnd:Hide()
+	w.hideAbandonedBtn = hideAbnd
 	w.activeBar = activeBar
 
 	local body = CreateFrame("Frame", nil, w)

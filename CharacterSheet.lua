@@ -899,6 +899,8 @@ local function StripRegions(frame, keep)
 	end
 end
 
+local PaintTab -- defined below so SkinPanel can style & center tabs immediately
+
 -- a panel built from ButtonFrameTemplate (CharacterFrame, InspectFrame)
 local function SkinPanel(frame, inset)
 	if not frame then return end
@@ -921,6 +923,7 @@ local function SkinPanel(frame, inset)
 	flat:SetPoint("TOPLEFT", frame, "TOPLEFT", -ext, 0)
 	flat:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
 	-- tabs along the bottom
+	local selTab = PanelTemplates_GetSelectedTab and PanelTemplates_GetSelectedTab(frame)
 	for i = 1, 4 do
 		local tab = name and _G[name .. "Tab" .. i]
 		if tab then
@@ -932,6 +935,7 @@ local function SkinPanel(frame, inset)
 			f:ClearAllPoints()
 			f:SetPoint("TOPLEFT", 3, -2)
 			f:SetPoint("BOTTOMRIGHT", -3, 4)
+			if PaintTab then PaintTab(tab, selTab == i) end
 		end
 	end
 end
@@ -1050,8 +1054,8 @@ local function SkinStats()
 	end
 end
 
--- selected tab: plum fill (the tab art that showed it is hidden)
-local function PaintTab(tab, selected)
+-- selected tab: plum fill, and label locked to the center of the flat box so it never jumps on click
+PaintTab = function(tab, selected)
 	local f = tab and tab.SUIFlat
 	if not f then return end
 	local c = cfg()
@@ -1062,6 +1066,12 @@ local function PaintTab(tab, selected)
 		local col = c.frameColor
 		f.tex:SetColorTexture(col[1], col[2], col[3], c.tabAlpha)
 	end
+	local fs = tab.Text or (tab.GetFontString and tab:GetFontString())
+	if fs then
+		fs:ClearAllPoints()
+		fs:SetPoint("CENTER", f, "CENTER", 0, 0)
+	end
+	if tab.SetPushedTextOffset then tab:SetPushedTextOffset(0, 0) end
 end
 if _G.PanelTemplates_SelectTab then hooksecurefunc("PanelTemplates_SelectTab", function(tab) PaintTab(tab, true) end) end
 if _G.PanelTemplates_DeselectTab then hooksecurefunc("PanelTemplates_DeselectTab", function(tab) PaintTab(tab, false) end) end
@@ -1249,6 +1259,41 @@ local function LayoutSlots(prefix, model)
 	if model then model:SetSize(MODEL_W + ew, MODEL_H + eh) end
 end
 
+-- Stretch Titles and Equipment Sets panes + scrollboxes all the way to the bottom of the
+-- enlarged right sidebar instead of leaving Blizzard's fixed 354/331px height with blank space below.
+local function LayoutSidebarPanes()
+	local pdf = _G.PaperDollFrame
+	local ir = _G.CharacterFrameInsetRight or (_G.CharacterFrame and _G.CharacterFrame.InsetRight)
+	if not (pdf and ir) then return end
+	local _, eh = CS.Extra()
+	local tm = pdf.TitleManagerPane
+	if tm then
+		tm:SetHeight(354 + eh)
+		if tm.ScrollBox then
+			tm.ScrollBox:ClearAllPoints()
+			tm.ScrollBox:SetPoint("TOPLEFT", ir, "TOPLEFT", 4, -4)
+			tm.ScrollBox:SetPoint("BOTTOMLEFT", ir, "BOTTOMLEFT", 4, 4)
+			tm.ScrollBox:SetWidth(172)
+		end
+	end
+	local em = pdf.EquipmentManagerPane
+	if em then
+		em:SetHeight(331 + eh)
+		if em.ScrollBox then
+			em.ScrollBox:ClearAllPoints()
+			em.ScrollBox:SetPoint("TOPLEFT", ir, "TOPLEFT", 4, -27)
+			em.ScrollBox:SetPoint("BOTTOMLEFT", ir, "BOTTOMLEFT", 4, 4)
+			em.ScrollBox:SetWidth(172)
+		end
+		if em.ScrollBar and em.ScrollBox then
+			em.ScrollBar:ClearAllPoints()
+			em.ScrollBar:SetPoint("TOPLEFT", em.ScrollBox, "TOPRIGHT", 8, 17)
+			em.ScrollBar:SetPoint("BOTTOMLEFT", em.ScrollBox, "BOTTOMRIGHT", 8, 4)
+		end
+	end
+end
+CS.LayoutSidebarPanes = LayoutSidebarPanes
+
 -- Collapse the right side (stats, titles, equipment sets) with the arrow under the trinkets.
 -- Blizzard's own Expand / Collapse are never called (that would run its panel layout as Stinkie
 -- UI): the side is moved off screen and the window made narrower; Blizzard's code is untouched.
@@ -1340,8 +1385,45 @@ function CS.CenterHeader()
 	local cf, inset = _G.CharacterFrame, _G.CharacterFrame and _G.CharacterFrame.Inset
 	local c = cfg()
 	local title = cf and cf.TitleContainer and cf.TitleContainer.TitleText
-	local on = c.enabled and c.centerHeader and _G.PaperDollFrame and _G.PaperDollFrame:IsShown()
+	local onPaperDoll = _G.PaperDollFrame and _G.PaperDollFrame:IsShown()
+	local on = c.enabled and c.centerHeader and onPaperDoll
 	if not (cf and inset) then return end
+	local flat = cf.SUIFlat
+	-- Reputation & Currency tabs: plum-dark Stinkie header band across the visible window + truly centered title.
+	-- Main Character page (PaperDollFrame) stays completely untouched.
+	local subTab = c.enabled and c.flat and flat and not onPaperDoll
+	if subTab and not cf.SUISubHeader then
+		local band = CreateFrame("Frame", nil, flat)
+		band:SetPoint("TOPLEFT", flat, "TOPLEFT", 0, 0)
+		band:SetPoint("TOPRIGHT", flat, "TOPRIGHT", 0, 0)
+		band:SetHeight(26)
+		band.bg = band:CreateTexture(nil, "BACKGROUND", nil, -6)
+		band.bg:SetAllPoints()
+		local pd = ns.BRAND.plumDark
+		band.bg:SetColorTexture(pd[1], pd[2], pd[3], 0.94)
+		band.line = band:CreateTexture(nil, "BACKGROUND", nil, -5)
+		band.line:SetPoint("TOPLEFT", band, "BOTTOMLEFT")
+		band.line:SetPoint("TOPRIGHT", band, "BOTTOMRIGHT")
+		band.line:SetHeight(1)
+		band.line:SetColorTexture(ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3], 0.85)
+		cf.SUISubHeader = band
+	end
+	if cf.SUISubHeader then cf.SUISubHeader:SetShown(subTab and true or false) end
+
+	if subTab then
+		if title then
+			title:ClearAllPoints()
+			title:SetPoint("CENTER", cf.SUISubHeader, "CENTER", 0, 0)
+			title:SetWidth(math.max(120, (flat:GetWidth() or 338) - 60))
+			if title.SetJustifyH then title:SetJustifyH("CENTER") end
+			ns.SetFont(title, 15, "OUTLINE")
+			local cr = ns.BRAND.cream
+			title:SetTextColor(cr[1], cr[2], cr[3])
+			title:SetShadowOffset(0, 0)
+		end
+		return
+	end
+
 	CS.ApplyTitleStyle(cf, "player")
 	local size = (c.titleStyle and c.titleStyle.size) or 15
 	local titleY = -math.max(4, math.min(13, math.floor(20 - size * 0.6)))
@@ -1386,6 +1468,7 @@ function CS.ApplyLayout()
 				end
 			end
 			LayoutSlots("Character", _G.CharacterModelScene)
+			LayoutSidebarPanes()
 			CreateCollapseButton()
 			PlaceCollapseButton()
 			C_Timer.After(0, CS.CenterHeader)
@@ -1420,6 +1503,7 @@ local function HookCharacterSize()
 				self.Inset:SetPoint("BOTTOMRIGHT", self, "BOTTOMLEFT", (tonumber(PANEL_DEFAULT_WIDTH) or BASE_W) + (tonumber(PANEL_INSET_RIGHT_OFFSET) or -6) + ew, tonumber(PANEL_INSET_BOTTOM_OFFSET) or 4)
 			end
 		end
+		LayoutSidebarPanes()
 	end)
 end
 
@@ -1511,6 +1595,14 @@ function CS:Init()
 	if _G.CharacterFrame then
 		HookCharacterSize()
 		_G.CharacterFrame:HookScript("OnShow", function() CS.ApplyScale() end)
+	end
+	for _, sub in ipairs({ "ReputationFrame", "TokenFrame" }) do
+		if _G[sub] and _G[sub].HookScript then
+			_G[sub]:HookScript("OnShow", function()
+				CS.ApplySkin("Character")
+				C_Timer.After(0, CS.CenterHeader)
+			end)
+		end
 	end
 	local function RefreshOpen()
 		if _G.PaperDollFrame and _G.PaperDollFrame:IsShown() then Queue("Character", "player") end

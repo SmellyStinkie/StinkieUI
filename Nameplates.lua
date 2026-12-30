@@ -194,14 +194,18 @@ local function UpdateName(f)
 	local cfg = ns.db.nameplates
 	if NP.ShouldShowLevel(f, u) then
 		local level = UnitLevel(u)
-		local text
-		if level and level > 0 then
-			local c = GetCreatureDifficultyColor(level)
-			text = string.format("|cff%02x%02x%02x%d|r ", c.r * 255, c.g * 255, c.b * 255, level)
+		if issecret(level) then
+			f.Level:SetText(level)
+		elseif level and level > 0 then
+			local c = GetCreatureDifficultyColor and GetCreatureDifficultyColor(level)
+			if type(c) == "table" and c.r then
+				f.Level:SetText(string.format("|cff%02x%02x%02x%d|r ", c.r * 255, c.g * 255, c.b * 255, level))
+			else
+				f.Level:SetText(string.format("|cffffd100%d|r ", level))
+			end
 		else
-			text = "|cffff3333??|r "
+			f.Level:SetText("|cffff3333??|r ")
 		end
-		f.Level:SetText(text)
 		f.Level:Show()
 	else
 		f.Level:SetText("")
@@ -217,10 +221,37 @@ local function UpdateName(f)
 	f.Name:SetText(name)
 end
 
+local function PlaceMarker(f)
+	if not (f and f.Marker and f.slotRel) then return end
+	local hasHealer = (f.Healer and f.Healer:IsShown()) or (f.SecretRoles and f.SecretRoles:IsShown())
+	local hasSpec = f.SpecIcon and f.SpecIcon:IsShown()
+	local rel, dy
+	if hasHealer and (not f.specCentered or f.crossAbove) then
+		rel, dy = f.Healer, 2
+	elseif hasSpec and f.specCentered then
+		rel, dy = f.SpecIcon, 2
+	elseif hasHealer then
+		rel, dy = f.Healer, 2
+	else
+		rel = f.slotRel
+		if f.markerFriendly then
+			dy = 2
+		else
+			dy = (f.markerNameInBar and 3 or ((f.markerFontSize or 10) + 5)) + NP.BorderReach(f)
+		end
+	end
+	if f.markerRel == rel and f.markerY == dy then return end
+	f.markerRel, f.markerY = rel, dy
+	f.Marker:ClearAllPoints()
+	f.Marker:SetPoint("BOTTOM", rel, "TOP", 0, dy)
+end
+NP.PlaceMarker = PlaceMarker
+
 local function UpdateMarker(f)
 	local cfg = ns.db.nameplates
 	local wanted = f.friendly and cfg.friendlyMarker or (not f.friendly and cfg.marker)
 	if wanted then ns.UpdateMarker(f.Marker, f.unit) else f.Marker:Hide() end
+	PlaceMarker(f)
 end
 NP.UpdateMarker = UpdateMarker
 
@@ -256,6 +287,27 @@ function NP.UpdateQuestIcons()
 	for _, plate in ipairs(C_NamePlate.GetNamePlates()) do
 		if plate.SUIFrame and plate.SUIFrame.unit then UpdateQuestIcon(plate.SUIFrame) end
 	end
+end
+
+local function UpdateOOCIcon(f)
+	local icon = f.OOCIcon
+	if not icon then return end
+	local cfg = ns.db.nameplates
+	if not (cfg.oocIcon and not f.friendly and f.unit) then
+		icon:Hide()
+		return
+	end
+	ns.UpdateOOCIcon(icon, f.unit, true, true, cfg.oocIconPlayersOnly and true or false)
+end
+NP.UpdateOOCIcon = UpdateOOCIcon
+
+function NP.OOCIconPoint(cfg)
+	local dx, dy = cfg.oocIconX or 0, cfg.oocIconY or 0
+	local side = cfg.oocIconAnchor
+	if side == "LEFT" then return "RIGHT", "LEFT", -3 + dx, dy end
+	if side == "TOP" then return "BOTTOM", "TOP", dx, 3 + dy end
+	if side == "BOTTOM" then return "TOP", "BOTTOM", dx, -3 + dy end
+	return "LEFT", "RIGHT", 3 + dx, dy
 end
 
 local ARENA_ROLE_MAP = { HEALER = ns.MEDIA.cross, TANK = ns.MEDIA.blank, DAMAGER = ns.MEDIA.blank }
@@ -334,6 +386,7 @@ local function UpdateRole(f)
 	f.SecretRoles:Hide()
 	if not wanted or not f.unit or not ns.CanHeal(f.unit) then
 		f.Healer:Hide()
+		PlaceMarker(f)
 		return
 	end
 	local c = f.friendly and ns.HEALER_GREEN or ns.HEALER_RED
@@ -342,10 +395,12 @@ local function UpdateRole(f)
 		ns.Roles.Request(f.unit)
 		f.Healer:Hide()
 		UpdateSecretRole(f, c)
+		PlaceMarker(f)
 		return
 	end
 	f.Healer.tex:SetVertexColor(c[1], c[2], c[3], 1)
 	f.Healer:SetShown(role == "HEALER")
+	PlaceMarker(f)
 end
 
 local GOLD, SILVER = { 1.00, 0.82, 0.20 }, { 0.80, 0.84, 0.90 }
@@ -359,6 +414,7 @@ local function UpdateSpecIcon(f)
 	local isPlayer = unit and UnitIsPlayer(unit)
 	if not wanted or issecret(isPlayer) or not isPlayer then
 		spec:Hide()
+		PlaceMarker(f)
 		return
 	end
 	for i = 1, 5 do spec.arena[i]:SetAlpha(0) end
@@ -376,6 +432,7 @@ local function UpdateSpecIcon(f)
 			end
 		end
 		spec:Show()
+		PlaceMarker(f)
 		return
 	end
 	local icon = ns.Roles.GetSpecIcon(unit)
@@ -388,6 +445,7 @@ local function UpdateSpecIcon(f)
 		ns.Roles.Request(unit, true)
 		spec:Hide()
 	end
+	PlaceMarker(f)
 end
 NP.UpdateSpecIcon = UpdateSpecIcon
 
@@ -477,6 +535,7 @@ function NP.PlaceAroundBar(f)
 	f.Threat:SetPoint(spot[1], f.HealthFrame, spot[2], 0, 2 + reach)
 	-- the name, when it sits above the bar
 	if f.aboveBar then f.aboveBar:SetPoint("BOTTOMLEFT", f.Health, "TOPLEFT", 0, 3 + reach) end
+	PlaceMarker(f)
 end
 
 local function UpdateTarget(f)
@@ -558,6 +617,10 @@ local function OnEvent(f, event, unit)
 	if unit ~= f.unit then return end
 	if event == "UNIT_HEALTH" or event == "UNIT_MAXHEALTH" or event == "UNIT_ABSORB_AMOUNT_CHANGED" then
 		UpdateHealth(f)
+		if event == "UNIT_HEALTH" and ns.db.nameplates.oocIcon and not f.friendly and f.OOCIcon and f.OOCIcon:IsShown() then
+			local dead = UnitIsDeadOrGhost(f.unit)
+			if not issecret(dead) and dead then f.OOCIcon:Hide() end
+		end
 	elseif event == "UNIT_NAME_UPDATE" or event == "UNIT_LEVEL" then
 		if event == "UNIT_NAME_UPDATE" and NP.RecheckImportant then NP.RecheckImportant(f) end
 		UpdateName(f)
@@ -569,6 +632,7 @@ local function OnEvent(f, event, unit)
 			NP.SetupPlate(unit)
 		else
 			UpdateColor(f)
+			UpdateOOCIcon(f)
 		end
 	elseif event == "UNIT_CLASSIFICATION_CHANGED" then
 		UpdateClassification(f)
@@ -649,6 +713,9 @@ local function CreatePlateFrame(nameplate)
 		f.QuestIcon:SetTexture([[Interface\GossipFrame\AvailableQuestIcon]])
 	end
 	f.QuestIcon:Hide()
+
+	-- out-of-combat (Sap) icon on enemy plates (off by default)
+	f.OOCIcon = ns.CreateOOCIcon(textLayer, ns.db.nameplates.oocIconSize or 20)
 
 	-- healer cross: white plus with a thin black outline, tinted green (friendly) or red (enemy)
 	local healer = CreateFrame("Frame", nil, f)
@@ -813,8 +880,8 @@ local function LayoutPlate(f)
 	end
 	-- important units (Grounding, Psyfiend, ...): bigger than a normal plate
 	if not friendly and f.important then
-		w = math.floor(w * (cfg.important.widthScale or 1.5) + 0.5)
-		h = math.floor(h * (cfg.important.heightScale or 1.5) + 0.5)
+		w = math.floor(w * (cfg.important.widthScale or 1.45) + 0.5)
+		h = math.floor(h * (cfg.important.heightScale or 1.65) + 0.5)
 	end
 
 	f.HealthFrame:ClearAllPoints()
@@ -893,20 +960,23 @@ local function LayoutPlate(f)
 	local hs = (friendly and cfg.friendlyHealerSize or cfg.healerSize) or 20
 	local ss = cfg.specIconSize or 20
 	-- the slot above the plate: the healer cross sits here, or the spec icon when it's centered
+	local slotRel, slotBaseY
+	if friendly then
+		slotRel = cfg.friendlyNameInBar and f.HealthFrame or f.Name
+		slotBaseY = 2
+	else
+		slotRel = f.HealthFrame
+		slotBaseY = NP.SlotHeight(f, nameInBar, fontSize)
+	end
 	local function Slot(frame, dx, dy)
-		if friendly then
-			if cfg.friendlyNameInBar then
-				frame:SetPoint("BOTTOM", f.HealthFrame, "TOP", dx, 2 + dy)
-			else
-				frame:SetPoint("BOTTOM", f.Name, "TOP", dx, 2 + dy)
-			end
-		else
-			frame:SetPoint("BOTTOM", f.HealthFrame, "TOP", dx, NP.SlotHeight(f, nameInBar, fontSize) + dy)
-		end
+		frame:SetPoint("BOTTOM", slotRel, "TOP", dx, slotBaseY + dy)
 	end
 	local specOn = (friendly and cfg.specIconsFriendly) or (not friendly and cfg.specIcons)
 	local centered = specOn and (cfg.specAnchor == "CENTER" or cfg.specAnchor == "ABOVE")
 	local crossAbove = specOn and cfg.specAnchor == "ABOVE"
+	f.slotRel, f.slotBaseY = slotRel, slotBaseY
+	f.markerFriendly, f.markerNameInBar, f.markerFontSize = friendly, nameInBar, fontSize
+	f.specCentered, f.crossAbove = centered, crossAbove
 	local sx, sy = cfg.specX or 0, cfg.specY or 0
 	f.Healer:SetSize(hs, hs)
 	f.Healer:ClearAllPoints()
@@ -930,11 +1000,10 @@ local function LayoutPlate(f)
 	end
 	-- carrier and quest icons stack above whatever is centered
 	f.TopSlot = (centered and not crossAbove) and f.SpecIcon or f.Healer
-	-- the target marker goes above that slot, so a healer's cross never covers it
+	-- the target marker stacks above whichever icons are actually visible (drops down on mobs without healer/spec icons)
 	local markerSize = friendly and cfg.friendlyMarkerSize or cfg.markerSize
 	f.Marker:SetSize(markerSize, markerSize)
-	f.Marker:ClearAllPoints()
-	f.Marker:SetPoint("BOTTOM", f.TopSlot, "TOP", 0, 2)
+	f.markerRel, f.markerY = nil, nil
 	UpdateMarker(f)
 	-- the quest mark: left of the health bar unless moved
 	local qs = cfg.questIconSize or 20
@@ -943,6 +1012,14 @@ local function LayoutPlate(f)
 	local qp, qrp, qx, qy = NP.QuestIconPoint(cfg)
 	f.QuestIcon:SetPoint(qp, f.Health, qrp, qx, qy)
 	UpdateQuestIcon(f)
+	-- out-of-combat (Sap) icon: right of the health bar unless moved
+	local osz = cfg.oocIconSize or 20
+	f.OOCIcon:SetSize(osz, osz)
+	f.OOCIcon:ClearAllPoints()
+	local op, orp, ox, oy = NP.OOCIconPoint(cfg)
+	f.OOCIcon:SetPoint(op, f.Health, orp, ox, oy)
+	ns.UpdateBackdrop(f.OOCIcon)
+	UpdateOOCIcon(f)
 	-- Blizzard's helpers fix their icons at 12x12, so the holder is scaled to the chosen size
 	local roles = f.SecretRoles
 	roles:SetScale(hs / 12)
@@ -1084,7 +1161,7 @@ end
 
 NP.RECHECK_AFTER = { 0.1, 0.3, 1 }
 
-local plateUpdates = { UpdateColor, UpdateHealth, UpdateName, UpdateClassification, UpdateRole, UpdateSpecIcon, UpdateTarget }
+local plateUpdates = { UpdateColor, UpdateHealth, UpdateName, UpdateClassification, UpdateRole, UpdateSpecIcon, UpdateTarget, UpdateOOCIcon }
 
 -- re-test "important" (the name or NPC ID may only now be readable) and re-lay the plate if it changed
 function NP.RecheckImportant(f)
@@ -1134,7 +1211,8 @@ local function OnPlateAdded(unit, isRecheck)
 	end
 
 	-- no answer: an enemy plate, which is the one that shows everything
-	f.friendly = NP.Side(unit)
+	local sideKnown
+	f.friendly, sideKnown = NP.Side(unit)
 	f.important = not f.friendly and IsImportant(unit)
 	f.minion = not f.friendly and IsMinion(unit)
 	LayoutPlate(f)
@@ -1171,9 +1249,12 @@ local function OnPlateAdded(unit, isRecheck)
 
 	ApplyHitTest(f)
 	-- Blizzard sets its own hit area while the plate is being set up; ours goes on after it
-	C_Timer.After(0, function() if f.unit == unit then ApplyHitTest(f) end end)
+	if not f.friendly then
+		C_Timer.After(0, function() if f.unit == unit then ApplyHitTest(f) end end)
+	end
 	-- a fresh totem's side and name often arrive a moment after its plate: check again
-	if not isRecheck then
+	-- (skip for already-known player units whose side is known: players never morph into totems)
+	if not isRecheck and not (knownPlayer and sideKnown) then
 		for _, delay in ipairs(NP.RECHECK_AFTER) do
 			C_Timer.After(delay, function()
 				if f.unit ~= unit then return end
