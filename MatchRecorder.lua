@@ -1222,8 +1222,77 @@ local function CurrentHeroAndSpec(heroNames)
 	return mySpec, myHero
 end
 
+-- Reverse-lookup specID from (classID, specIconID) reported by C_DamageMeter, or unique class+role fallback.
+local specByIcon = {}
+local function SpecIDFromIcon(classID, iconID)
+	if not readable(iconID) then return nil end
+	local wantNum = tonumber(iconID)
+	local wantStr = tostring(iconID)
+	if wantNum == 0 or wantStr == "" then return nil end
+	local ckey = tostring(classID or 0) .. ":" .. wantStr
+	if specByIcon[ckey] ~= nil then return specByIcon[ckey] or nil end
+	local found = false
+	local getNum = C_SpecializationInfo and C_SpecializationInfo.GetNumSpecializationsForClassID
+	if getNum and GetSpecializationInfoForClassID then
+		local function scanClass(cid)
+			local n = getNum(cid) or 0
+			for i = 1, n do
+				local id, _, _, icon = GetSpecializationInfoForClassID(cid, i)
+				if id and icon and ((wantNum and tonumber(icon) == wantNum) or tostring(icon) == wantStr) then
+					return id
+				end
+			end
+		end
+		if classID and classID > 0 then
+			found = scanClass(classID) or false
+		end
+		if not found then
+			for cid = 1, 13 do
+				local id = scanClass(cid)
+				if id then found = id; break end
+			end
+		end
+	end
+	specByIcon[ckey] = found
+	return found or nil
+end
+R.SpecIDFromIcon = SpecIDFromIcon
+
+local ROLE_STR_BY_BIT = { [2] = "TANK", [4] = "HEALER", [8] = "DAMAGER" }
+local specByClassRole = {}
+local function SpecIDFromClassRole(classID, roleBit)
+	local wantRole = ROLE_STR_BY_BIT[roleBit]
+	if not (classID and classID > 0 and wantRole) then return nil end
+	local key = classID .. ":" .. wantRole
+	if specByClassRole[key] ~= nil then return specByClassRole[key] or nil end
+	local found, count = false, 0
+	local getNum = C_SpecializationInfo and C_SpecializationInfo.GetNumSpecializationsForClassID
+	if getNum and GetSpecializationInfoForClassID then
+		local n = getNum(classID) or 0
+		for i = 1, n do
+			local id, _, _, _, role = GetSpecializationInfoForClassID(classID, i)
+			if id and role == wantRole then
+				count = count + 1
+				found = id
+			end
+		end
+	end
+	specByClassRole[key] = (count == 1) and found or false
+	return specByClassRole[key] or nil
+end
+R.SpecIDFromClassRole = SpecIDFromClassRole
+
+local function PetUnitFor(u)
+	if u == "player" then return "pet" end
+	local p = u:match("^party(%d+)$")
+	if p then return "partypet" .. p end
+	local r = u:match("^raid(%d+)$")
+	if r then return "raidpet" .. r end
+	return nil
+end
+
 local function CapturePvERoster(mySpec)
-	local players, guidToIdx, seen, meIdx = {}, {}, {}, nil
+	local players, guidToIdx, petToIdx, seen, meIdx = {}, {}, {}, {}, nil
 	local function addUnit(u)
 		if not UnitExists(u) then return end
 		local name, realm = UnitName(u)
@@ -1248,6 +1317,13 @@ local function CapturePvERoster(mySpec)
 			team = 0, role = role,
 		}
 		if readable(guid) and guid ~= "" then guidToIdx[guid] = idx end
+		local petU = PetUnitFor(u)
+		if petU and UnitExists(petU) then
+			local pguid = UnitGUID(petU)
+			if readable(pguid) and pguid ~= "" then guidToIdx[pguid] = idx end
+			local pname = UnitName(petU)
+			if readable(pname) and pname ~= "" and not petToIdx[pname] then petToIdx[pname] = idx end
+		end
 		if u == "player" then meIdx = idx end
 	end
 	addUnit("player")
@@ -1257,11 +1333,11 @@ local function CapturePvERoster(mySpec)
 	elseif IsInGroup and IsInGroup() then
 		for i = 1, 4 do addUnit("party" .. i) end
 	end
-	return players, guidToIdx, meIdx or 1
+	return players, guidToIdx, meIdx or 1, petToIdx
 end
 
 -- Pulls full PvE scoreboard stats (dmg, heal, int, disp, dtak, deaths) from C_DamageMeter.
-function R.AttachPvEDamageMeter(m, guidToIdx, dmBefore, fallbackType)
+function R.AttachPvEDamageMeter(m, guidToIdx, dmBefore, fallbackType, petToIdx)
 	local dm = C_DamageMeter
 	local T = Enum and Enum.DamageMeterType
 	local ST = Enum and Enum.DamageMeterSessionType
@@ -1285,7 +1361,8 @@ function R.AttachPvEDamageMeter(m, guidToIdx, dmBefore, fallbackType)
 		local name = readable(src.name) and src.name or nil
 		if not name then return nil end
 		local full = name:find("-", 1, true) and name or (name .. "-" .. MyRealm())
-		return byFull[full] or byBase[name:match("^([^-]+)") or name]
+		local base = name:match("^([^-]+)") or name
+		return byFull[full] or byBase[base] or (petToIdx and (petToIdx[name] or petToIdx[base]))
 	end
 	local function collect(sess, field)
 		if type(sess) ~= "table" or type(sess.combatSources) ~= "table" then return end
@@ -1300,7 +1377,9 @@ function R.AttachPvEDamageMeter(m, guidToIdx, dmBefore, fallbackType)
 					elseif amt > 0 then
 						p[field] = (p[field] or 0) + amt
 					end
-					if not p.spec and readable(src.specIconID) then p._specIcon = src.specIconID end
+					if not p.spec and readable(src.specIconID) then
+						p.spec = SpecIDFromIcon(p.class, src.specIconID)
+					end
 				end
 			end
 		end
@@ -1323,6 +1402,12 @@ function R.AttachPvEDamageMeter(m, guidToIdx, dmBefore, fallbackType)
 					if ok then collect(sess, field) end
 				end
 			end
+		end
+	end
+	-- Role-unique fallback for any player whose spec still wasn't reported (e.g. Paladin Tank = Prot, Monk DPS = WW)
+	for _, p in ipairs(m.players) do
+		if not p.spec and p.class and p.role then
+			p.spec = SpecIDFromClassRole(p.class, p.role)
 		end
 	end
 end
@@ -1409,7 +1494,7 @@ function R.RecordMPlus(info)
 	end
 	local box = Inbox()
 	local mySpec, myHero = CurrentHeroAndSpec(box.heroNames)
-	local players, guidToIdx, meIdx = CapturePvERoster(mySpec)
+	local players, guidToIdx, meIdx, petToIdx = CapturePvERoster(mySpec)
 	local m = {
 		t = time(), char = R.MyChar(), bracket = "mplus", map = mapName, mapID = mapID,
 		dur = dur, result = onTime and "W" or "L",
@@ -1419,7 +1504,7 @@ function R.RecordMPlus(info)
 		pveDeaths = deathCount, affixes = st.affixes, players = players,
 	}
 	local ST = Enum and Enum.DamageMeterSessionType
-	R.AttachPvEDamageMeter(m, guidToIdx, st.dmBefore, ST and ST.Overall)
+	R.AttachPvEDamageMeter(m, guidToIdx, st.dmBefore, ST and ST.Overall, petToIdx)
 	if not m.pveDeaths then
 		local sumD = 0
 		for _, p in ipairs(players) do sumD = sumD + (p.deaths or 0) end
@@ -1456,7 +1541,7 @@ function R.RecordRaid(encounterID, encounterName, difficultyID, groupSize, succe
 	local dur = st and st.startT and math.max(1, math.floor(GetTime() - st.startT + 0.5)) or nil
 	local box = Inbox()
 	local mySpec, myHero = CurrentHeroAndSpec(box.heroNames)
-	local players, guidToIdx, meIdx = CapturePvERoster(mySpec)
+	local players, guidToIdx, meIdx, petToIdx = CapturePvERoster(mySpec)
 	local m = {
 		t = time(), char = R.MyChar(), bracket = bracket, map = mapName, mapID = (st and st.mapID) or instID,
 		dur = dur, result = killed and "W" or "L",
@@ -1464,7 +1549,7 @@ function R.RecordRaid(encounterID, encounterName, difficultyID, groupSize, succe
 		me = meIdx, team = 0, boss = boss, players = players,
 	}
 	local ST = Enum and Enum.DamageMeterSessionType
-	R.AttachPvEDamageMeter(m, guidToIdx, st and st.dmBefore, ST and ST.Current)
+	R.AttachPvEDamageMeter(m, guidToIdx, st and st.dmBefore, ST and ST.Current, petToIdx)
 	local sumD = 0
 	for _, p in ipairs(players) do sumD = sumD + (p.deaths or 0) end
 	m.pveDeaths = sumD
@@ -1636,6 +1721,36 @@ function R.OpenMatch(timestamp)
 		end
 	end
 	if StinkieUI_History and StinkieUI_History.OpenMatch then StinkieUI_History.OpenMatch(timestamp) end
+end
+
+-- Loads the history addon and returns a full CSV export of all saved records (PvP, Mythic+, Raid)
+function R.ExportCSV()
+	local load = (C_AddOns and C_AddOns.LoadAddOn) or LoadAddOn
+	if not (StinkieUI_History and StinkieUI_History.Data) then
+		local loaded, reason = load("StinkieUI_History")
+		if not loaded then
+			return nil, "History export needs the StinkieUI_History addon enabled (" .. tostring(reason) .. ")."
+		end
+	end
+	local D = StinkieUI_History.Data
+	D.Archive()
+	D.MergeInbox()
+	local prevLoadAll = D.loadAll
+	D.loadAll = true
+	D.summaries = nil
+	D.BuildSummaries()
+	local function specName(id)
+		if not id then return "" end
+		if GetSpecializationInfoByID then
+			local ok, _, name = pcall(GetSpecializationInfoByID, id)
+			if ok and readable(name) and name ~= "" then return name end
+		end
+		return tostring(id)
+	end
+	local csv = D.CSV(D.summaries or {}, specName)
+	local count = #(D.summaries or {})
+	D.loadAll = prevLoadAll
+	return csv, nil, count
 end
 
 -- Loads the history addon (without opening the window) and imports Rated Tracker's matches

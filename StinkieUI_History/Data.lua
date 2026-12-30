@@ -1353,14 +1353,14 @@ end
 
 function D.CSV(list, specName)
 	specName = specName or tostring
-	local lines = { "date,character,bracket,map,result,rounds,rating_before,rating_after,mmr_before,mmr_after,team_mmr,enemy_mmr,duration_s,my_spec,damage,healing,killing_blows,deaths,allies,enemy_specs" }
+	local lines = { "date,character,bracket,map,boss,key_level,result,rounds,rating_before,rating_after,mmr_before,mmr_after,team_mmr,enemy_mmr,duration_s,my_spec,damage,healing,killing_blows,deaths,interrupts,dispels,damage_taken,allies,enemy_specs" }
 	for _, s in ipairs(list) do
 		local enemies = {}
-		for i, id in ipairs(s.enemySpecs) do enemies[i] = specName(id) end
-		local row = { date("%Y-%m-%d %H:%M", s.t), s.char, s.bracket, s.map, s.result, s.rounds, s.rating, s.ratingAfter, s.mmr, s.mmrAfter,
-			s.teamMMR, s.enemyMMR, s.dur, specName(s.spec), s.dmg, s.heal, s.kb, s.deaths, table.concat(s.allies, " "), table.concat(enemies, " ") }
-		for i = 1, 20 do row[i] = csvField(row[i]) end
-		lines[#lines + 1] = table.concat(row, ",", 1, 20)
+		for i, id in ipairs(s.enemySpecs or {}) do enemies[i] = specName(id) end
+		local row = { date("%Y-%m-%d %H:%M", s.t), s.char, s.bracket, s.map, s.boss, s.keyLevel, s.result, s.rounds, s.rating, s.ratingAfter, s.mmr, s.mmrAfter,
+			s.teamMMR, s.enemyMMR, s.dur, specName(s.spec), s.dmg, s.heal, s.kb, s.deaths, s.int, s.disp, s.dtak, table.concat(s.allies or {}, " "), table.concat(enemies, " ") }
+		for i = 1, 25 do row[i] = csvField(row[i]) end
+		lines[#lines + 1] = table.concat(row, ",", 1, 25)
 	end
 	return table.concat(lines, "\n")
 end

@@ -129,19 +129,22 @@ local function HookShow(name)
 end
 
 function GF:Init()
-	GF:Apply()
+	GF.ApplyWorldNameSize()
+	Queue()
 	ns:On("ADDON_LOADED", function()
 		Queue()
 		HookShow("CharacterFrame")
 		HookShow("InspectFrame")
 		HookShow("PVEFrame")
 	end)
-	-- a cold login can refuse the font file for a few seconds; try again later
+	-- a cold login can refuse the font file for a few seconds; retry only until applied
 	ns:On("PLAYER_ENTERING_WORLD", function()
 		Queue()
-		C_Timer.After(2, Queue)
-		C_Timer.After(6, Queue)
-		C_Timer.After(15, Queue)
+		if not applied then
+			C_Timer.After(2, function() if not applied then Queue() end end)
+			C_Timer.After(6, function() if not applied then Queue() end end)
+			C_Timer.After(15, function() if not applied then Queue() end end)
+		end
 	end)
 	HookShow("CharacterFrame")
 	HookShow("PVEFrame")

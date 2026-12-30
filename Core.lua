@@ -178,52 +178,115 @@ local fontRegistry = setmetatable({}, { __mode = "k" })
 local fontFailed = setmetatable({}, { __mode = "k" })
 local fontWarned = false
 
--- Pre-warm every bundled font file on its own persistent off-screen FontString at addon load
--- time, and retry any refused ones during login passes. In Midnight, addon .ttf files that are
--- never referenced during initial UI load can be refused by SetFont later in the session.
+-- Warm bundled font files on persistent off-screen FontStrings.
+-- During load screens (activeOnly = true), warm ONLY the currently chosen font(s) plus the 3 tiny
+-- 1 KB role symbol fonts so unused .ttf files never slow down login or zone transitions.
+-- The remaining optional bundled fonts are staggered gently in the background after entering the
+-- world (or finished on demand if the player opens a font picker first).
 local fontWarmFrame
 local fontWarmers = {}
-local function WarmBundledFonts()
+local fontStaggerDone = false
+
+local function EnsureWarmFrame()
 	if not fontWarmFrame then
 		fontWarmFrame = CreateFrame("Frame", nil, UIParent)
 		fontWarmFrame:SetSize(1, 1)
 		fontWarmFrame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", -100, 100)
 		fontWarmFrame:SetAlpha(0)
 	end
-	local paths = {}
-	for _, f in ipairs(ns.FONTS) do
-		if type(f[2]) == "string" and f[2]:find("StinkieUI\\Media\\", 1, true) then paths[#paths + 1] = f[2] end
+end
+
+local function WarmOneFont(p)
+	if type(p) ~= "string" or p == "" then return false end
+	EnsureWarmFrame()
+	local entry = fontWarmers[p]
+	if not entry then
+		local fs = fontWarmFrame:CreateFontString(nil, "BACKGROUND")
+		fs:SetPoint("CENTER")
+		entry = { fs = fs, loaded = false }
+		fontWarmers[p] = entry
 	end
+	if not entry.loaded then
+		local ok = entry.fs:SetFont(p, 12, "OUTLINE")
+		if ok ~= false and entry.fs:GetFont() ~= nil then
+			entry.fs:SetText(" ")
+			entry.loaded = true
+		end
+	end
+	return entry.loaded
+end
+
+local function ActiveBundledPaths()
+	local paths, seen = {}, {}
+	local function add(p)
+		if type(p) == "string" and p:find("StinkieUI\\Media\\", 1, true) and not seen[p] then
+			seen[p] = true
+			paths[#paths + 1] = p
+		end
+	end
+	add(ns.GetFontPath())
+	local abFont = ns.db and ns.db.actionBars and ns.db.actionBars.font
+	if abFont and abFont ~= "" then add(ns.GetFontPath(abFont)) end
 	for _, key in ipairs({ "healerFont", "tankFont", "damageFont" }) do
-		if ns.MEDIA[key] then paths[#paths + 1] = ns.MEDIA[key] end
+		add(ns.MEDIA[key])
 	end
-	for _, p in ipairs(paths) do
-		local entry = fontWarmers[p]
-		if not entry then
-			local fs = fontWarmFrame:CreateFontString(nil, "BACKGROUND")
-			fs:SetPoint("CENTER")
-			entry = { fs = fs, loaded = false }
-			fontWarmers[p] = entry
-		end
-		if not entry.loaded then
-			local ok = entry.fs:SetFont(p, 12, "OUTLINE")
-			if ok ~= false and entry.fs:GetFont() ~= nil then
-				entry.fs:SetText(" ")
-				entry.loaded = true
-			end
+	return paths
+end
+
+local function AllBundledPaths()
+	local paths, seen = {}, {}
+	local function add(p)
+		if type(p) == "string" and p:find("StinkieUI\\Media\\", 1, true) and not seen[p] then
+			seen[p] = true
+			paths[#paths + 1] = p
 		end
 	end
+	for _, f in ipairs(ns.FONTS) do add(f[2]) end
+	for _, key in ipairs({ "healerFont", "tankFont", "damageFont" }) do add(ns.MEDIA[key]) end
+	return paths
+end
+
+local function WarmBundledFonts(activeOnly)
+	local paths = activeOnly and ActiveBundledPaths() or AllBundledPaths()
+	for _, p in ipairs(paths) do WarmOneFont(p) end
 end
 ns.WarmBundledFonts = WarmBundledFonts
 
-local function RetryFonts(final)
-	WarmBundledFonts()
+local function StaggerWarmUnusedFonts()
+	if fontStaggerDone then return end
+	fontStaggerDone = true
+	local queue = {}
+	for _, p in ipairs(AllBundledPaths()) do
+		if not (fontWarmers[p] and fontWarmers[p].loaded) then queue[#queue + 1] = p end
+	end
+	local i = 0
+	local function step()
+		i = i + 1
+		if i > #queue then return end
+		WarmOneFont(queue[i])
+		if i < #queue then C_Timer.After(0.15, step) end
+	end
+	if #queue > 0 then C_Timer.After(3, step) end
+end
+
+local function RetryFonts(final, force)
+	WarmBundledFonts(true)
 	local path = ns.GetFontPath()
 	-- text inside aura buttons is locked while auras are secret: skip it then, and never let one
 	-- refused object stop the rest
 	local locked = ns.AurasLocked and ns.AurasLocked()
 	for obj, args in pairs(fontRegistry) do
-		if not (args[3] and locked) then pcall(ns.SetFont, obj, args[1], args[2]) end
+		if not (args[3] and locked) then
+			if force or fontFailed[obj] then
+				pcall(ns.SetFont, obj, args[1], args[2])
+			else
+				local curPath, curSize, curFlags = obj:GetFont()
+				local wantSize, wantFlags = args[1] or 12, args[2] or ""
+				if curPath ~= path or not curSize or math.abs(curSize - wantSize) > 0.25 or (curFlags or "") ~= wantFlags then
+					pcall(ns.SetFont, obj, args[1], args[2])
+				end
+			end
+		end
 	end
 	if final and next(fontFailed) and not fontWarned then
 		fontWarned = true
@@ -231,7 +294,7 @@ local function RetryFonts(final)
 	end
 end
 ns.RetryFonts = RetryFonts
-ns.ReapplyFonts = RetryFonts
+ns.ReapplyFonts = function(final) RetryFonts(final, true) end
 
 -- outline setting -> font flags. Midnight takes "THICKOUTLINE" for the heavy outline.
 local OUTLINE_FLAGS = { NONE = nil, OUTLINE = "OUTLINE", THICKOUTLINE = "THICKOUTLINE" }
@@ -543,11 +606,11 @@ ns.defaults = {
 		bigCCSide = "RIGHT", bigBuffSide = "LEFT", -- which side of the nameplate each row sits on
 		bigHideSmall = true, -- don't repeat CC / defensives in the small row above the plate
 		bigGlow = "pulse", bigGlowColor = { 1.00, 0.25, 0.25 }, bigGlowThickness = 2,
-		-- Killing Blow alert (off until enabled)
+		-- Arena Kill alert (Arena only — disabled in Blitz/BGs; off until enabled)
 		killingBlow = false,
-		killingBlowWhere = "pvp", -- arena | pvp (arena + battlegrounds) | always
-		killingBlowText = "KILLING BLOW!",
-		killingBlowShowVictim = true, -- show victim's name when readable
+		killingBlowWhere = "arena",
+		killingBlowText = "ENEMY DOWN!",
+		killingBlowShowVictim = true, -- show killed enemy's spec (or name when readable)
 		killingBlowDuration = 2.0,
 		killingBlowSound = false,
 		killingBlowSoundName = "coins",
@@ -1994,9 +2057,14 @@ end
 ns:On("ADDON_ACTION_BLOCKED", ns.OnReloadBlocked)
 ns:On("ADDON_ACTION_FORBIDDEN", ns.OnReloadBlocked)
 
--- Secret-value helpers (Midnight). Never compare or branch on a secret.
+-- Secret-value helpers (Midnight). Never compare, branch on, or index a secret.
 local issecretvalue = issecretvalue or function() return false end
+local issecrettable = issecrettable or function() return false end
+local canaccesstable = canaccesstable or function() return true end
 ns.issecret = issecretvalue
+function ns.istable(t)
+	return type(t) == "table" and not issecretvalue(t) and not issecrettable(t) and canaccesstable(t)
+end
 function ns.IsUsable(v)
 	return not issecretvalue(v)
 end
@@ -2662,7 +2730,7 @@ ns:On("ADDON_LOADED", function(_, name)
 	ns.freshInstall = StinkieUIDB == nil -- first time on this account: the module picker opens
 	local db = LoadStore()
 	ns.db = db
-	WarmBundledFonts()
+	WarmBundledFonts(true)
 	-- Floating combat text and world names read these once while the world loads, so this
 	-- has to happen here (before PLAYER_LOGIN) and takes a relog to change. Part of Game Fonts.
 	if not ns.Modules.Loads("gameFonts") then return end
@@ -2693,19 +2761,25 @@ local function HookSharedMedia()
 	end
 end
 
+local fontPassesDone = false
 local function ScheduleFontPasses()
-	RetryFonts(false)
-	C_Timer.After(1, function() RetryFonts(false) end)
-	C_Timer.After(4, function() RetryFonts(false) end)
-	C_Timer.After(10, function() RetryFonts(true) end)
+	if not fontPassesDone then
+		fontPassesDone = true
+		C_Timer.After(0.5, function() RetryFonts(false) end)
+		C_Timer.After(3, function() RetryFonts(false) end)
+		C_Timer.After(10, function() RetryFonts(true) end)
+		StaggerWarmUnusedFonts()
+	elseif next(fontFailed) then
+		C_Timer.After(0.5, function() RetryFonts(false) end)
+	end
 end
 ns:On("PLAYER_ENTERING_WORLD", ScheduleFontPasses)
-ns:On("UI_SCALE_CHANGED", function() C_Timer.After(0, function() RetryFonts(false) end) end)
-ns:On("DISPLAY_SIZE_CHANGED", function() C_Timer.After(0, function() RetryFonts(false) end) end)
+ns:On("UI_SCALE_CHANGED", function() C_Timer.After(0, function() RetryFonts(false, true) end) end)
+ns:On("DISPLAY_SIZE_CHANGED", function() C_Timer.After(0, function() RetryFonts(false, true) end) end)
 
 ns:On("PLAYER_LOGIN", function()
 	pcall(HookSharedMedia)
-	WarmBundledFonts()
+	WarmBundledFonts(true)
 	-- which modules load this session, and settings to put back for any that are off
 	local ok, err = pcall(ns.Modules.OnLogin)
 	if not ok then ns.Error(err) end

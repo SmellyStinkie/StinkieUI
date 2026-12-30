@@ -12,6 +12,7 @@ local T = {}
 ns.Tooltip = T
 
 local issecret = ns.issecret
+local istable = ns.istable
 local function readable(v) return v ~= nil and not issecret(v) end
 local function cfg() return ns.db.tooltip end
 
@@ -288,11 +289,12 @@ end
 
 local function LFGActivityInfo(info)
 	local act
-	if type(info) == "table" and C_LFGList and C_LFGList.GetActivityInfoTable then
-		local actID = (type(info.activityIDs) == "table" and info.activityIDs[1]) or info.activityID
+	if istable(info) and C_LFGList and C_LFGList.GetActivityInfoTable then
+		local ids = info.activityIDs
+		local actID = (istable(ids) and ids[1]) or info.activityID
 		if actID and readable(actID) then
 			local ok, res = pcall(C_LFGList.GetActivityInfoTable, actID)
-			if ok and type(res) == "table" then act = res end
+			if ok and istable(res) then act = res end
 		end
 	end
 	local cat = act and readable(act.categoryID) and act.categoryID or nil
@@ -305,10 +307,10 @@ end
 
 local function IsPvPLFG(cat, act)
 	if cat == 4 or cat == 9 then return true end
-	if type(act) == "table" and (act.isRatedPvpActivity or act.isArenaActivity or act.isBattlegroundActivity) then return true end
+	if istable(act) and (act.isRatedPvpActivity or act.isArenaActivity or act.isBattlegroundActivity) then return true end
 	if cat and C_LFGList and C_LFGList.GetLfgCategoryInfo then
 		local ok, ci = pcall(C_LFGList.GetLfgCategoryInfo, cat)
-		if ok and type(ci) == "table" and readable(ci.name) and type(ci.name) == "string" then
+		if ok and istable(ci) and readable(ci.name) and type(ci.name) == "string" then
 			if ci.name:find("Arena", 1, true) or ci.name:find("Rated", 1, true) then return true end
 		end
 	end
@@ -317,7 +319,7 @@ end
 
 local function ExtractLeaderPvPRating(resultID, info)
 	local function pickFrom(tbl)
-		if type(tbl) ~= "table" then return 0, nil, nil end
+		if not istable(tbl) then return 0, nil, nil end
 		local r = readable(tbl.rating) and tonumber(tbl.rating)
 			or (readable(tbl.pvpRating) and tonumber(tbl.pvpRating))
 			or (readable(tbl.currentRating) and tonumber(tbl.currentRating)) or 0
@@ -328,19 +330,20 @@ local function ExtractLeaderPvPRating(resultID, info)
 		end
 		return 0, nil, nil
 	end
-	if type(info) == "table" then
-		local r, t, a = pickFrom(info.leaderPvpRatingInfo or info.leaderPvPRatingInfo)
+	if istable(info) then
+		local pvpInfo = info.leaderPvpRatingInfo or info.leaderPvPRatingInfo
+		local r, t, a = pickFrom(pvpInfo)
 		if r > 0 then return r, t, a end
-		if type(info.leaderPvpRatingInfo) == "table" and info.leaderPvpRatingInfo[1] then
-			for _, sub in ipairs(info.leaderPvpRatingInfo) do
+		if istable(pvpInfo) and pvpInfo[1] then
+			for _, sub in ipairs(pvpInfo) do
 				local sr, st, sa = pickFrom(sub)
 				if sr > 0 then return sr, st, sa end
 			end
 		end
 	end
-	if resultID and C_LFGList and C_LFGList.GetSearchResultLeaderInfo then
+	if readable(resultID) and C_LFGList and C_LFGList.GetSearchResultLeaderInfo then
 		local ok, li = pcall(C_LFGList.GetSearchResultLeaderInfo, resultID)
-		if ok and type(li) == "table" then
+		if ok and istable(li) then
 			local r, t, a = pickFrom(li)
 			if r > 0 then return r, t, a end
 			r, t, a = pickFrom(li.pvpRatingInfo)
@@ -368,9 +371,9 @@ end
 function T.AddLFGSearchLines(tooltip, resultID)
 	local c = cfg()
 	if ns.IS_FOREVER or not (c.enabled and c.pvpLFG) then return end
-	if not (tooltip and resultID and C_LFGList and C_LFGList.GetSearchResultInfo) then return end
+	if not (tooltip and readable(resultID) and C_LFGList and C_LFGList.GetSearchResultInfo) then return end
 	local ok, info = pcall(C_LFGList.GetSearchResultInfo, resultID)
-	if not ok or type(info) ~= "table" then return end
+	if not ok or not istable(info) then return end
 	local cat, act = LFGActivityInfo(info)
 	-- Dungeons (cat 2) already show Leader M+ Score, Best for Dungeon, and Best Run at the top of
 	-- Blizzard's listing tooltip, so never duplicate it at the bottom.
@@ -396,7 +399,7 @@ function T.AddLFGApplicantLines(tooltip, applicantID, memberIdx)
 	local activityID
 	if C_LFGList.GetActiveEntryInfo then
 		local aOk, active = pcall(C_LFGList.GetActiveEntryInfo)
-		if aOk and type(active) == "table" and type(active.activityIDs) == "table" then
+		if aOk and istable(active) and istable(active.activityIDs) then
 			activityID = active.activityIDs[1]
 		end
 	end
@@ -405,11 +408,11 @@ function T.AddLFGApplicantLines(tooltip, applicantID, memberIdx)
 		local forThis, bestAll
 		if activityID and C_LFGList.GetApplicantDungeonScoreForListing then
 			local ok, res = pcall(C_LFGList.GetApplicantDungeonScoreForListing, applicantID, memberIdx, activityID)
-			if ok and type(res) == "table" then forThis = res end
+			if ok and istable(res) then forThis = res end
 		end
 		if C_LFGList.GetApplicantBestDungeonScore then
 			local ok, res = pcall(C_LFGList.GetApplicantBestDungeonScore, applicantID, memberIdx)
-			if ok and type(res) == "table" then bestAll = res end
+			if ok and istable(res) then bestAll = res end
 		end
 		local thisLvl = forThis and readable(forThis.bestRunLevel) and tonumber(forThis.bestRunLevel) or 0
 		local thisTimed = forThis and readable(forThis.finishedSuccess) and (forThis.finishedSuccess and true or false) or false
@@ -430,9 +433,9 @@ function T.AddLFGApplicantLines(tooltip, applicantID, memberIdx)
 			added = true
 		end
 	end
-	if c.pvpLFG and activityID and C_LFGList.GetApplicantPvpRatingInfoForListing then
+	if c.pvpLFG and readable(activityID) and C_LFGList.GetApplicantPvpRatingInfoForListing then
 		local ok, pinfo = pcall(C_LFGList.GetApplicantPvpRatingInfoForListing, applicantID, memberIdx, activityID)
-		local prating = ok and type(pinfo) == "table" and readable(pinfo.rating) and tonumber(pinfo.rating) or 0
+		local prating = ok and istable(pinfo) and readable(pinfo.rating) and tonumber(pinfo.rating) or 0
 		if prating > 0 then
 			local ptier = readable(pinfo.tier) and tonumber(pinfo.tier) or nil
 			local pact = readable(pinfo.activityName) and pinfo.activityName or nil
@@ -461,12 +464,12 @@ function T.UpdateLFGSearchEntry(entry)
 		return
 	end
 	local resultID = entry.resultID
-	if not (resultID and C_LFGList and C_LFGList.GetSearchResultInfo) then
+	if not (readable(resultID) and C_LFGList and C_LFGList.GetSearchResultInfo) then
 		if badge then badge:Hide() end
 		return
 	end
 	local ok, info = pcall(C_LFGList.GetSearchResultInfo, resultID)
-	if not ok or type(info) ~= "table" then
+	if not ok or not istable(info) then
 		if badge then badge:Hide() end
 		return
 	end

@@ -8620,41 +8620,47 @@ do
 	flushErrors("Window Skins, world names, Macro tabs & History enemy class/today")
 end
 
--- Killing Blow alert & Out-of-combat Reminders (Missing Pet, M+/Raid Buffs, Raid Soulstone)
+-- Arena Kill alert & Out-of-combat Reminders (Missing Pet, M+/Raid Buffs, Raid Soulstone)
 do
-	-- 1. Killing Blow alert
+	-- 1. Arena Kill alert (Arena only — disabled in Blitz/BGs; ignores Feign Death and duplicate deaths)
 	local AA = ns.ArenaAssist
 	local c = ns.db.arenaAssist
-	check("Killing Blow alert defaults off", ns.defaults.arenaAssist.killingBlow == false)
-	local oldGUID, oldInst, oldCPvP = _G.UnitGUID, MOCK.instanceType, _G.C_PvP
-	_G.UnitGUID = function() return "Player-1234" end
-	MOCK.instanceType = "pvp"
+	check("Arena Kill alert defaults off with ENEMY DOWN! text",
+		ns.defaults.arenaAssist.killingBlow == false and ns.defaults.arenaAssist.killingBlowText == "ENEMY DOWN!")
+	local oldInst, oldExists, oldDead, oldFeign, oldName, oldArenaSpec, oldSpecByID =
+		MOCK.instanceType, _G.UnitExists, _G.UnitIsDeadOrGhost, _G.UnitIsFeignDeath, _G.UnitName, _G.GetArenaOpponentSpec, _G.GetSpecializationInfoByID
+	local isDead, isFeign, isPresent = true, false, true
+	_G.UnitExists = function(u) return u == "arena1" and isPresent end
+	_G.UnitIsDeadOrGhost = function(u) return u == "arena1" and isDead end
+	_G.UnitIsFeignDeath = function(u) return u == "arena1" and isFeign end
+	_G.UnitName = function() return nil end
+	_G.GetArenaOpponentSpec = function(slot) return slot == 1 and 256 or 0 end
+	_G.GetSpecializationInfoByID = function(id) if id == 256 then return 256, "Discipline", "", 135940 end end
+
 	AA.ResetKBState()
-	check("OnPartyKill does nothing while killingBlow is off", AA.OnPartyKill("PARTY_KILL", "Player-1234", "Player-9999") == false)
+	MOCK.instanceType = "arena"
+	check("CheckArenaKill does nothing while disabled", AA.CheckArenaKill("arena1") == false)
 	c.killingBlow = true
+	MOCK.instanceType = "pvp" -- Blitz / BG
+	check("CheckArenaKill never fires in Blitz or battlegrounds", AA.CheckArenaKill("arena1") == false)
+	MOCK.instanceType = "arena"
+	isFeign = true
+	check("CheckArenaKill ignores Hunter Feign Death", AA.CheckArenaKill("arena1") == false)
+	isFeign = false
 	MOCK.Advance(2)
-	check("OnPartyKill triggers alert on player kill in PvP",
-		AA.OnPartyKill("PARTY_KILL", "Player-1234", "Player-9999") == true and AA.kbHolder:IsShown())
-	check("OnPartyKill deduplicates rapid double-fires within 0.8s",
-		AA.OnPartyKill("PARTY_KILL", "Player-1234", "Player-9999") == false)
-	MOCK.Advance(1.5)
-	check("OnPartyKill ignores another player's kill",
-		AA.OnPartyKill("PARTY_KILL", "Player-OTHER", "Player-9999") == false)
-	-- Scoreboard KB increment detection
-	local kbVal = 1
-	_G.C_PvP = setmetatable({
-		GetScoreInfoByPlayerGuid = function() return { killingBlows = kbVal } end,
-	}, { __index = oldCPvP })
+	check("CheckArenaKill fires on enemy player death in arena and shows spec when name is hidden",
+		AA.CheckArenaKill("arena1") == true and AA.kbHolder:IsShown() and AA.kbHolder.sub:GetText() == "Discipline")
+	check("CheckArenaKill does not re-fire for the same dead enemy", AA.CheckArenaKill("arena1") == false)
+	-- Next round reset lets arena1 trigger again
 	AA.ResetKBState()
 	MOCK.Advance(2)
-	check("OnBattlefieldScoreKB records baseline without firing", AA.OnBattlefieldScoreKB() == false)
-	kbVal = 2
-	check("OnBattlefieldScoreKB fires when killingBlows increments", AA.OnBattlefieldScoreKB() == true)
+	check("ResetKBState allows arena1 to trigger again on the next round", AA.CheckArenaKill("arena1") == true)
 	c.killingBlow = false
 	AA.ResetKBState()
 	AA.kbHolder:Hide()
-	_G.UnitGUID, MOCK.instanceType, _G.C_PvP = oldGUID, oldInst, oldCPvP
-	flushErrors("Killing Blow alert")
+	MOCK.instanceType, _G.UnitExists, _G.UnitIsDeadOrGhost, _G.UnitIsFeignDeath, _G.UnitName, _G.GetArenaOpponentSpec, _G.GetSpecializationInfoByID =
+		oldInst, oldExists, oldDead, oldFeign, oldName, oldArenaSpec, oldSpecByID
+	flushErrors("Arena Kill alert")
 end
 
 -- Out-of-combat Reminders (Missing Pet, M+/Raid Buffs, Raid Soulstone)
@@ -9043,6 +9049,93 @@ do
 		and Q.TierColorHex(2500, 50, true) == "ff66cc"
 		and Q.TierColorHex(2450, 51, true) == "ff8822"
 		and Q.TierColorHex(2948, 4, false) == "ff8822")
+
+	-- M+/Raid spec detection from Damage Meter specIconID + unique class/role fallback + pet interrupt attribution + History sidebar & CSV export
+	do
+		local R = ns.MatchRecorder
+		local oldCSpec, oldSpecForClass, oldDM, oldEnumT, oldEnumST =
+			_G.C_SpecializationInfo, _G.GetSpecializationInfoForClassID, rawget(_G, "C_DamageMeter"), Enum.DamageMeterType, Enum.DamageMeterSessionType
+		_G.C_SpecializationInfo = {
+			GetNumSpecializationsForClassID = function(cid)
+				if cid == 6 then return 3 end -- DK
+				if cid == 2 then return 3 end -- Paladin
+				if cid == 10 then return 3 end -- Monk
+				return 0
+			end,
+		}
+		_G.GetSpecializationInfoForClassID = function(cid, i)
+			local t = {
+				[6] = { { 250, "Blood", "", 135770, "TANK" }, { 251, "Frost", "", 135773, "DAMAGER" }, { 252, "Unholy", "", 135775, "DAMAGER" } },
+				[2] = { { 65, "Holy", "", 135920, "HEALER" }, { 66, "Protection", "", 236264, "TANK" }, { 70, "Retribution", "", 135873, "DAMAGER" } },
+				[10] = { { 268, "Brewmaster", "", 608951, "TANK" }, { 270, "Mistweaver", "", 608952, "HEALER" }, { 269, "Windwalker", "", 608953, "DAMAGER" } },
+			}
+			local row = t[cid] and t[cid][i]
+			if row then return row[1], row[2], row[3], row[4], row[5] end
+		end
+		Enum.DamageMeterType = { DamageDone = 0, HealingDone = 2, Interrupts = 5, Dispels = 6, DamageTaken = 7, Deaths = 9 }
+		Enum.DamageMeterSessionType = { Overall = 0, Current = 1 }
+		rawset(_G, "C_DamageMeter", {
+			GetCombatSessionFromType = function(_, metric)
+				if metric == 0 then
+					return { combatSources = {
+						{ sourceGUID = "g-dk", name = "Dk-Realm", totalAmount = 1000, specIconID = 135773 },
+						{ sourceGUID = "g-pal", name = "Pal-Realm", totalAmount = 500 },
+					} }
+				elseif metric == 5 then
+					return { combatSources = {
+						{ sourceGUID = "g-pet", name = "Felguard", totalAmount = 7 },
+					} }
+				end
+			end,
+		})
+		local rec = {
+			players = {
+				{ name = "Me-Realm", class = 9, spec = 266, role = 8 },
+				{ name = "Dk-Realm", class = 6, role = 8 },
+				{ name = "Pal-Realm", class = 2, role = 2 },
+			},
+		}
+		R.AttachPvEDamageMeter(rec, { ["g-dk"] = 2, ["g-pal"] = 3, ["g-pet"] = 1 }, nil, 0, { Felguard = 1 })
+		check("AttachPvEDamageMeter resolves specs via specIconID (Frost DK), unique class+role fallback (Prot Pal), and merges pet interrupts onto owner",
+			rec.players[2].spec == 251 and rec.players[3].spec == 66 and rec.players[1].int == 7)
+		_G.C_SpecializationInfo, _G.GetSpecializationInfoForClassID = oldCSpec, oldSpecForClass
+		rawset(_G, "C_DamageMeter", oldDM)
+		Enum.DamageMeterType, Enum.DamageMeterSessionType = oldEnumT, oldEnumST
+
+		ns.OpenOptionsPage("History")
+		local csv, err = R.ExportCSV()
+		check("History is a top-level sidebar category and ExportCSV produces header with M+/Raid columns",
+			ns.Modules.byPage["History"] == ns.Modules.byId["matchHistory"]
+			and ns.Options.SelectPageByName("History") == true
+			and err == nil and type(csv) == "string" and csv:find("key_level", 1, true) ~= nil and csv:find("interrupts", 1, true) ~= nil)
+
+		-- Tooltip LFG search badge must skip secret tables in Blitz/PvP without indexing them
+		local secretTbl = setmetatable({ __secret = true }, { __index = function() error("attempt to index a secret table value") end })
+		local oldLFG = rawget(_G, "C_LFGList")
+		rawset(_G, "C_LFGList", { GetSearchResultInfo = function() return secretTbl end })
+		local fakeEntry = MOCK.NewObj("Button", nil, UIParent)
+		fakeEntry.resultID = 1025
+		local okSecret, errSecret = pcall(ns.Tooltip.UpdateLFGSearchEntry, fakeEntry)
+		check("UpdateLFGSearchEntry skips secret tables in PvP without erroring", okSecret == true, tostring(errSecret))
+		-- Also test a non-secret info table whose activityIDs field is a secret table
+		local nestedInfo = { activityIDs = secretTbl }
+		rawset(_G, "C_LFGList", { GetSearchResultInfo = function() return nestedInfo end, GetActivityInfoTable = function() return nil end })
+		local okNested, errNested = pcall(ns.Tooltip.UpdateLFGSearchEntry, fakeEntry)
+		check("UpdateLFGSearchEntry skips secret activityIDs sub-tables in PvP without erroring", okNested == true, tostring(errNested))
+		rawset(_G, "C_LFGList", oldLFG)
+
+		-- Font load-screen optimization: RetryFonts skips already-matching FontStrings unless forced
+		local probeFS = UIParent:CreateFontString(nil, "OVERLAY")
+		ns.SetFont(probeFS, 14, "OUTLINE")
+		local setCalls = 0
+		local origSet = probeFS.SetFont
+		probeFS.SetFont = function(self, ...) setCalls = setCalls + 1; return origSet(self, ...) end
+		ns.RetryFonts(false)
+		local callsNonForce = setCalls
+		ns.RetryFonts(false, true)
+		check("RetryFonts skips already-matching FontStrings on load screens and reapplies when forced",
+			callsNonForce == 0 and setCalls == 1)
+	end
 
 	-- BGTimers: predicted winner never shows on Capture the Flag maps (Warsong Gulch / Twin Peaks)
 	check("BGTimers identifies Warsong Gulch and Twin Peaks as Capture the Flag maps",

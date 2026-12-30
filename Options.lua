@@ -947,14 +947,14 @@ local function BuildArenaAssistPage(page)
 	GlowOptions(page, cfg, "kick")
 	page:Position(nil, function() return "enemyKicks" end)
 
-	page:Header("Killing Blow alert")
-	page:Check("Show Killing Blow alert", Getter(cfg, "killingBlow"), Setter(cfg, "killingBlow"))
-	page:Button("Test Killing Blow alert", function()
-		if ns.ArenaAssist and ns.ArenaAssist.ShowKillingBlow then ns.ArenaAssist.ShowKillingBlow("Targetdummy", true, true) end
+	page:Header("Arena Kill alert")
+	page:Check("Show Arena Kill alert (when an enemy dies in arena)", Getter(cfg, "killingBlow"), Setter(cfg, "killingBlow"))
+	page:Note("Arena only (2v2, 3v3, Solo Shuffle and Skirmishes — disabled in Blitz and battlegrounds). Triggers whenever your team kills an enemy player.", 48)
+	page:Button("Test Arena Kill alert", function()
+		if ns.ArenaAssist and ns.ArenaAssist.ShowKillingBlow then ns.ArenaAssist.ShowKillingBlow("Discipline", true, true) end
 	end)
-	page:Choice("Where", whereChoices, Getter(cfg, "killingBlowWhere"), Setter(cfg, "killingBlowWhere"))
 	page:EditText("Alert text", Getter(cfg, "killingBlowText"), Setter(cfg, "killingBlowText"))
-	page:Check("Show victim name (when readable)", Getter(cfg, "killingBlowShowVictim"), Setter(cfg, "killingBlowShowVictim"))
+	page:Check("Show killed enemy's spec (or name when readable)", Getter(cfg, "killingBlowShowVictim"), Setter(cfg, "killingBlowShowVictim"))
 	page:Slider("Duration (seconds)", 0.8, 5, 0.2, Getter(cfg, "killingBlowDuration"), Setter(cfg, "killingBlowDuration"))
 	page:Check("Play a sound", Getter(cfg, "killingBlowSound"), Setter(cfg, "killingBlowSound"))
 	page:Dropdown("Sound", function()
@@ -967,7 +967,7 @@ local function BuildArenaAssistPage(page)
 		if ns.ArenaAssist and ns.ArenaAssist.PlayKBSound then ns.ArenaAssist.PlayKBSound() end
 	end)
 	page:Note("At 100, plays at your game's volume. Below or above 100 adjusts master volume for two seconds while the sound plays.", 42)
-	page:TextStyle("Killing Blow text", function() return cfg().killingBlowTextStyle end, { maxSize = 100 })
+	page:TextStyle("Arena Kill text", function() return cfg().killingBlowTextStyle end, { maxSize = 100 })
 	page:Position(nil, function() return "killingBlow" end)
 
 end
@@ -1271,6 +1271,7 @@ local function BuildActionBarPage(page)
 		function(v) ns.db.cooldowns.iconZoom = v end)
 	page:Slider("Button border thickness (px)", 0, 4, 1, Getter(cfg, "borderSize"), Setter(cfg, "borderSize"))
 	page:Dropdown("Action bar font", function()
+		if ns.WarmBundledFonts then ns.WarmBundledFonts(false) end
 		local items = { { "", "Use global font" } }
 		for _, f in ipairs(ns.FONTS) do
 			if f[1] == cfg().font or ns.FontLoads(f[2]) then items[#items + 1] = { f[1], f[1], f[2] } end
@@ -1991,14 +1992,19 @@ local function BuildMatchHistoryPage(page)
 	page:Check("Raid boss kills", Getter(cfg, "raid"), Setter(cfg, "raid"))
 	page:Check("Raid wipes (track pull progress)", Getter(cfg, "raidWipes"), Setter(cfg, "raidWipes"))
 	page:Note("Mythic+ saves key level, timed/depleted, score, timer, party deaths and everyone's damage, healing, interrupts and dispels. Raids save difficulty, boss, kill/wipe, length, deaths and raid stats.", 76)
-	page:Header("Import (PvP)")
-	page:Note("Bring in your Rated Tracker history. Rated Tracker has to be enabled for the session you import in; disable it afterwards. Matches already here are skipped.", 62)
+	page:Header("Import & Export")
+	page:Note("Bring in your Rated Tracker PvP history (Rated Tracker has to be enabled for that session; duplicates are skipped).", 44)
 	page:Button("Import Rated Tracker history", function() ns.MatchRecorder.Import() end, 240)
+	page:Button("Export all history (CSV)", function()
+		local csv, err, n = ns.MatchRecorder.ExportCSV()
+		if csv then ShowTextPopup("History CSV (" .. (n or 0) .. " records)", csv) else ns:Print(err) end
+	end, 240)
+	page:Note("CSV works in Excel or Google Sheets (you can also export just your filtered view from Stats in /sh). For a full lossless backup including every scoreboard row, copy this file from your WoW folder:\nWTF\\Account\\<YourAccount>\\SavedVariables\\StinkieUIMatchHistory.lua", 96)
 	page:Header("Memory")
 	page:Slider("Window loads the last ... months (0 = all)", 0, 60, 1, Getter(cfg, "loadMonths"), Setter(cfg, "loadMonths"))
 	page:Note("Older entries stay saved; the window's Load all button brings them in for that session. The history window is load-on-demand (StinkieUI_History) and releases decoded data when closed.", 62)
 	page:Header("Stats & Charts")
-	page:Note("Separate PvP, Mythic+ and Raid modes in /mh: rating / M+ score / boss DPS trend charts, momentum & sessions, Day & Time heatmaps, Key Levels, Boss Progress, Shuffle Stats, Blitz Maps and tailored 16-card Hall of Fame.", 78)
+	page:Note("Separate PvP, Mythic+ and Raid modes in /sh: rating / M+ score / boss DPS trend charts, momentum & sessions, Day & Time heatmaps, Key Levels, Boss Progress, Shuffle Stats, Blitz Maps and tailored 16-card Hall of Fame.", 78)
 end
 
 local function BuildQueueInfoPage(page)
@@ -2845,6 +2851,7 @@ local function BuildGeneralPage(page)
 	page:Column(1)
 	page:Header("General")
 	page:Dropdown("Font (everything)", function()
+		if ns.WarmBundledFonts then ns.WarmBundledFonts(false) end
 		-- only list fonts the client can actually load (some shared-media fonts point at missing files)
 		local items = {}
 		for _, f in ipairs(ns.FONTS) do
@@ -3189,9 +3196,9 @@ local pages = {
 		{ "BG Score", BuildBGScorePage },
 		{ "BG Timers", BuildBGTimersPage },
 		{ "Blitz Map", BuildBlitzMapPage },
-		{ "Match History", BuildMatchHistoryPage },
 		{ "Queue Time & MMR", BuildQueueInfoPage },
 	} },
+	{ "History", BuildMatchHistoryPage },
 	{ "Interface", children = {
 		{ "Action Bars", BuildActionBarPage },
 		{ "Cooldowns", BuildCooldownPage },
@@ -3500,8 +3507,8 @@ local function CreateWindow()
 		["PvP > BG Score"] = { { "bgWidgets" }, { "flagCap" } },
 		["PvP > BG Timers"] = { "bgTimers" },
 		["PvP > Blitz Map"] = { "blitzMap" },
-		["PvP > Match History"] = { "matchHistory" },
 		["PvP > Queue Time & MMR"] = { "queueInfo" },
+		["History"] = { "matchHistory" },
 		["Interface > Action Bars"] = { "actionBars" },
 		["Interface > Cooldowns"] = { "cooldowns" },
 		["Interface > Chat"] = { "chat" },

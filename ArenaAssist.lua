@@ -398,21 +398,21 @@ function AA:UpdateKickEvents()
 end
 
 ---------------------------------------------------------------------------
--- Killing Blow Alert (flat Stinkie-styled banner + optional sound; off by default).
--- Fires on PARTY_KILL (when attackerGUID is readable and matches player) and
--- UPDATE_BATTLEFIELD_SCORE (when player's scoreboard killingBlows increases).
+-- Arena Kill Alert (flat Stinkie-styled banner + optional sound; off by default).
+-- Arena only (2v2, 3v3, Solo Shuffle, Skirmish — disabled in Blitz and BGs).
+-- Fires when an enemy player on arena1-3 dies (ignoring Feign Death and stealth).
 ---------------------------------------------------------------------------
 local kbLastAt = 0
-local kbPrevScore = nil
 local kbFadeUntil = 0
 local kbVolToken = 0
+local kbArenaDead = {}
 local KB_MASTER = "Sound_MasterVolume"
 local KB_SOUND_SECS = 2
 
 function AA.ResetKBState()
 	kbLastAt = 0
-	kbPrevScore = nil
 	kbFadeUntil = 0
+	wipe(kbArenaDead)
 end
 
 function AA.RestoreKBVolume()
@@ -455,7 +455,7 @@ local function LayoutKB()
 	local style = c.killingBlowTextStyle or { size = 34, outline = "THICKOUTLINE", color = { 0.75, 0.80, 0.16 } }
 	ns.ApplyText(f.text, style)
 	local sz = style.size or 34
-	local label = (c.killingBlowText and c.killingBlowText ~= "") and c.killingBlowText or "KILLING BLOW!"
+	local label = (c.killingBlowText and c.killingBlowText ~= "") and c.killingBlowText or "ENEMY DOWN!"
 	if not f.text:GetText() or f.text:GetText() == "" then f.text:SetText(label) end
 	local tw = f.text.GetStringWidth and f.text:GetStringWidth() or 0
 	if issecret(tw) or type(tw) ~= "number" or tw <= 0 then
@@ -478,12 +478,12 @@ function AA.ShowKillingBlow(victim, isTest, playSound)
 	if not f then return false end
 	local c = cfg()
 	if not isTest then
-		if not c.killingBlow or not Allowed(c.killingBlowWhere) then return false end
+		if not c.killingBlow or InstanceType() ~= "arena" then return false end
 		local now = GetTime()
-		if now - kbLastAt < 0.8 then return false end
+		if now - kbLastAt < 0.25 then return false end
 		kbLastAt = now
 	end
-	local label = (c.killingBlowText and c.killingBlowText ~= "") and c.killingBlowText or "KILLING BLOW!"
+	local label = (c.killingBlowText and c.killingBlowText ~= "") and c.killingBlowText or "ENEMY DOWN!"
 	if c.killingBlowShowVictim and type(victim) == "string" and not issecret(victim) and victim ~= "" then
 		f.text:SetText(label)
 		f.sub:SetText(victim)
@@ -521,39 +521,43 @@ function AA.ShowKillingBlow(victim, isTest, playSound)
 	return true
 end
 
-function AA.OnPartyKill(_, attackerGUID, targetGUID)
-	if not cfg().killingBlow or not Allowed(cfg().killingBlowWhere) then return false end
-	if issecret(attackerGUID) or type(attackerGUID) ~= "string" then return false end
-	local myGUID = UnitGUID and UnitGUID("player")
-	if issecret(myGUID) or attackerGUID ~= myGUID then return false end
-	local victim
-	if targetGUID and not issecret(targetGUID) and type(targetGUID) == "string" and GetPlayerInfoByGUID then
-		local ok, _, _, _, _, _, name = pcall(GetPlayerInfoByGUID, targetGUID)
-		if ok and type(name) == "string" and not issecret(name) and name ~= "" then victim = name end
+local function ArenaVictimLabel(slot, unit)
+	if UnitName then
+		local ok, name = pcall(UnitName, unit)
+		if ok and readable(name) and type(name) == "string" and name ~= "" then return name end
 	end
-	return AA.ShowKillingBlow(victim)
+	if slot and GetArenaOpponentSpec and GetSpecializationInfoByID then
+		local ok, specID = pcall(GetArenaOpponentSpec, slot)
+		if ok and readable(specID) and type(specID) == "number" and specID > 0 then
+			local ok2, _, specName = pcall(GetSpecializationInfoByID, specID)
+			if ok2 and readable(specName) and type(specName) == "string" and specName ~= "" then
+				return specName
+			end
+		end
+	end
+	return nil
 end
 
-function AA.OnBattlefieldScoreKB()
-	if not cfg().killingBlow or not Allowed(cfg().killingBlowWhere) then return false end
-	local myGUID = UnitGUID and UnitGUID("player")
-	if issecret(myGUID) or type(myGUID) ~= "string" then return false end
-	local getScore = C_PvP and C_PvP.GetScoreInfoByPlayerGuid
-	if not getScore then return false end
-	local ok, info = pcall(getScore, myGUID)
-	if not (ok and type(info) == "table") then return false end
-	local kb = info.killingBlows
-	if not readable(kb) or type(kb) ~= "number" then return false end
-	if kbPrevScore == nil then
-		kbPrevScore = kb
+function AA.CheckArenaKill(unit)
+	if not cfg().killingBlow or InstanceType() ~= "arena" then return false end
+	if type(unit) ~= "string" then return false end
+	local slot = tonumber(unit:match("^arena([123])$"))
+	if not slot then return false end
+	if not UnitExists(unit) then return false end
+	if UnitIsFeignDeath then
+		local okF, feign = pcall(UnitIsFeignDeath, unit)
+		if okF and not issecret(feign) and feign then return false end
+	end
+	if not UnitIsDeadOrGhost then return false end
+	local okD, dead = pcall(UnitIsDeadOrGhost, unit)
+	if not (okD and not issecret(dead)) then return false end
+	if not dead then
+		kbArenaDead[unit] = nil
 		return false
 	end
-	if kb > kbPrevScore then
-		kbPrevScore = kb
-		return AA.ShowKillingBlow(nil)
-	end
-	kbPrevScore = kb
-	return false
+	if kbArenaDead[unit] then return false end
+	kbArenaDead[unit] = true
+	return AA.ShowKillingBlow(ArenaVictimLabel(slot, unit))
 end
 
 function AA.UpdateKB()
@@ -561,7 +565,7 @@ function AA.UpdateKB()
 	if not f then return end
 	LayoutKB()
 	if AA.testMode and cfg().killingBlow then
-		AA.ShowKillingBlow("Targetdummy", true)
+		AA.ShowKillingBlow("Discipline", true)
 	elseif kbFadeUntil <= GetTime() then
 		f:SetScript("OnUpdate", nil)
 		f:Hide()
@@ -607,7 +611,7 @@ function AA:Init()
 	AA.healerHolder = Holder("StinkieUI_HealerCC", "healerCC", "Healer in CC", "healerPoint")
 	AA.precogHolder = Holder("StinkieUI_Precog", "precog", "Precognition", "precogPoint")
 	AA.kickHolder = Holder("StinkieUI_EnemyKicks", "enemyKicks", "Enemy Kicks", "kickPoint")
-	local kb = Holder("StinkieUI_KillingBlow", "killingBlow", "Killing Blow", "killingBlowPoint")
+	local kb = Holder("StinkieUI_KillingBlow", "killingBlow", "Arena Kill", "killingBlowPoint")
 	kb.text = kb:CreateFontString(nil, "OVERLAY")
 	kb.text:SetPoint("TOP", 0, -2)
 	kb.text:SetJustifyH("CENTER")
@@ -642,11 +646,21 @@ function AA:Init()
 		ev:RegisterEvent(e)
 	end
 	ev:SetScript("OnEvent", function(_, event)
-		if event == "PLAYER_ENTERING_WORLD" then kbPrevScore = nil end
+		if event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" or event == "ARENA_PREP_OPPONENT_SPECIALIZATIONS" then
+			wipe(kbArenaDead)
+		elseif event == "PVP_MATCH_STATE_CHANGED" then
+			local st = C_PvP and C_PvP.GetActiveMatchState and C_PvP.GetActiveMatchState()
+			local MS = Enum and Enum.PvPMatchState
+			if st and MS and (st == MS.Inactive or st == MS.StartUp or st == MS.Waiting) then
+				wipe(kbArenaDead)
+			end
+		end
 		AA:Refresh()
 	end)
-	ns:On("PARTY_KILL", AA.OnPartyKill)
-	ns:On("UPDATE_BATTLEFIELD_SCORE", AA.OnBattlefieldScoreKB)
+	ns:On("PVP_MATCH_ACTIVE", function() wipe(kbArenaDead) end)
+	ns:On("UNIT_HEALTH", function(_, u) if u then AA.CheckArenaKill(u) end end)
+	ns:On("UNIT_FLAGS", function(_, u) if u then AA.CheckArenaKill(u) end end)
+	ns:On("ARENA_OPPONENT_UPDATE", function(_, u) if u then AA.CheckArenaKill(u) end end)
 	ns:On("PLAYER_LOGOUT", AA.RestoreKBVolume)
 	AA.RestoreKBVolume()
 	local elapsed = 0

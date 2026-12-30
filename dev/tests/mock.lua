@@ -170,7 +170,9 @@ C_Timer = {
 }
 function print(...) local t = {} for i = 1, select("#", ...) do t[#t + 1] = tostring((select(i, ...))) end table.insert(MOCK.prints, table.concat(t, " ")) end
 function geterrorhandler() return function(e) table.insert(MOCK.errors, "handler: " .. tostring(e)) end end
-function issecretvalue(v) return type(v) == "table" and v.__secret == true end
+function issecretvalue(v) return type(v) == "table" and rawget(v, "__secret") == true end
+function issecrettable(v) return type(v) == "table" and rawget(v, "__secret") == true end
+function canaccesstable(v) return not (type(v) == "table" and rawget(v, "__secret") == true) end
 function strtrim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
 function strlower(s) return string.lower(s) end
 strsplit = function(sep, s) local out = {} local esc = sep:gsub("%p", "%%%0") for p in (s .. sep):gmatch("(.-)" .. esc) do out[#out + 1] = p end return unpack(out) end
