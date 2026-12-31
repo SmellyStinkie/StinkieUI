@@ -187,6 +187,7 @@ function Q.ApplyEye()
 		b:SetAlpha(1)
 		Q.eyeHidden = nil
 	end
+	if Q.eyeHolder then Q.eyeHolder.SUIActive = (on and c.eyeMove) and true or false end
 	if on and c.eyeMove then
 		local h = Q.eyeHolder
 		if not h then
@@ -197,14 +198,34 @@ function Q.ApplyEye()
 				function() return cfg().eyePoint end,
 				function(p) cfg().eyePoint = p end)
 		end
+		h.SUIActive = true
 		if not Q.eyeScaleWas then Q.eyeScaleWas = b:GetScale() or 1 end
 		local scale = c.eyeScale or 1
 		h:SetScale(scale)
 		ns:ApplyPoint(h, c.eyePoint)
-		b:SetScale(scale)
-		b:ClearAllPoints()
-		b:SetPoint("CENTER", h, "CENTER", 0, 0)
+		local apply = function()
+			if not (cfg().enabled and cfg().eyeMove) then return end
+			b:SetScale(cfg().eyeScale or 1)
+			b:ClearAllPoints()
+			b:SetPoint("CENTER", h, "CENTER", 0, 0)
+		end
+		if InCombatLockdown and InCombatLockdown() and b.IsProtected and b:IsProtected() then
+			ns:RunOOC("queueEye", apply)
+		else
+			apply()
+		end
 		Q.eyeMoved = true
+	elseif Q.eyeMoved then
+		Q.eyeMoved = nil
+		local restore = function()
+			b:SetScale(Q.eyeScaleWas or 1)
+			if b.UpdatePosition then pcall(b.UpdatePosition, b) end
+		end
+		if InCombatLockdown and InCombatLockdown() and b.IsProtected and b:IsProtected() then
+			ns:RunOOC("queueEye", restore)
+		else
+			restore()
+		end
 	end
 	return true
 end
@@ -481,7 +502,7 @@ local PREVIEW = {
 }
 
 function Q:Update()
-	if not cfg().enabled then Q.holder:Hide() return end
+	if not cfg().enabled then Q.holder:Hide(); Q.ticker:Hide() return end
 	if Q.testMode or ns.unlocked then Render(PREVIEW) return end
 	if cfg().hideInPvP and Q.InPvP() then Q.holder:Hide(); Q.ticker:Hide() return end
 	local ok, list = pcall(Q.Read)
@@ -610,10 +631,13 @@ local function StoredSpecRating(specID, key)
 		local e = byChar[specID]
 		if e and type(e[key]) == "number" then return e[key], e[key .. "Rank"] end
 	end
-	-- Only fall back to Match History lastMMR if its season matches the current season
+	-- Only fall back to Match History lastMMR if its cumulative arena season matches the current one
 	local mmrChar = StinkieUIDB.lastMMR and StinkieUIDB.lastMMR[charKey]
 	local last = mmrChar and mmrChar[key .. ":" .. specID]
-	if last and type(last.rating) == "number" and season and last.season == season then
+	local arenaSeason = GetCurrentArenaSeason and GetCurrentArenaSeason()
+	if not readable(arenaSeason) or (type(arenaSeason) == "number" and arenaSeason <= 0) then arenaSeason = nil end
+	local wantSeason = arenaSeason or season
+	if last and type(last.rating) == "number" and wantSeason and last.season == wantSeason then
 		return last.rating, nil
 	end
 	return nil, nil
@@ -1278,7 +1302,8 @@ function Q:Init()
 	end
 	ns:On("UPDATE_BATTLEFIELD_STATUS", function() Track(); Q:Update(); RefreshRatings() end)
 	ns:On("PVP_RATED_STATS_UPDATE", RefreshRatings)
-	ns:On("PLAYER_SPECIALIZATION_CHANGED", function()
+	ns:On("PLAYER_SPECIALIZATION_CHANGED", function(_, unit)
+		if unit ~= nil and not ns.issecret(unit) and unit ~= "player" then return end
 		if rcfg().enabled and RequestRatedInfo then pcall(RequestRatedInfo) end
 		RefreshRatings()
 	end)

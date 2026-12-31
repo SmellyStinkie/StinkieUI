@@ -89,10 +89,61 @@ local function StarIcon(size)
 	return string.format("|T%s:%d:%d:0:0:64:64:4:60:4:60:255:210:50|t ", tostring(tex), size, size)
 end
 
+local CLASS_INFO = {
+	[1] = { "Warrior", "WARRIOR" }, [2] = { "Paladin", "PALADIN" }, [3] = { "Hunter", "HUNTER" },
+	[4] = { "Rogue", "ROGUE" }, [5] = { "Priest", "PRIEST" }, [6] = { "Death Knight", "DEATHKNIGHT" },
+	[7] = { "Shaman", "SHAMAN" }, [8] = { "Mage", "MAGE" }, [9] = { "Warlock", "WARLOCK" },
+	[10] = { "Monk", "MONK" }, [11] = { "Druid", "DRUID" }, [12] = { "Demon Hunter", "DEMONHUNTER" },
+	[13] = { "Evoker", "EVOKER" },
+}
+local function ClassLabel(classID)
+	local info = CLASS_INFO[tonumber(classID) or 0]
+	if not info then return "Class " .. tostring(classID) end
+	local col = RAID_CLASS_COLORS and RAID_CLASS_COLORS[info[2]]
+	if col and col.r then
+		return string.format("|cff%02x%02x%02x%s|r", col.r * 255, col.g * 255, col.b * 255, info[1])
+	end
+	return info[1]
+end
+local function ClassIcon(classID, size)
+	local info = CLASS_INFO[tonumber(classID) or 0]
+	if not info then return "" end
+	size = size or 16
+	local atlas = "classicon-" .. info[2]:lower()
+	if C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(atlas) then
+		return string.format("|A:%s:%d:%d|a", atlas, size, size)
+	end
+	local tc = CLASS_ICON_TCOORDS and CLASS_ICON_TCOORDS[info[2]]
+	if tc then
+		return string.format("|TInterface\\GLUES\\CHARACTERCREATE\\UI-CharacterCreate-Classes:%d:%d:0:0:256:256:%d:%d:%d:%d|t",
+			size, size, math.floor(tc[1] * 256), math.floor(tc[2] * 256), math.floor(tc[3] * 256), math.floor(tc[4] * 256))
+	end
+	return string.format("|TInterface\\Icons\\ClassIcon_%s:%d:%d:0:0:64:64:5:59:5:59|t", info[2], size, size)
+end
+local function SpecOrClassCell(specID, classID, size)
+	if SpecInfo(specID) then return SpecIcon(specID, size) .. " " .. SpecName(specID) end
+	if classID and CLASS_INFO[tonumber(classID) or 0] then
+		return ClassIcon(classID, size) .. " " .. ClassLabel(classID)
+	end
+	return SpecName(specID)
+end
+local function SpecOrClassName(specID, classID)
+	if SpecInfo(specID) then return SpecName(specID) end
+	local info = classID and CLASS_INFO[tonumber(classID) or 0]
+	return info and info[1] or SpecName(specID)
+end
+
 local function CompIcons(key, size)
 	if not key or key == "" then return "" end
 	local out = {}
-	for id in tostring(key):gmatch("%d+") do out[#out + 1] = SpecIcon(tonumber(id), size) end
+	for tok in tostring(key):gmatch("%-?%d+") do
+		local n = tonumber(tok)
+		if n and n > 0 then
+			out[#out + 1] = SpecIcon(n, size)
+		elseif n and n < 0 then
+			out[#out + 1] = ClassIcon(-n, size)
+		end
+	end
 	return table.concat(out, "")
 end
 
@@ -159,23 +210,7 @@ local function DiffText(bracket)
 	return col and ("|cff" .. col .. lbl .. "|r") or lbl
 end
 
-local CLASS_INFO = {
-	[1] = { "Warrior", "WARRIOR" }, [2] = { "Paladin", "PALADIN" }, [3] = { "Hunter", "HUNTER" },
-	[4] = { "Rogue", "ROGUE" }, [5] = { "Priest", "PRIEST" }, [6] = { "Death Knight", "DEATHKNIGHT" },
-	[7] = { "Shaman", "SHAMAN" }, [8] = { "Mage", "MAGE" }, [9] = { "Warlock", "WARLOCK" },
-	[10] = { "Monk", "MONK" }, [11] = { "Druid", "DRUID" }, [12] = { "Demon Hunter", "DEMONHUNTER" },
-	[13] = { "Evoker", "EVOKER" },
-}
-local function ClassLabel(classID)
-	local info = CLASS_INFO[tonumber(classID) or 0]
-	if not info then return "Class " .. tostring(classID) end
-	local col = RAID_CLASS_COLORS and RAID_CLASS_COLORS[info[2]]
-	if col and col.r then
-		return string.format("|cff%02x%02x%02x%s|r", col.r * 255, col.g * 255, col.b * 255, info[1])
-	end
-	return info[1]
-end
-
+local CurrentMode
 local GroupLabel
 function GroupLabel(by, key)
 	if by == "comp" or by == "allyComp" then return CompIcons(key, 18) end
@@ -258,7 +293,7 @@ local filters = { period = "all", season = "current" }
 local view = { mode = "pvp", tab = "matches", offset = 0, groupBy = "map", minGames = 1, sortCol = 2, sortDesc = true, statOffset = 0, chartMode = "rating", distMode = "auto" }
 local filtered = {}
 
-local function CurrentMode() return view.mode or "pvp" end
+CurrentMode = function() return view.mode or "pvp" end
 
 local function ModeSummaries()
 	local m = CurrentMode()
@@ -695,8 +730,8 @@ local function BuildDetail(parent)
 	p:Hide()
 	local back = FlatButton(p, "< Back", 72, function()
 		p:Hide()
-		if p.returnTab == "charts" then
-			view.tab = "charts"
+		if p.returnTab == "charts" or p.returnTab == "stats" then
+			view.tab = p.returnTab
 			Refresh()
 		else
 			win.matches:Show()
@@ -1160,6 +1195,9 @@ function H.ShowDetail(summary, returnTab)
 	else
 		for i, pl in ipairs(m.players) do
 			pl._i = i
+			if pve and (not pl.spec or pl.spec == 0) and D.UniqueSpecForClassRole then
+				pl.spec = D.UniqueSpecForClassRole(pl.class, pl.role) or pl.spec
+			end
 			pl._dps = (pl.dmg and durSec) and (pl.dmg / durSec) or nil
 			pl._hps = (pl.heal and durSec) and (pl.heal / durSec) or nil
 			list[#list + 1] = pl
@@ -1283,12 +1321,13 @@ function H.ShowDetail(summary, returnTab)
 			local hpsText = (noRoundStats or not pl._hps) and "" or Short(math.floor(pl._hps))
 			local kbText = pl.kb ~= nil and pl.kb or (noRoundStats and "|cff777777-|r" or "")
 			local deathText = pl.deaths ~= nil and pl.deaths or (noRoundStats and "|cff777777-|r" or "")
+			local specCell = SpecOrClassCell(pl.spec, pl.class, 14)
 			local values
 			if pve then
-				values = { nameText, SpecIcon(pl.spec, 14) .. " " .. SpecName(pl.spec), dmgText, healText,
+				values = { nameText, specCell, dmgText, healText,
 					dpsText, hpsText, pl.dtak and Short(pl.dtak) or "", deathText, pl.int or "", pl.disp or "" }
 			else
-				values = { nameText, SpecIcon(pl.spec, 14) .. " " .. SpecName(pl.spec), dmgText, healText, kbText, deathText,
+				values = { nameText, specCell, dmgText, healText, kbText, deathText,
 					dpsText, pl.int or "", pl.disp or "",
 					(pl.rating and pl.rating > 0) and pl.rating or "", (pl.rchg and pl.rchg ~= 0) and Signed(pl.rchg) or "", (pl.mmr == 0) and "N/A" or pl.mmr or "" }
 				for ci = #DETAIL_COLS + 1, #cols do values[ci] = parsed[cols[ci].stat] or "" end
@@ -1319,7 +1358,7 @@ function H.ShowDetail(summary, returnTab)
 			-- rich player hover tooltip (DPS, HPS, % of team/group, damage taken, race, role, interrupts, dispels)
 			local tTot = totals[team]
 			local shareWord = pve and "of group" or "of team"
-			local tipLines = { SpecName(pl.spec) .. (role and ("  ·  " .. role:sub(1, 1) .. role:sub(2):lower()) or "") .. (pl.race and ("  ·  " .. pl.race) or "") }
+			local tipLines = { SpecOrClassName(pl.spec, pl.class) .. (role and ("  ·  " .. role:sub(1, 1) .. role:sub(2):lower()) or "") .. (pl.race and ("  ·  " .. pl.race) or "") }
 			if not noRoundStats then
 				local dPct = (tTot.dmg > 0 and pl.dmg) and string.format(" (%.0f%% %s)", pl.dmg / tTot.dmg * 100, shareWord) or ""
 				local hPct = (tTot.heal > 0 and pl.heal) and string.format(" (%.0f%% %s)", pl.heal / tTot.heal * 100, shareWord) or ""
@@ -3342,6 +3381,7 @@ local function CreateWindow()
 		saved.scale = math.floor(w:GetScale() * 100 + 0.5) / 100
 		saved.point = SUI.CalculatePoint(w)
 	end)
+	grip:SetScript("OnHide", function(self) self:SetScript("OnUpdate", nil) end)
 	grip:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:SetText("Drag to resize")
@@ -3602,7 +3642,7 @@ function H.Toggle(tab, mode)
 	local firstCreate = (win == nil)
 	win = win or CreateWindow()
 	if mode then
-		H.SetMode(mode)
+		H.SetMode(mode, true)
 	elseif firstCreate then
 		local last = D.Archive().window and D.Archive().window.lastMode
 		if last == "pvp" or last == "mplus" or last == "raid" then H.SetMode(last, true) end
@@ -3610,8 +3650,11 @@ function H.Toggle(tab, mode)
 	if tab then view.tab = tab end
 	if win:IsShown() and not tab and not mode then win:Hide() return end
 	if not D.summaries then D.BuildSummaries() end
-	win:Show()
-	Refresh()
+	if win:IsShown() then
+		Refresh()
+	else
+		win:Show() -- OnShow runs Refresh() once
+	end
 end
 
 function H.OpenMatch(timestamp)
@@ -3627,11 +3670,14 @@ function H.OpenMatch(timestamp)
 	end
 	target = target or (D.summaries and D.summaries[1])
 	if target then
-		H.SetMode(target.mode or D.ModeOf(target.bracket))
+		H.SetMode(target.mode or D.ModeOf(target.bracket), true)
 	end
 	view.tab = "matches"
-	win:Show()
-	Refresh()
+	if win:IsShown() then
+		Refresh()
+	else
+		win:Show() -- OnShow runs Refresh() once
+	end
 	if target then H.ShowDetail(target, "matches") end
 end
 
@@ -3672,8 +3718,7 @@ end
 
 -- new matches while loaded go straight into the archive
 SUI.MatchRecorder.receiver = function(line, statNames, heroNames)
-	D.Add(line, statNames, heroNames)
-	if D.summaries then
+	if D.Add(line, statNames, heroNames) and D.summaries then
 		local index = #D.Archive().records
 		local m = D.Get(index)
 		if m then table.insert(D.summaries, 1, D.Summarize(m, index)) end

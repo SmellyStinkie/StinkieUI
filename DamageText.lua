@@ -42,6 +42,7 @@ end
 -- so one value written from here breaks it (seen as "secret number value" at CombatText.lua:360).
 -- What this needs to remember lives in its own tables.
 DT.FLOAT_MODE = "floatingCombatTextFloatMode_v2"
+DT.FLOAT_MODES = { "floatingCombatTextFloatMode_v2", "floatingCombatTextFloatMode" }
 local LANE_X, LINE_HEIGHT = 40, 16
 local lineSize = setmetatable({}, { __mode = "k" }) -- line -> the height it keeps
 local lineLane = setmetatable({}, { __mode = "k" }) -- line -> its place in a heal / damage lane
@@ -158,20 +159,29 @@ end
 -- One choice, so the directions can't disagree: the game's own Up, Down or Arc, or heals and damage
 -- going opposite ways (then everything else scrolls up). The game reads its setting when the UI
 -- loads, and calling Blizzard's update from here would taint it, so this needs a reload.
+local function FloatModeCVar()
+	for _, name in ipairs(DT.FLOAT_MODES) do
+		local ok, v = pcall(C_CVar and C_CVar.GetCVar or GetCVar, name)
+		if ok and v ~= nil then return name end
+	end
+	return DT.FLOAT_MODE
+end
+
 function DT.ScrollMode()
 	local split = cfg().scroll.split
 	if split ~= "same" then return split end
-	return GetCVar(DT.FLOAT_MODE)
+	return GetCVar(FloatModeCVar())
 end
 
 function DT.SetScrollMode(mode)
 	local c = cfg().scroll
+	local cvar = FloatModeCVar()
 	if mode == "healsUp" or mode == "healsDown" then
 		c.split = mode
-		SetCVar(DT.FLOAT_MODE, "1")
+		pcall(SetCVar, cvar, "1")
 	else
 		c.split = "same"
-		SetCVar(DT.FLOAT_MODE, mode)
+		pcall(SetCVar, cvar, mode)
 	end
 end
 

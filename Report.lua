@@ -320,6 +320,7 @@ function E.Render()
 		f.title:SetText("Errors: " .. label:lower())
 		f.shown = "No errors here."
 	end
+	f.shown = type(f.shown) == "string" and f.shown:gsub("|K.-|k", "[hidden]"):gsub("|[Kk]", "") or ""
 	f.edit:SetText(f.shown)
 	f.scroll:SetVerticalScroll(0)
 	local P = ns.BRAND.plum

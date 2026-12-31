@@ -83,7 +83,7 @@ local function KeepHidden(tex)
 	if not hiddenTex[tex] then
 		hiddenTex[tex] = true
 		hooksecurefunc(tex, "SetAlpha", function(self, a)
-			if a and a > 0 then self:SetAlpha(0) end
+			if not issecret(a) and type(a) == "number" and a > 0 then self:SetAlpha(0) end
 		end)
 	end
 end
@@ -164,6 +164,7 @@ local function CenterTabText(tab, f)
 end
 
 local function PaintTab(tab, selected)
+	if ns.CharacterSheet and ns.CharacterSheet.IsTab and ns.CharacterSheet.IsTab(tab) then return end
 	local f = tab and (safeTabFlats[tab] or tab.SUIFlat)
 	if not f then return end
 	local th = ns.Theme and ns.Theme() or nil
@@ -1446,7 +1447,8 @@ local function HookFrame(frameName, def)
 		if def.safe and safeSkinned[frame] then
 			local bd = safeBackdrops[frame]
 			if bd then
-				local col = Color()
+				local th = ns.Theme and ns.Theme() or nil
+				local col = (th and th.windowSkins == "curved" and th.panelBg) or Color()
 				bd.tex:SetColorTexture(col[1], col[2], col[3], c.alpha)
 				bd:Show()
 			end
@@ -1474,6 +1476,12 @@ end
 local toastCards = setmetatable({}, { __mode = "k" })
 local otherToastCards = setmetatable({}, { __mode = "k" })
 local toastHooked = {}
+local toastSubHooked = setmetatable({}, { __mode = "k" })
+local toastEffectHooked = setmetatable({}, { __mode = "k" })
+local toastLastAt = setmetatable({}, { __mode = "k" })
+local alertFrameHooked = setmetatable({}, { __mode = "k" })
+SK.toastCards = toastCards
+SK.otherToastCards = otherToastCards
 
 local TOAST_COLORS = {
 	achievement = { 1.00, 0.80, 0.22 }, -- classic achievement gold
@@ -2043,15 +2051,61 @@ local function ToastScale()
 	return (s and s > 0) and s or 1.25
 end
 
-local function HideToastRegions(frame)
+local function SilenceBlizzardToastEffects(frame)
+	if not frame then return end
+	for _, k in ipairs({ "glow", "Glow", "shine", "Shine" }) do
+		local r = frame[k]
+		if r then
+			if r.animIn then
+				if not toastEffectHooked[r.animIn] then
+					toastEffectHooked[r.animIn] = true
+					r.animIn:HookScript("OnPlay", function(ag)
+						if (toastCards[frame] and toastCards[frame]:IsShown())
+							or (otherToastCards[frame] and otherToastCards[frame]:IsShown()) then
+							if ag.Stop then pcall(ag.Stop, ag) end
+							if r.SetAlpha then r:SetAlpha(0) end
+							if r.Hide then r:Hide() end
+						end
+					end)
+				end
+				if r.animIn.Stop then pcall(r.animIn.Stop, r.animIn) end
+			end
+			if r.SetAlpha then r:SetAlpha(0) end
+			if r.Hide then r:Hide() end
+		end
+	end
+end
+
+local function HideToastRegions(frame, hideAllRegions)
 	local keys = { "Background", "BGAtlas", "PvPBackground", "RatedPvPBackground",
-		"GuildBorder", "GuildBanner", "dungeonArt", "raidArt", "Border", "Banner", "IconBorder" }
+		"GuildBorder", "GuildBanner", "dungeonArt", "raidArt", "Border", "Banner", "IconBorder",
+		"OldAchievement", "Glow", "glow", "Shine", "shine", "Background2",
+		"BaseQualityBorder", "UpgradeQualityBorder", "IconBackground" }
 	for i = 1, #keys do
 		local r = frame[keys[i]]
 		if r and r.SetAlpha then r:SetAlpha(0) end
 	end
-	if frame.Icon and frame.Icon.Overlay and frame.Icon.Overlay.SetAlpha then frame.Icon.Overlay:SetAlpha(0) end
-	if frame.Shield and frame.Shield.Icon and frame.Shield.Icon.SetAlpha then frame.Shield.Icon:SetAlpha(0) end
+	if hideAllRegions and frame.GetRegions then
+		for _, r in ipairs({ frame:GetRegions() }) do
+			if r and r.SetAlpha then r:SetAlpha(0) end
+		end
+	end
+	if frame.Icon then
+		if hideAllRegions and frame.Icon.SetAlpha then
+			frame.Icon:SetAlpha(0)
+		else
+			if frame.Icon.Overlay and frame.Icon.Overlay.SetAlpha then frame.Icon.Overlay:SetAlpha(0) end
+			if frame.Icon.Bling and frame.Icon.Bling.SetAlpha then frame.Icon.Bling:SetAlpha(0) end
+			if frame.Icon.Border and frame.Icon.Border.SetAlpha then frame.Icon.Border:SetAlpha(0) end
+		end
+	end
+	if frame.Shield then
+		if hideAllRegions and frame.Shield.SetAlpha then
+			frame.Shield:SetAlpha(0)
+		elseif frame.Shield.Icon and frame.Shield.Icon.SetAlpha then
+			frame.Shield.Icon:SetAlpha(0)
+		end
+	end
 end
 
 function SK.SkinAchievementToast(frame, achievementID, alreadyEarned)
@@ -2068,8 +2122,8 @@ function SK.SkinAchievementToast(frame, achievementID, alreadyEarned)
 			name, points, description, icon, rewardText, isGuildAch = n, pts, desc, ic, rew, guild
 		end
 	end
-	HideToastRegions(frame)
-	-- Hide Blizzard's text/points (we render them crisp inside our card while keeping frame.glow & frame.shine)
+	HideToastRegions(frame, true)
+	-- Hide Blizzard's text/points (we render them crisp inside our card)
 	for _, k in ipairs({ "Unlocked", "Name", "GuildName" }) do
 		if frame[k] and frame[k].SetAlpha then frame[k]:SetAlpha(0) end
 	end
@@ -2080,7 +2134,8 @@ function SK.SkinAchievementToast(frame, achievementID, alreadyEarned)
 	if not card then
 		card = CreateToastCard(frame, 316, 70, true)
 		card:SetPoint("CENTER", frame, "CENTER", 0, 0)
-		card:SetFrameLevel((frame:GetFrameLevel() or 1) + 1)
+		card:SetFrameLevel((frame:GetFrameLevel() or 1) + 5)
+		card:HookScript("OnHide", function() toastLastAt[frame] = nil end)
 		toastCards[frame] = card
 	end
 	local isLegacy = (not isGuildAch) and SK.IsLegacyAchievement(achievementID)
@@ -2120,6 +2175,7 @@ function SK.SkinAchievementToast(frame, achievementID, alreadyEarned)
 		SetBadgeText(card, tostring(tonumber(points) or 0))
 	end
 	card:Show()
+	SilenceBlizzardToastEffects(frame)
 	PlayToastAnim(card, false)
 end
 
@@ -2135,7 +2191,7 @@ function SK.SkinCriteriaToast(frame, achievementID, criteriaString)
 		local ok, _, n, _, _, _, _, _, _, _, ic = pcall(GetAchievementInfo, achievementID)
 		if ok then name, icon = n, ic end
 	end
-	HideToastRegions(frame)
+	HideToastRegions(frame, true)
 	for _, k in ipairs({ "Unlocked", "Name" }) do
 		if frame[k] and frame[k].SetAlpha then frame[k]:SetAlpha(0) end
 	end
@@ -2145,7 +2201,8 @@ function SK.SkinCriteriaToast(frame, achievementID, criteriaString)
 	if not card then
 		card = CreateToastCard(frame, 300, 58, true)
 		card:SetPoint("CENTER", frame, "CENTER", 0, 0)
-		card:SetFrameLevel((frame:GetFrameLevel() or 1) + 1)
+		card:SetFrameLevel((frame:GetFrameLevel() or 1) + 5)
+		card:HookScript("OnHide", function() toastLastAt[frame] = nil end)
 		toastCards[frame] = card
 	end
 	ApplyToastColors(card, TOAST_COLORS.criteria, true)
@@ -2158,6 +2215,7 @@ function SK.SkinCriteriaToast(frame, achievementID, criteriaString)
 	card.sub:SetShown(type(name) == "string" and name ~= "")
 	card.badge:Hide()
 	card:Show()
+	SilenceBlizzardToastEffects(frame)
 	PlayToastAnim(card, true)
 end
 
@@ -2168,7 +2226,7 @@ function SK.SkinOtherToast(frame, accent, subdued)
 		if existing then existing:Hide() end
 		return
 	end
-	HideToastRegions(frame)
+	HideToastRegions(frame, false)
 	-- Restyle icon border if present on lootItem / Icon
 	if frame.lootItem then
 		if frame.lootItem.IconBorder and frame.lootItem.IconBorder.SetAlpha then frame.lootItem.IconBorder:SetAlpha(0) end
@@ -2178,7 +2236,7 @@ function SK.SkinOtherToast(frame, accent, subdued)
 		ns.ZoomIcon(frame.Icon)
 	end
 	-- Restyle Blizzard toast fonts to Stinkie font
-	for _, k in ipairs({ "Label", "Name", "ItemName", "Title", "Type", "Count", "QuestName", "instanceName", "Amount" }) do
+	for _, k in ipairs({ "Label", "Name", "ItemName", "Title", "Type", "Count", "QuestName", "instanceName", "Amount", "HeaderText", "SubText" }) do
 		local fs = frame[k]
 		if fs and fs.GetFont and fs.SetFont then
 			local _, sz = fs:GetFont()
@@ -2193,7 +2251,18 @@ function SK.SkinOtherToast(frame, accent, subdued)
 		if issecret(fh) or type(fh) ~= "number" or fh < 48 then fh = 64 end
 		card = CreateToastCard(frame, math.min(340, math.max(250, fw - 12)), math.min(84, math.max(54, fh - 10)), false)
 		card:SetPoint("CENTER", frame, "CENTER", 0, 0)
-		card:SetFrameLevel(math.max(0, (frame:GetFrameLevel() or 1) - 1))
+		local lvl = (frame.GetFrameLevel and frame:GetFrameLevel()) or 2
+		local strata = (frame.GetFrameStrata and frame:GetFrameStrata()) or "DIALOG"
+		if lvl > 1 then
+			card:SetFrameStrata(strata)
+			card:SetFrameLevel(lvl - 1)
+		elseif strata == "DIALOG" then
+			card:SetFrameStrata("HIGH")
+			card:SetFrameLevel(50)
+		else
+			card:SetFrameLevel(0)
+		end
+		card:HookScript("OnHide", function() toastLastAt[frame] = nil end)
 		otherToastCards[frame] = card
 	end
 	if not (InCombatLockdown and InCombatLockdown()) and frame.SetScale then
@@ -2201,16 +2270,8 @@ function SK.SkinOtherToast(frame, accent, subdued)
 	end
 	ApplyToastColors(card, accent or TOAST_COLORS.loot, subdued)
 	card:Show()
+	SilenceBlizzardToastEffects(frame)
 	PlayToastAnim(card, subdued)
-end
-
-local function HookToast(fnName, handler)
-	if toastHooked[fnName] or type(_G[fnName]) ~= "function" then return end
-	toastHooked[fnName] = true
-	hooksecurefunc(fnName, function(...)
-		local ok, err = pcall(handler, ...)
-		if not ok then ns.Error(err) end
-	end)
 end
 
 local function QualityFromLink(link, fallback)
@@ -2221,39 +2282,137 @@ local function QualityFromLink(link, fallback)
 	return fallback
 end
 
-local function InitToastHooks()
-	HookToast("AchievementAlertFrame_SetUp", function(frame, achievementID, alreadyEarned)
-		SK.SkinAchievementToast(frame, achievementID, alreadyEarned)
-	end)
-	HookToast("CriteriaAlertFrame_SetUp", function(frame, achievementID, criteriaString)
-		SK.SkinCriteriaToast(frame, achievementID, criteriaString)
-	end)
-	HookToast("LootWonAlertFrame_SetUp", function(frame, link)
-		SK.SkinOtherToast(frame, QualityFromLink(link, TOAST_COLORS.loot), true)
-	end)
-	HookToast("LootUpgradeFrame_SetUp", function(frame, link)
-		SK.SkinOtherToast(frame, QualityFromLink(link, TOAST_COLORS.loot), true)
-	end)
-	HookToast("LegendaryItemAlertFrame_SetUp", function(frame)
-		SK.SkinOtherToast(frame, TOAST_COLORS.legendary, false)
-	end)
-	HookToast("MoneyWonAlertFrame_SetUp", function(frame)
-		SK.SkinOtherToast(frame, TOAST_COLORS.achievement, true)
-	end)
-	HookToast("HonorAwardedAlertFrame_SetUp", function(frame)
-		SK.SkinOtherToast(frame, TOAST_COLORS.honor, true)
-	end)
-	for _, fn in ipairs({ "NewMountAlertFrame_SetUp", "NewPetAlertFrame_SetUp", "NewToyAlertFrame_SetUp",
-		"NewCosmeticAlertFrameSystem_SetUp", "NewWarbandSceneAlertFrame_SetUp", "HousingItemEarnedAlertFrameSystem_SetUp",
-		"NewRecipeLearnedAlertFrame_SetUp" }) do
-		HookToast(fn, function(frame) SK.SkinOtherToast(frame, TOAST_COLORS.collection, true) end)
+-- Per-frame dedupe so hooking both subSystem.setUpFunction and _G[fnName] never double-runs animations.
+local function RunToastHandler(handler, frame, ...)
+	if frame then
+		local now = GetTime and GetTime() or 0
+		if toastLastAt[frame] and (now - toastLastAt[frame]) < 0.05 then return end
+		toastLastAt[frame] = now
 	end
-	HookToast("WorldQuestCompleteAlertFrame_SetUp", function(frame)
-		SK.SkinOtherToast(frame, TOAST_COLORS.worldquest, true)
+	local ok, err = pcall(handler, frame, ...)
+	if not ok then ns.Error(err) end
+end
+
+local TOAST_SPECS = {
+	{ fn = "AchievementAlertFrame_SetUp", sys = "AchievementAlertSystem", tpl = "AchievementAlertFrameTemplate",
+		handler = function(frame, achievementID, alreadyEarned) SK.SkinAchievementToast(frame, achievementID, alreadyEarned) end },
+	{ fn = "CriteriaAlertFrame_SetUp", sys = "CriteriaAlertSystem", tpl = "CriteriaAlertFrameTemplate",
+		handler = function(frame, achievementID, criteriaString) SK.SkinCriteriaToast(frame, achievementID, criteriaString) end },
+	{ fn = "LootWonAlertFrame_SetUp", sys = "LootAlertSystem", tpl = "LootWonAlertFrameTemplate",
+		handler = function(frame, link) SK.SkinOtherToast(frame, QualityFromLink(link, TOAST_COLORS.loot), true) end },
+	{ fn = "LootUpgradeFrame_SetUp", sys = "LootUpgradeAlertSystem", tpl = "LootUpgradeAlertFrameTemplate",
+		handler = function(frame, link) SK.SkinOtherToast(frame, QualityFromLink(link, TOAST_COLORS.loot), true) end },
+	{ fn = "LegendaryItemAlertFrame_SetUp", sys = "LegendaryItemAlertSystem", tpl = "LegendaryItemAlertFrameTemplate",
+		handler = function(frame) SK.SkinOtherToast(frame, TOAST_COLORS.legendary, false) end },
+	{ fn = "MoneyWonAlertFrame_SetUp", sys = "MoneyWonAlertSystem", tpl = "MoneyWonAlertFrameTemplate",
+		handler = function(frame) SK.SkinOtherToast(frame, TOAST_COLORS.achievement, true) end },
+	{ fn = "HonorAwardedAlertFrame_SetUp", sys = "HonorAwardedAlertSystem", tpl = "HonorAwardedAlertFrameTemplate",
+		handler = function(frame) SK.SkinOtherToast(frame, TOAST_COLORS.honor, true) end },
+	{ fn = "MonthlyActivityAlertFrame_SetUp", sys = "MonthlyActivityAlertSystem", tpl = "MonthlyActivityAlertFrameTemplate",
+		handler = function(frame) SK.SkinOtherToast(frame, TOAST_COLORS.achievement, true) end },
+	{ fn = "WorldQuestCompleteAlertFrame_SetUp", sys = "WorldQuestCompleteAlertSystem", tpl = "WorldQuestCompleteAlertFrameTemplate",
+		handler = function(frame) SK.SkinOtherToast(frame, TOAST_COLORS.worldquest, true) end },
+	{ fn = "GuildChallengeAlertFrame_SetUp", sys = "GuildChallengeAlertSystem", tpl = "GuildChallengeAlertFrameTemplate",
+		handler = function(frame) SK.SkinOtherToast(frame, TOAST_COLORS.guild, false) end },
+	{ fn = "DungeonCompletionAlertFrame_SetUp", sys = "DungeonCompletionAlertSystem", tpl = "DungeonCompletionAlertFrameTemplate",
+		handler = function(frame) SK.SkinOtherToast(frame, TOAST_COLORS.achievement, true) end },
+	{ fn = "ScenarioAlertFrame_SetUp", sys = "ScenarioAlertSystem", tpl = "ScenarioAlertFrameTemplate",
+		handler = function(frame) SK.SkinOtherToast(frame, TOAST_COLORS.achievement, true) end },
+}
+for _, item in ipairs({
+	{ fn = "NewMountAlertFrame_SetUp", tpl = "NewMountAlertFrameTemplate" },
+	{ fn = "NewPetAlertFrame_SetUp", tpl = "NewPetAlertFrameTemplate" },
+	{ fn = "NewToyAlertFrame_SetUp", tpl = "NewToyAlertFrameTemplate" },
+	{ fn = "NewCosmeticAlertFrameSystem_SetUp", tpl = "NewCosmeticAlertFrameTemplate" },
+	{ fn = "NewWarbandSceneAlertFrame_SetUp", tpl = "NewWarbandSceneAlertFrameTemplate" },
+	{ fn = "HousingItemEarnedAlertFrameSystem_SetUp", tpl = "HousingItemEarnedAlertFrameTemplate" },
+	{ fn = "NewRecipeLearnedAlertFrame_SetUp", sys = "NewRecipeLearnedAlertSystem", tpl = "NewRecipeLearnedAlertFrameTemplate" },
+	{ fn = "InitiativeTaskCompleteAlertFrameSystem_SetUp", tpl = "InitiativeTaskCompleteAlertFrameTemplate" },
+}) do
+	item.handler = function(frame) SK.SkinOtherToast(frame, TOAST_COLORS.collection, true) end
+	TOAST_SPECS[#TOAST_SPECS + 1] = item
+end
+
+local function HookToastSubSystem(sub, handler)
+	if not (type(sub) == "table" and type(sub.setUpFunction) == "function") then return end
+	if toastSubHooked[sub] then return end
+	toastSubHooked[sub] = true
+	hooksecurefunc(sub, "setUpFunction", function(...)
+		RunToastHandler(handler, ...)
 	end)
-	HookToast("GuildChallengeAlertFrame_SetUp", function(frame)
-		SK.SkinOtherToast(frame, TOAST_COLORS.guild, false)
-	end)
+end
+
+-- Blizzard captures each *_SetUp function reference inside subSystem.setUpFunction when
+-- AlertFrameSystems.lua loads (before addons), so hooksecurefunc("_G_SetUp") alone never fires
+-- on live alerts. Hook each subsystem's setUpFunction directly, scan AlertFrame.alertFrameSubSystems,
+-- and also keep the global hook + AlertFrame:AddAlertFrame fallback.
+local function ScanAlertSubSystems()
+	local af = _G.AlertFrame
+	if not (af and type(af.alertFrameSubSystems) == "table") then return end
+	for _, sub in ipairs(af.alertFrameSubSystems) do
+		if type(sub) == "table" and not toastSubHooked[sub] and type(sub.setUpFunction) == "function" then
+			local tpl = sub.alertFrameTemplate or (sub.alertFramePool and sub.alertFramePool.frameTemplate)
+			for _, spec in ipairs(TOAST_SPECS) do
+				local fnRef = spec.fn and _G[spec.fn]
+				if (fnRef and sub.setUpFunction == fnRef) or (tpl and spec.tpl and tpl == spec.tpl) then
+					HookToastSubSystem(sub, spec.handler)
+					break
+				end
+			end
+		end
+	end
+end
+
+local function InitToastHooks()
+	-- 1. Hook each subsystem table directly (both named globals and AlertFrame.alertFrameSubSystems)
+	for _, spec in ipairs(TOAST_SPECS) do
+		if spec.sys and type(_G[spec.sys]) == "table" then
+			HookToastSubSystem(_G[spec.sys], spec.handler)
+		end
+	end
+	ScanAlertSubSystems()
+
+	-- 2. Keep global *_SetUp post-hooks as fallback for direct callers and tests
+	for _, spec in ipairs(TOAST_SPECS) do
+		if spec.fn and not toastHooked[spec.fn] and type(_G[spec.fn]) == "function" then
+			toastHooked[spec.fn] = true
+			local h = spec.handler
+			hooksecurefunc(spec.fn, function(...)
+				RunToastHandler(h, ...)
+			end)
+		end
+	end
+
+	-- 3. Catch any subsystem registered later + silence Blizzard glow/shine after AddAlertFrame
+	local af = _G.AlertFrame
+	if af and not alertFrameHooked[af] then
+		alertFrameHooked[af] = true
+		if af.AddQueuedAlertFrameSubSystem then
+			hooksecurefunc(af, "AddQueuedAlertFrameSubSystem", function() pcall(ScanAlertSubSystems) end)
+		end
+		if af.AddSimpleAlertFrameSubSystem then
+			hooksecurefunc(af, "AddSimpleAlertFrameSubSystem", function() pcall(ScanAlertSubSystems) end)
+		end
+		if af.AddAlertFrame then
+			hooksecurefunc(af, "AddAlertFrame", function(_, frame)
+				if not frame then return end
+				-- Fallback if an achievement/criteria alert frame reached AddAlertFrame without setUpFunction hook
+				if not toastLastAt[frame] and frame.id and frame.Unlocked then
+					if frame.Shield then
+						local already = frame.OldAchievement and frame.OldAchievement.IsShown and frame.OldAchievement:IsShown() or false
+						RunToastHandler(SK.SkinAchievementToast, frame, frame.id, already)
+					elseif frame.Name then
+						local crit = frame.Name.GetText and frame.Name:GetText() or ""
+						RunToastHandler(SK.SkinCriteriaToast, frame, frame.id, crit)
+					end
+				end
+				if (toastCards[frame] and toastCards[frame]:IsShown())
+					or (otherToastCards[frame] and otherToastCards[frame]:IsShown()) then
+					SilenceBlizzardToastEffects(frame)
+				end
+			end)
+		end
+	end
 end
 
 -- Auto-screenshot on newly earned achievements (off by default).
@@ -2367,17 +2526,38 @@ local function EnsureToastAnchor()
 	return a
 end
 
+local savedAlertPoint
 local function ApplyAlertFramePoint()
 	local c = cfg()
 	if not (c and c.toastMove and SK.toastAnchor and _G.AlertFrame) then return end
 	if InCombatLockdown and InCombatLockdown() then return end
 	if EditModeManagerFrame and EditModeManagerFrame.IsEditModeActive and EditModeManagerFrame:IsEditModeActive() then return end
 	if movingAlert then return end
+	if not savedAlertPoint and _G.AlertFrame.GetPoint then
+		local ok, p, rel, rp, x, y = pcall(_G.AlertFrame.GetPoint, _G.AlertFrame, 1)
+		if ok and p and rel ~= SK.toastAnchor then
+			savedAlertPoint = { p, rel, rp, x or 0, y or 0 }
+		end
+	end
 	movingAlert = true
 	local pt = (c.toastGrowth == "DOWN") and "TOP" or "BOTTOM"
 	pcall(_G.AlertFrame.ClearAllPoints, _G.AlertFrame)
 	pcall(_G.AlertFrame.SetPoint, _G.AlertFrame, pt, SK.toastAnchor, pt, 0, 0)
 	movingAlert = false
+end
+
+local function RestoreAlertFramePoint()
+	if not (savedAlertPoint and _G.AlertFrame) then return end
+	local pt = savedAlertPoint
+	savedAlertPoint = nil
+	ns:RunOOC("restoreAlertAnchor", function()
+		if cfg() and cfg().enabled and cfg().toastMove then return end
+		if not _G.AlertFrame or movingAlert then return end
+		movingAlert = true
+		pcall(_G.AlertFrame.ClearAllPoints, _G.AlertFrame)
+		pcall(_G.AlertFrame.SetPoint, _G.AlertFrame, pt[1], pt[2], pt[3], pt[4], pt[5])
+		movingAlert = false
+	end)
 end
 
 local function LayoutPreviewToasts()
@@ -2423,6 +2603,8 @@ function SK.ApplyToastAnchor()
 			end
 		end
 		ApplyAlertFramePoint()
+	else
+		RestoreAlertFramePoint()
 	end
 	if #activePreviews > 0 then LayoutPreviewToasts() end
 end
@@ -3175,12 +3357,15 @@ local function SkinOverlayCastbar()
 			hooksecurefunc(bar, "SetLook", function(self) pcall(ApplyOverlayCastbar, self) end)
 		end
 		bar:HookScript("OnShow", function(self) pcall(ApplyOverlayCastbar, self) end)
-		bar:HookScript("OnEvent", function(self)
-			if self:IsShown() then pcall(ApplyOverlayCastbar, self) end
+		bar:HookScript("OnEvent", function(self, ev)
+			if self:IsShown() and (ev == "UNIT_SPELLCAST_START" or ev == "UNIT_SPELLCAST_CHANNEL_START" or ev == "UNIT_SPELLCAST_EMPOWER_START") then
+				pcall(ApplyOverlayCastbar, self)
+			end
 		end)
 	end
 	pcall(ApplyOverlayCastbar, bar)
 end
+SK.InitToastHooks = InitToastHooks
 SK.SkinOverlayCastbar = SkinOverlayCastbar
 
 function SK:Init()
@@ -3220,7 +3405,8 @@ local function RefreshOne(frameName, def)
 	local bd = def.safe and safeBackdrops[frame] or (not def.safe and frame.SUISkin)
 	if bd then
 		local c = cfg()
-		local col = Color()
+		local th = ns.Theme and ns.Theme() or nil
+		local col = (th and th.windowSkins == "curved" and th.panelBg) or Color()
 		bd.tex:SetColorTexture(col[1], col[2], col[3], c.alpha)
 		bd:SetShown(c.enabled and c[def.key] and true or false)
 	end
@@ -3233,8 +3419,14 @@ function SK:Refresh()
 			for _, ex in ipairs(def.extra) do RefreshOne(ex.frame, def) end
 		end
 	end
-	SK.ApplyToastAnchor()
-	SkinOverlayCastbar()
+	if cfg().enabled then
+		InitToastHooks()
+		SK.ApplyToastAnchor()
+		SkinOverlayCastbar()
+	elseif SK.toastAnchor then
+		SK.toastAnchor.SUIActive = false
+		RestoreAlertFramePoint()
+	end
 	if ns.RefreshCloseButtons then ns.RefreshCloseButtons() end
 end
 

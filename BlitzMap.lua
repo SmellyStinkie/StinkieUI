@@ -193,7 +193,7 @@ local function UnitPin(pins, mapID, unit, me)
 	local pos = C_Map.GetPlayerMapPosition(mapID, unit)
 	local x, y
 	if pos then x, y = pos.x, pos.y end
-	if not (x and y and readable(x) and readable(y)) or (x == 0 and y == 0) then
+	if not (readable(x) and readable(y)) or (x == 0 and y == 0) then
 		local dots = BM.gameDots
 		dots[#dots + 1] = unit
 		return
@@ -521,7 +521,7 @@ end
 -- When it shows
 ---------------------------------------------------------------------------
 function BM.Preview()
-	return (BM.testMode or ns.unlocked) and true or false
+	return (BM.testMode or (ns.unlocked and cfg().enabled)) and true or false
 end
 
 function BM.InBlitz()

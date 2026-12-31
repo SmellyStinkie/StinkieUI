@@ -162,8 +162,10 @@ local function CastStart(bar, event)
 	bar:SetScript("OnUpdate", nil)
 	bar.castID = castID
 	bar:SetAlpha(1)
-	bar:SetTimerDuration(duration, Enum.StatusBarInterpolation.Immediate, direction)
-	if bar.Time.binding then bar.Time.binding:SetDuration(duration) end
+	if duration then
+		bar:SetTimerDuration(duration, Enum.StatusBarInterpolation.Immediate, direction)
+		if bar.Time.binding then bar.Time.binding:SetDuration(duration) end
+	end
 	if bar.Text then bar.Text:SetText(displayName) end
 	ApplyInterruptColor(bar, bar.unit == "player" and false or notInterruptible)
 	bar:Show()
@@ -207,6 +209,7 @@ local function ShowEnd(bar, failed)
 end
 
 local function OnEvent(bar, event, unit, ...)
+	if bar.preview then return end
 	if event == "PLAYER_TARGET_CHANGED" or event == "PLAYER_FOCUS_CHANGED" then
 		bar.holdTime = 0
 		return CastStart(bar, event)

@@ -338,7 +338,7 @@ local function IsCoordsOverlay(f)
 	if f.SetShowPlayerCoords or f.PlayerCoords or f.CursorCoords then return true end
 	local w = f.GetWidth and f:GetWidth() or 999
 	local h = f.GetHeight and f:GetHeight() or 999
-	if w > 320 or h > 90 then return false end
+	if issecret(w) or issecret(h) or w > 320 or h > 90 then return false end
 	if f.GetRegions then
 		for _, r in ipairs({ f:GetRegions() }) do
 			if r.IsObjectType and r:IsObjectType("FontString") and r.GetText then
@@ -362,7 +362,10 @@ function QA.SetDuplicateCoordsHidden(hide)
 		end
 		return
 	end
-	local containers = { map, map.BorderFrame, map.ScrollContainer }
+	local containers = {}
+	containers[#containers + 1] = map
+	if map.BorderFrame then containers[#containers + 1] = map.BorderFrame end
+	if map.ScrollContainer then containers[#containers + 1] = map.ScrollContainer end
 	for _, parent in ipairs(containers) do
 		if parent and parent.GetChildren then
 			for _, child in ipairs({ parent:GetChildren() }) do

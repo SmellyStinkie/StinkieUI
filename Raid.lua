@@ -151,16 +151,23 @@ end
 -- summon, resurrection, phased, in another group: one icon in the middle, in that order
 function Raid.CenterState(unit)
 	local summon = C_IncomingSummon
-	if summon and summon.HasIncomingSummon(unit) then
-		local status, E = summon.IncomingSummonStatus(unit), Enum.SummonStatus
-		if E and status == E.Pending then return "summonPending" end
-		if E and status == E.Accepted then return "summonAccepted" end
-		if E and status == E.Declined then return "summonDeclined" end
+	if summon and summon.HasIncomingSummon then
+		local has = summon.HasIncomingSummon(unit)
+		if not issecret(has) and has then
+			local status, E = summon.IncomingSummonStatus(unit), Enum.SummonStatus
+			if E and not issecret(status) then
+				if status == E.Pending then return "summonPending" end
+				if status == E.Accepted then return "summonAccepted" end
+				if status == E.Declined then return "summonDeclined" end
+			end
+		end
 	end
-	if UnitHasIncomingResurrection(unit) then return "resurrect" end
+	local res = UnitHasIncomingResurrection(unit)
+	if not issecret(res) and res then return "resurrect" end
 	local reason = UnitPhaseReason(unit)
 	if not issecret(reason) and reason then return "phase" end
-	if UnitInOtherParty(unit) then return "otherGroup" end
+	local other = UnitInOtherParty(unit)
+	if not issecret(other) and other then return "otherGroup" end
 	return nil
 end
 
@@ -176,6 +183,7 @@ function Raid.UpdateCenter(f)
 end
 
 function Raid.ShowReady(f, status)
+	if issecret(status) then status = nil end
 	f.readyStatus = status
 	local art = status and READY_ART[status]
 	if art and cfg().readyCheck then
@@ -211,6 +219,7 @@ function Raid.UpdatePrediction(f)
 	if not heal then return end
 	local calc = f.calc
 	local connected = f.unit and UnitIsConnected(f.unit)
+	if issecret(connected) then connected = true end
 	if not (calc and calc.GetIncomingHeals and cfg().healPrediction and connected) then
 		heal:SetValue(0)
 		eaten:SetValue(0)
@@ -268,23 +277,28 @@ local function BuildAuras(f)
 		{ filter = of, max = c.debuffMax, candidateFilters = oc },
 	}, { size = c.debuffSize, spacing = 1, anchor = "BOTTOMLEFT", growthX = "RIGHT", growthY = "UP",
 		maxWidth = (math.max(c.debuffSize, Raid.DispelSize(c)) + 1) * (c.debuffMax + 1), disableMouse = noMouse })
+	f.Debuffs:SetFrameLevel(f.TextLayer:GetFrameLevel() + 2)
 	ns.RegisterDispelContainer(f.Debuffs, 2, true, 3)
 	-- bottom right: buffs (all raid-relevant or your own heals over time)
 	local buffFilter = c.buffFilter == "mine" and "HELPFUL|PLAYER|RAID_IN_COMBAT" or "HELPFUL|RAID_IN_COMBAT"
 	f.Buffs = ns.CreateAuraContainer(f, { { filter = buffFilter, max = c.buffMax } },
 		{ size = c.buffSize, spacing = 1, anchor = "BOTTOMRIGHT", growthX = "LEFT", growthY = "UP",
 			maxWidth = (c.buffSize + 1) * c.buffMax, disableMouse = noMouse })
+	f.Buffs:SetFrameLevel(f.TextLayer:GetFrameLevel() + 2)
 	-- middle: a big defensive that's running
 	f.Defensives = ns.CreateAuraContainer(f, {
 		{ filter = F.bigDefensive, max = 1 },
 		{ filter = F.externalDefensive, max = 1 },
 	}, { size = c.defensiveSize, spacing = 1, anchor = "BOTTOMLEFT", growthX = "RIGHT", growthY = "UP",
 		maxWidth = (c.defensiveSize + 1) * 2, disableMouse = true })
+	f.Defensives:SetFrameLevel(f.TextLayer:GetFrameLevel() + 2)
 	-- the whole frame outlined in the color of a debuff you can dispel (including Magic CC)
 	local bf, bc = ns.DispelFilterSpec(false)
-	f.DispelGlow = ns.CreateAuraContainer(f, { { filter = bf, max = 1, candidateFilters = bc } },
-		{ outlineOnly = true, borderThickness = c.dispelBorderThickness or 2, outlineWidth = c.width, outlineHeight = f.SUIHeight or c.height,
-			size = c.height, spacing = 0, anchor = "TOPLEFT", growthX = "RIGHT", growthY = "DOWN", maxWidth = c.width + 1 })
+	local glowOpts = { outlineOnly = true, borderThickness = c.dispelBorderThickness or 2, outlineWidth = c.width, outlineHeight = f.SUIHeight or c.height,
+		size = c.height, spacing = 0, anchor = "TOPLEFT", growthX = "RIGHT", growthY = "DOWN", maxWidth = c.width + 1 }
+	f.DispelGlow = ns.CreateAuraContainer(f, { { filter = bf, max = 1, candidateFilters = bc } }, glowOpts)
+	f.DispelGlow.SUIOpts = glowOpts
+	f.DispelGlow:SetFrameLevel(f:GetFrameLevel() + 6)
 	ns.RegisterDispelContainer(f.DispelGlow, 1, false)
 	if c.dispelGlow and c.dispelGlow ~= "none" then ns.ApplyBorderGlow(f.DispelGlow, c.dispelGlow, 1) end
 	f.DispelTint = ns.CreateDispelTint(f, f.Health, c.width, f.SUIHeight or c.height, c.dispelAlpha)
@@ -386,14 +400,25 @@ function Raid.Resolve(f)
 	if f.preview then return end
 	WatchUnit(f)
 	Raid.UpdatePrivate(f)
-	if unit and f:IsShown() then UF.SafeUpdateAll(f) end
+	if unit and f:IsShown() then
+		UF.SafeUpdateAll(f)
+	elseif f.aurasBuilt then
+		WatchAuras(f)
+	end
 end
 
 function Raid.SetUnit(f, unit)
 	if f.realUnit == unit then return end
-	if f.realUnit and Raid.byUnit[f.realUnit] == f then Raid.byUnit[f.realUnit] = nil end
+	if f.realUnit and Raid.byUnit[f.realUnit] then
+		Raid.byUnit[f.realUnit][f] = nil
+		if next(Raid.byUnit[f.realUnit]) == nil then Raid.byUnit[f.realUnit] = nil end
+	end
 	f.realUnit = unit
-	if unit then Raid.byUnit[unit] = f end
+	if unit then
+		local set = Raid.byUnit[unit]
+		if not set then set = {}; Raid.byUnit[unit] = set end
+		set[f] = true
+	end
 	Raid.Resolve(f)
 end
 
@@ -433,13 +458,13 @@ function Raid.LayoutButton(f)
 	local pet = f.SUIRaid == "pet"
 	local w, h = c.width, pet and c.petHeight or c.height
 	f.SUIHeight = h
-	f.forceClassColor = c.classColor and true or nil
+	f.forceClassColor = c.classColor and true or false
 	UF.Layout(f, {
 		width = w, height = h,
 		showPower = false, -- split from the health in UpdatePower, as on the party frames
 		powerHeight = c.powerHeight,
 		showName = c.showName, nameAbove = false, nameFormat = c.nameFormat, nameMaxChars = c.nameMaxChars, showLevel = false,
-		leaderIcon = c.leaderIcon and not pet, healthText = pet and "none" or c.healthText,
+		leaderIcon = c.leaderIcon and not pet, healthText = pet and "none" or c.healthText, healthPrecision = c.healthPrecision,
 		nameStyle = c.nameStyle, healthStyle = c.healthStyle, shields = c.shields,
 	})
 	local px = ns.Pixel(f)
@@ -833,8 +858,12 @@ end
 local function ForUnit(fn)
 	return function(_, unit)
 		if issecret(unit) or unit == nil then return Each(fn) end
-		local f = Raid.byUnit[unit]
-		if f and not f.preview then fn(f) end
+		local set = Raid.byUnit[unit]
+		if set then
+			for f in pairs(set) do
+				if not f.preview then fn(f) end
+			end
+		end
 	end
 end
 
@@ -924,7 +953,7 @@ function Raid:Init()
 	WatchBlizzard()
 	table.insert(ns.lockCallbacks, function(unlocked)
 		if unlocked then
-			Raid.testFromUnlock = not Raid.testMode
+			if not Raid.testMode then Raid.testFromUnlock = true end
 			Raid:SetTestMode(true)
 		elseif Raid.testFromUnlock then
 			Raid.testFromUnlock = nil
@@ -945,6 +974,7 @@ function Raid:Refresh()
 		if Raid.testMode then Raid.ApplyPreview() end
 		SyncRangeDriver()
 		for i, f in ipairs(Raid.buttons) do
+			Raid.UpdatePrivate(f)
 			if f.preview then
 				local ok, err = pcall(Raid.FillPreview, f, f.previewIndex or i)
 				if not ok then ns.Error(err) end
@@ -1139,7 +1169,13 @@ end
 function Raid:SetTestMode(on)
 	if not Raid.holder then return end
 	if InCombatLockdown() then
-		ns:Print("Can't toggle raid test mode in combat.")
+		if not on and Raid.testMode then
+			ns:RunOOC("raidExitTest", function()
+				if not ns.unlocked and Raid.testMode then Raid:SetTestMode(false) end
+			end)
+		else
+			ns:Print("Can't toggle raid test mode in combat.")
+		end
 		return
 	end
 	Raid.testMode = on or nil
@@ -1168,6 +1204,7 @@ function Raid.ApplyPreview()
 					f.preview = true
 					f:UnregisterAllEvents()
 					WatchAuras(f)
+					Raid.UpdatePrivate(f)
 				end
 				local ok, err = pcall(Raid.FillPreview, f, n)
 				if not ok then ns.Error(err) end

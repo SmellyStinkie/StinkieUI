@@ -2156,8 +2156,8 @@ flushErrors("0.30")
 -- 0.31: Window Mover
 local WMv = ns.WindowMover
 WMv.HookAll()
-check("mover hooked character frame", CharacterFrame.SUIMove)
-check("mover hooked spells (auto global)", PlayerSpellsFrame.SUIMove)
+check("mover hooked character frame", WMv.IsHooked(CharacterFrame) and CharacterFrame.SUIMove == nil)
+check("mover hooked spells (auto global)", WMv.IsHooked(PlayerSpellsFrame) and PlayerSpellsFrame.SUIMove == nil)
 CharacterFrame._scripts.OnMouseDown(CharacterFrame, "LeftButton")
 CharacterFrame._scripts.OnMouseUp(CharacterFrame, "LeftButton")
 check("mover saved point", ns.db.windowMover.frames.CharacterFrame and ns.db.windowMover.frames.CharacterFrame.point)
@@ -2196,7 +2196,10 @@ BuffFrame.CollapseAndExpandButton = MOCK.NewObj("Button", nil, BuffFrame)
 DebuffFrame = MOCK.NewObj("Frame", "DebuffFrame", UIParent)
 DebuffFrame.auraFrames = { AuraButton(DebuffFrame) }
 ns.Buffs.ApplySkin()
-check("buff icons get a border", BuffFrame.auraFrames[1].SUIEdge ~= nil and DebuffFrame.auraFrames[1].SUIEdge ~= nil)
+check("buff icons get a border (without tainting Blizzard buttons)",
+	ns.Buffs.GetEdge(BuffFrame.auraFrames[1]) ~= nil
+	and ns.Buffs.GetEdge(DebuffFrame.auraFrames[1]) ~= nil
+	and rawget(BuffFrame.auraFrames[1], "SUIEdge") == nil)
 MOCK.instanceType = "arena"
 ns.Buffs.UpdateVisibility()
 check("buffs hidden in arena", BuffFrame._alpha == 0 and BuffFrame.CollapseAndExpandButton._alpha == 0)
@@ -2882,14 +2885,14 @@ do
 	local cfg = ns.db.swingTimers
 	cfg.enabled = false
 	ST.SkinAll()
-	check("swing timers: off leaves Blizzard's look", main.SUISwingSkin == nil)
+	check("swing timers: off leaves Blizzard's look", not ST.IsSkinned(main))
 	cfg.enabled = true
 	ST.SkinAll()
-	check("all three skinned", main.SUISwingSkin and off.SUISwingSkin and ranged.SUISwingSkin)
+	check("all three skinned", ST.IsSkinned(main) and ST.IsSkinned(off) and ST.IsSkinned(ranged))
 	check("melee color", main.colors.bar[1] == cfg.mainColor[1] and main.colors.bar[3] == cfg.mainColor[3])
 	check("off-hand color", off.colors.bar[1] == cfg.offColor[1])
 	check("ranged color", ranged.colors.bar[1] == cfg.rangedColor[1])
-	check("flat border", main.SUIBorder ~= nil)
+	check("flat border (taint-free, no fields written on Blizzard frame)", main.SUISwingSkin == nil and main.SUIBorder == nil)
 	check("label shadow gone", main.StatusBar.TypeLabelShadow:GetAlpha() == 0)
 	-- Blizzard's own range update can't undo the look: text color follows, red stays red
 	cfg.textStyle.color = { 0.1, 0.2, 0.3 }
@@ -2912,7 +2915,7 @@ do
 	local late = Bar("SwingTimerRangedFrame")
 	_G.SwingTimerRangedFrame = late
 	ST.SkinAll()
-	check("late bar skinned", late.SUISwingSkin == true)
+	check("late bar skinned", ST.IsSkinned(late))
 	_G.SwingTimerRangedFrame = ranged
 
 	-- only show while attacking
@@ -4778,10 +4781,10 @@ do
 	QB.OnClick(button, "RightButton")
 	check("not on the buyback tab", not f:IsShown())
 	MerchantFrame.selectedTab = 1
-	GetCurrentKeyboardFocus = function() return {} end
+	GetCurrentKeyBoardFocus = function() return {} end
 	QB.OnClick(button, "RightButton")
 	check("not while typing in chat", not f:IsShown())
-	GetCurrentKeyboardFocus = function() return nil end
+	GetCurrentKeyBoardFocus = function() return nil end
 	q.enabled = false
 	QB.OnClick(button, "RightButton")
 	check("off: nothing", not f:IsShown())
@@ -5484,6 +5487,9 @@ do
 	focus = nil; held = {}
 	c.count = "keys"
 	ns:Refresh()
+	check("keys paused when APM is hidden by where=pvp", not APM.keysOn)
+	c.where = "always"
+	ns:Refresh()
 	check("keys on: polling", APM.keysOn and APM.keys:IsShown() and APM.keys:GetScript("OnUpdate") ~= nil)
 	check("no keyboard frame", not (APM.keys.keyboardEnabled))
 	c.count = "casts"
@@ -5692,11 +5698,11 @@ do
 	b:Show()
 	giveUnit(b, "raid1")
 	flushErrors("raid unit")
-	check("the button follows its unit", b.unit == "raid1" and Raid.byUnit.raid1 == b)
+	check("the button follows its unit", b.unit == "raid1" and Raid.byUnit.raid1 and Raid.byUnit.raid1[b])
 	check("it listens for that unit", b:IsEventRegistered("UNIT_HEALTH") and b:IsEventRegistered("UNIT_HEAL_PREDICTION"))
 	check("aura icons are made once someone is on it", b.aurasBuilt and b.Debuffs ~= nil and b.DispelGlow ~= nil)
 	giveUnit(b, "raid2")
-	check("a new unit replaces the old one", Raid.byUnit.raid1 == nil and Raid.byUnit.raid2 == b and b.unit == "raid2")
+	check("a new unit replaces the old one", Raid.byUnit.raid1 == nil and Raid.byUnit.raid2 and Raid.byUnit.raid2[b] and b.unit == "raid2")
 	giveUnit(b, nil)
 	check("an emptied button lets go", b.unit == nil and Raid.byUnit.raid2 == nil and not b:IsEventRegistered("UNIT_HEALTH"))
 	giveUnit(b, "raid1")
@@ -5711,7 +5717,7 @@ do
 	MOCK.unitNames.raidpet1 = "Siege Engine"
 	check("driving: the vehicle", Raid.DisplayUnit("raid1") == "raidpet1")
 	MOCK.Fire("UNIT_ENTERED_VEHICLE", "raid1")
-	check("the button switches to the vehicle", b.unit == "raidpet1" and b.realUnit == "raid1" and Raid.byUnit.raid1 == b)
+	check("the button switches to the vehicle", b.unit == "raidpet1" and b.realUnit == "raid1" and Raid.byUnit.raid1 and Raid.byUnit.raid1[b])
 	c.vehicles = false
 	check("vehicles can be off", Raid.DisplayUnit("raid1") == "raid1")
 	c.vehicles = true
@@ -7033,23 +7039,31 @@ do
 		and TP.frame.btn.dungeon:GetText() == "Windrunner Spire"
 		and TP.frame.btn.status:GetText():find("Path of the Windrunners", 1, true) ~= nil)
 
-	-- on cooldown: displays remaining time
+	-- on cooldown: displays remaining time AND prints a chat message once when opening on cooldown
 	cdStart, cdDur = 1000, 7200 -- 2h 0m
 	TP.UpdateCooldown()
 	check("M+ teleporter shows remaining cooldown when spell is on cooldown",
 		TP.frame.btn.status:GetText() == "On cooldown: 2h 0m")
+	local printed = {}
+	local oldPrint = ns.Print
+	ns.Print = function(_, msg) printed[#printed + 1] = msg end
+	TP.Hide("leftGroup")
+	TP.OnJoinedGroup(1)
+	ns.Print = oldPrint
+	check("M+ teleporter prints a chat message when teleport is on cooldown",
+		#printed == 1 and printed[1] == "Windrunner Spire teleport is on cooldown (2h 0m remaining).",
+		tostring(printed[1]))
 	cdStart, cdDur = 0, 0
 
-	-- Esc proxy dismisses popup without putting the protected popup frame in UISpecialFrames
-	local inSpecial, proxyInSpecial = false, false
+	-- Intentionally not in UISpecialFrames so pressing Esc to close Group Finder never kills the teleport popup
+	local inSpecial = false
 	for _, n in ipairs(UISpecialFrames) do
-		if n == "StinkieUI_MPlusTeleport" then inSpecial = true end
-		if n == "StinkieUI_MPlusTeleportEsc" then proxyInSpecial = true end
+		if n == "StinkieUI_MPlusTeleport" or n == "StinkieUI_MPlusTeleportEsc" then inSpecial = true end
 	end
-	check("M+ teleporter registers non-secure Esc proxy, not protected frame, in UISpecialFrames",
-		proxyInSpecial and not inSpecial)
-	TP.esc:Hide()
-	check("hiding Esc proxy dismisses M+ teleport popup", not TP.frame:IsShown())
+	check("M+ teleporter is not registered in UISpecialFrames (Esc closes Group Finder without dismissing popup)",
+		not inSpecial)
+	TP.Hide("close")
+	check("dismissing M+ teleport popup hides it", not TP.frame:IsShown())
 
 	-- Skyreach supports legacy WoD spell ID (159898) if Midnight ID (1254555) isn't known
 	known[159898] = true
@@ -8819,49 +8833,6 @@ do
 	flushErrors("Window Skins, world names, Macro tabs & History enemy class/today")
 end
 
--- Arena Kill alert & Out-of-combat Reminders (Missing Pet, M+/Raid Buffs, Raid Soulstone)
-do
-	-- 1. Arena Kill alert (Arena only — disabled in Blitz/BGs; ignores Feign Death and duplicate deaths)
-	local AA = ns.ArenaAssist
-	local c = ns.db.arenaAssist
-	check("Arena Kill alert defaults off with ENEMY DOWN! text",
-		ns.defaults.arenaAssist.killingBlow == false and ns.defaults.arenaAssist.killingBlowText == "ENEMY DOWN!")
-	local oldInst, oldExists, oldDead, oldFeign, oldName, oldArenaSpec, oldSpecByID =
-		MOCK.instanceType, _G.UnitExists, _G.UnitIsDeadOrGhost, _G.UnitIsFeignDeath, _G.UnitName, _G.GetArenaOpponentSpec, _G.GetSpecializationInfoByID
-	local isDead, isFeign, isPresent = true, false, true
-	_G.UnitExists = function(u) return u == "arena1" and isPresent end
-	_G.UnitIsDeadOrGhost = function(u) return u == "arena1" and isDead end
-	_G.UnitIsFeignDeath = function(u) return u == "arena1" and isFeign end
-	_G.UnitName = function() return nil end
-	_G.GetArenaOpponentSpec = function(slot) return slot == 1 and 256 or 0 end
-	_G.GetSpecializationInfoByID = function(id) if id == 256 then return 256, "Discipline", "", 135940 end end
-
-	AA.ResetKBState()
-	MOCK.instanceType = "arena"
-	check("CheckArenaKill does nothing while disabled", AA.CheckArenaKill("arena1") == false)
-	c.killingBlow = true
-	MOCK.instanceType = "pvp" -- Blitz / BG
-	check("CheckArenaKill never fires in Blitz or battlegrounds", AA.CheckArenaKill("arena1") == false)
-	MOCK.instanceType = "arena"
-	isFeign = true
-	check("CheckArenaKill ignores Hunter Feign Death", AA.CheckArenaKill("arena1") == false)
-	isFeign = false
-	MOCK.Advance(2)
-	check("CheckArenaKill fires on enemy player death in arena and shows spec when name is hidden",
-		AA.CheckArenaKill("arena1") == true and AA.kbHolder:IsShown() and AA.kbHolder.sub:GetText() == "Discipline")
-	check("CheckArenaKill does not re-fire for the same dead enemy", AA.CheckArenaKill("arena1") == false)
-	-- Next round reset lets arena1 trigger again
-	AA.ResetKBState()
-	MOCK.Advance(2)
-	check("ResetKBState allows arena1 to trigger again on the next round", AA.CheckArenaKill("arena1") == true)
-	c.killingBlow = false
-	AA.ResetKBState()
-	AA.kbHolder:Hide()
-	MOCK.instanceType, _G.UnitExists, _G.UnitIsDeadOrGhost, _G.UnitIsFeignDeath, _G.UnitName, _G.GetArenaOpponentSpec, _G.GetSpecializationInfoByID =
-		oldInst, oldExists, oldDead, oldFeign, oldName, oldArenaSpec, oldSpecByID
-	flushErrors("Arena Kill alert")
-end
-
 -- Out-of-combat Reminders (Missing Pet, M+/Raid Buffs, Raid Soulstone)
 do
 	local oldInst = MOCK.instanceType
@@ -9007,35 +8978,17 @@ do
 		and catPts[2][1] == "TOPRIGHT" and catPts[2][4] == -28)
 	rawset(_G, "ItemInteractionFrame", oldCat)
 
-	-- 2. Expanded sounds list + Killing Blow defaults (Cash/coins, sound off), test sound & volume restore + size 100
-	check("Killing Blow sound defaults to coins and starts disabled",
-		ns.defaults.arenaAssist.killingBlow == false
-		and ns.defaults.arenaAssist.killingBlowSound == false
-		and ns.defaults.arenaAssist.killingBlowSoundName == "coins")
+	-- 2. Expanded sounds list + RestoreKBVolume safety cleanup
 	check("ns.SOUNDS includes fun sounds while keeping Whisper first",
 		#ns.SOUNDS >= 15 and ns.SOUNDS[1][1] == "whisper" and ns.SoundKit("levelUp") == 888 and ns.SoundKit("epicLoot") == 31578)
 	local AA = ns.ArenaAssist
-	local c = ns.db.arenaAssist
-	local oldPlay = _G.PlaySound
-	local oldGetCVar, oldSetCVar = C_CVar.GetCVar, C_CVar.SetCVar
-	local played, cvarLog = {}, {}
-	local curVol = "0.5"
-	_G.PlaySound = function(kit, ch) played[#played + 1] = { kit, ch } end
-	C_CVar.GetCVar = function(k) if k == "Sound_MasterVolume" then return curVol end return oldGetCVar(k) end
-	C_CVar.SetCVar = function(k, v) if k == "Sound_MasterVolume" then curVol = tostring(v); cvarLog[#cvarLog + 1] = curVol end return oldSetCVar(k, v) end
-	local oldSound, oldName, oldVol, oldSz = c.killingBlowSound, c.killingBlowSoundName, c.killingBlowVolume, c.killingBlowTextStyle.size
-	c.killingBlowSound = true
-	c.killingBlowSoundName = "epicLoot"
-	c.killingBlowVolume = 50
-	c.killingBlowTextStyle.size = 100
-	AA.ShowKillingBlow("Targetdummy", true, true)
-	check("Killing Blow test with playSound plays selected sound and scales volume",
-		#played == 1 and played[1][1] == 31578 and tonumber(curVol) == 0.25 and AA.kbHolder:GetHeight() >= 100)
+	local oldSetCVar = C_CVar.SetCVar
+	local curVol = "0.25"
+	C_CVar.SetCVar = function(k, v) if k == "Sound_MasterVolume" then curVol = tostring(v) end return oldSetCVar(k, v) end
+	StinkieUIDB.popVolumeWas = "0.5"
 	AA.RestoreKBVolume()
 	check("RestoreKBVolume restores original Sound_MasterVolume", tonumber(curVol) == 0.5 and StinkieUIDB.popVolumeWas == nil)
-	c.killingBlowSound, c.killingBlowSoundName, c.killingBlowVolume, c.killingBlowTextStyle.size = oldSound, oldName, oldVol, oldSz
-	AA.kbHolder:Hide()
-	_G.PlaySound, C_CVar.GetCVar, C_CVar.SetCVar = oldPlay, oldGetCVar, oldSetCVar
+	C_CVar.SetCVar = oldSetCVar
 
 	-- 3. Reminders centering & sizing up to 100 + dedicated Quality of Life > Reminders page
 	local REM = ns.Reminders
@@ -9291,7 +9244,7 @@ do
 			players = {
 				{ name = "Me-Realm", class = 9, spec = 266, role = 8 },
 				{ name = "Dk-Realm", class = 6, role = 8 },
-				{ name = "Pal-Realm", class = 2, role = 2 },
+				{ name = "Pal-Realm", class = 2, role = 1 },
 			},
 		}
 		R.AttachPvEDamageMeter(rec, { ["g-dk"] = 2, ["g-pal"] = 3, ["g-pet"] = 1 }, nil, 0, { Felguard = 1 })
@@ -9609,19 +9562,8 @@ end
 
 -- Idle-loop and event-gating performance checks
 do
-	-- ArenaAssist: UNIT_HEALTH listener only active inside arena with Arena Kill enabled; ticker sleeps when solo with no kicks
+	-- ArenaAssist ticker sleeps when solo with no active kicks
 	local AA = ns.ArenaAssist
-	local oldKB, oldInst = ns.db.arenaAssist.killingBlow, MOCK.instanceType
-	ns.db.arenaAssist.killingBlow = true
-	MOCK.instanceType = "raid"
-	AA.SyncKBEvents()
-	check("ArenaAssist unregisters UNIT_HEALTH/UNIT_FLAGS outside arena (raids/M+)", not AA.kbEv.listening)
-	MOCK.instanceType = "arena"
-	AA.SyncKBEvents()
-	check("ArenaAssist registers UNIT_HEALTH/UNIT_FLAGS inside arena when Arena Kill is on", AA.kbEv.listening == true)
-	ns.db.arenaAssist.killingBlow = oldKB
-	MOCK.instanceType = oldInst
-	AA.SyncKBEvents()
 	AA.SyncTicker()
 	check("ArenaAssist ticker sleeps when solo with no active kicks", not AA.ticker:IsShown())
 
@@ -9692,6 +9634,110 @@ do
 		TP.frame ~= nil and TP.frame:IsShown() and TP.spellID == 999888)
 	TP.Hide()
 
+	-- Midnight Season 2 direct mapID + name lookup, active LFG listing, groupName fallback, and table-shaped C_Flyout
+	local oldSB = rawget(_G, "C_SpellBook")
+	local oldKnown = rawget(_G, "IsSpellKnown")
+	local s2Known = { [1286807] = true, [1286828] = true }
+	rawset(_G, "C_SpellBook", {
+		IsSpellKnownOrInSpellBook = function(id) return s2Known[id] == true end,
+		IsSpellKnown = function(id) return s2Known[id] == true end,
+	})
+	rawset(_G, "IsSpellKnown", function(id) return s2Known[id] == true end)
+
+	check("Den of Nalorakk (map 2825) maps directly to Path of the Worthy Aspirant (1286807)",
+		TP.FindTeleport(2825, "Den of Nalorakk (Mythic Keystone)") == 1286807)
+	check("NAME_TELEPORT resolves Den of Nalorakk even when mapID is missing",
+		TP.FindTeleport(nil, "Den of Nalorakk (Mythic Keystone)") == 1286807)
+	check("NAME_TELEPORT resolves Temple of Sethraliss from freeform group title",
+		TP.FindTeleport(nil, "+12 Temple of Sethraliss chill") == 1286828)
+
+	-- Active LFG entry (listing own group) pops once, stays dismissed on duplicate updates, resets on delist
+	local activeEntry = { activityIDs = { 801 } }
+	rawset(_G, "C_LFGList", {
+		GetActiveEntryInfo = function() return activeEntry end,
+		GetActivityInfoTable = function(aid)
+			if aid == 801 then return { categoryID = 2, isMythicPlusActivity = true, mapID = 2825, fullName = "Den of Nalorakk (Mythic Keystone)" } end
+		end,
+	})
+	TP.OnActiveEntryUpdate(0)
+	check("M+ Teleporter pops on LFG_LIST_ACTIVE_ENTRY_UPDATE for Den of Nalorakk",
+		TP.frame ~= nil and TP.frame:IsShown() and TP.spellID == 1286807)
+	TP.Hide()
+	TP.OnActiveEntryUpdate(0)
+	check("M+ Teleporter stays dismissed on repeat active-entry updates for same listing",
+		not TP.frame:IsShown())
+	activeEntry = nil
+	TP.OnActiveEntryUpdate(0)
+	activeEntry = { activityIDs = { 801 } }
+	TP.OnActiveEntryUpdate(0)
+	check("M+ Teleporter pops again after delisting and relisting",
+		TP.frame:IsShown() and TP.spellID == 1286807)
+	TP.Hide()
+
+	-- Joining via LFG_LIST_JOINED_GROUP with expired searchResultID still resolves via groupName
+	activeEntry = nil
+	TP.OnJoinedGroup(99999, 0, "+10 Den of Nalorakk")
+	check("M+ Teleporter falls back to LFG_LIST_JOINED_GROUP groupName when search result expired",
+		TP.frame:IsShown() and TP.spellID == 1286807)
+	TP.Hide()
+
+	-- Table-shaped C_Flyout returns (and flyout-level isKnown=false) still discover learned slots
+	s2Known[1286807] = false
+	rawset(_G, "C_Flyout", {
+		GetNumFlyouts = function() return 1 end,
+		GetFlyoutID = function() return 240 end,
+		GetFlyoutInfo = function() return { name = "Hero's Path: Future", numSlots = 1, isKnown = false } end,
+		GetFlyoutSlotInfo = function() return { spellID = 777666, overrideSpellID = 0, isKnown = true, spellName = "Path of the Future" } end,
+	})
+	rawset(_G, "C_Spell", setmetatable({
+		GetSpellName = function(sid) return sid == 777666 and "Path of the Future" or nil end,
+		GetSpellDescription = function(sid) return sid == 777666 and "Teleport to the entrance of Future Vault." or "" end,
+	}, { __index = oldCSpell }))
+	check("ForEachFlyoutSpell handles table-shaped C_Flyout returns",
+		TP.FindTeleport(nil, "Future Vault (Mythic Keystone)") == 777666)
+
+	-- Invite-accept handshake: GROUP_ROSTER_UPDATE while IsInGroup() is still false must not hide the popup,
+	-- and once in group -> leaving group hides it cleanly
+	s2Known[1286809] = true
+	local oldInGroup = IsInGroup
+	local inGrp = false
+	IsInGroup = function() return inGrp end
+	rawset(_G, "C_LFGList", {
+		GetSearchResultInfo = function(rid) if rid == 900 then return { activityIDs = { 809 } } end end,
+		GetActivityInfoTable = function(aid)
+			if aid == 809 then return { categoryID = 2, isMythicPlusActivity = true, mapID = 2813, fullName = "Murder Row (Mythic Keystone)" } end
+		end,
+	})
+	TP.OnJoinedGroup(900, 0)
+	check("Murder Row popup opens on inviteaccepted before IsInGroup flips true",
+		TP.frame:IsShown() and TP.spellID == 1286809)
+	MOCK.Fire("GROUP_ROSTER_UPDATE")
+	check("GROUP_ROSTER_UPDATE while IsInGroup is still false does not prematurely hide popup",
+		TP.frame:IsShown())
+	inGrp = true
+	MOCK.Fire("GROUP_ROSTER_UPDATE")
+	check("popup stays shown once in group", TP.frame:IsShown())
+	inGrp = false
+	MOCK.Fire("GROUP_ROSTER_UPDATE")
+	check("leaving group after joining hides M+ teleport popup", not TP.frame:IsShown() and TP.lastHideReason == "leftGroup")
+	-- Clicking X remembers user dismissal so repeat events for the same group don't re-open it
+	TP.OnJoinedGroup(900, 0)
+	TP.Hide("close")
+	TP.OnJoinedGroup(900, 0)
+	check("clicking X keeps popup dismissed for the same group", not TP.frame:IsShown())
+	IsInGroup = oldInGroup
+
+	-- Chat Copy: strip Battle.net |K...|k tokens that blank WoW's EditBox:SetText
+	if ns.Chat and ns.Chat.Plain then
+		local bnet = "|cff00fff6|HBNplayer:|Kq42|k:123:0:BN_WHISPER:|Kq42|k|h[|Kq42|k]|h whispers: hi|r"
+		local cleaned = ns.Chat.Plain(bnet)
+		check("Chat.Plain strips Battle.net |K...|k tokens completely",
+			not cleaned:find("|K", 1, true) and not cleaned:find("|k", 1, true) and cleaned:find("whispers: hi", 1, true) ~= nil,
+			cleaned)
+	end
+
+	rawset(_G, "C_SpellBook", oldSB)
+	rawset(_G, "IsSpellKnown", oldKnown)
 	rawset(_G, "C_Flyout", oldFlyout)
 	rawset(_G, "C_Spell", oldCSpell)
 	rawset(_G, "C_LFGList", oldCLFG)
@@ -9882,6 +9928,7 @@ do
 			GetEntryInfo = function() return { definitionID = 300 } end,
 			GetDefinitionInfo = function() return { spellID = 1276452 } end,
 		})
+		ns.RefreshDispelFilters()
 		check("HasImpLord detects active Grimoire: Imp Lord talent via C_Traits fallback", ns.HasImpLord() == true)
 
 		-- Singe Magic left behind after Grimoire: Imp Lord expires (override or Command Demon spell)
@@ -9902,9 +9949,13 @@ do
 		})
 		check("HasImpLord detects Singe Magic override of 1276452", ns.HasImpLord() == true)
 
-		-- Restore C_Traits for live toggle checks (Party + BG Allies + Target isolation)
+		-- Restore C_Traits for live toggle checks (Party + BG Allies + Target isolation).
+		-- First revert containers to untalented state so SetAuraGroupFilter's no-op cache
+		-- actually sees the untalented -> talented transition when the spies are installed.
 		rawset(_G, "C_SpellBook", { IsSpellKnownOrInSpellBook = function() return false end, IsSpellKnown = function() return false end })
 		rawset(_G, "C_Spell", { GetSpellInfo = function() return nil end, GetSpellName = function() return nil end })
+		rawset(_G, "C_ClassTalents", nil)
+		ns.RefreshDispelFilters(true)
 		rawset(_G, "C_ClassTalents", { GetActiveConfigID = function() return 42 end })
 
 		-- Live talent toggle updates Party & BG Ally dispel containers without /reload, leaves Target/Focus untouched
@@ -11831,6 +11882,454 @@ do
 	end
 
 	flushErrors("Visual themes & toast inner glow")
+end
+
+-- Audit fixes, M+/Raid History party specs, DK Runes, Boss Frame upgrades, Consumables, M+ Timer HUD & Utility Bar
+do
+	-- 1. Tooltip.GetAHPrice preserves all 3 returns (price, day, detailed) for realm AH items and compares safely
+	local T = ns.Tooltip
+	local oldAH = StinkieUIDB.ahPrices
+	local today = math.floor(time() / 86400)
+	local realm = (GetRealmName and GetRealmName()) or "Default"
+	StinkieUIDB.ahPrices = {
+		c = { [55555] = T.PackAHEntry(10000, today - 2, true) },
+		r = { [realm] = {
+			[55555] = T.PackAHEntry(25000, today - 1, true),
+			[55556] = T.PackAHEntry(42000, today - 3, false),
+		} },
+	}
+	local p1, d1, det1 = T.GetAHPrice(55555)
+	check("GetAHPrice picks newer realm entry without nil-compare crash", p1 == 25000 and d1 == (today - 1) and det1 == true)
+	local p2, d2, det2 = T.GetAHPrice(55556)
+	check("GetAHPrice preserves day & detailed flag on realm-only AH items", p2 == 42000 and d2 == (today - 3) and det2 == false)
+	StinkieUIDB.ahPrices = oldAH
+
+	-- 2. M+ & Raid History: D.Summarize populates allyComp & infers missing tank spec; Roles.GetSpecID caches specID
+	local D = _G.StinkieUI_HistoryData
+	if D then
+		local oldCSpec, oldSpecForClass = _G.C_SpecializationInfo, _G.GetSpecializationInfoForClassID
+		_G.C_SpecializationInfo = { GetNumSpecializationsForClassID = function(cid) return cid == 1 and 3 or 0 end }
+		_G.GetSpecializationInfoForClassID = function(cid, idx)
+			if cid == 1 then
+				local s = { { 71, "Arms", "", 1, "DAMAGER" }, { 72, "Fury", "", 2, "DAMAGER" }, { 73, "Protection", "", 3, "TANK" } }
+				local row = s[idx]
+				if row then return row[1], row[2], row[3], row[4], row[5] end
+			end
+		end
+		local sampleMPlus = {
+			t = time(), char = "Stinkie-Realm", bracket = "mplus", map = "Murder Row",
+			dur = 1800, result = "W", spec = 266, me = 1, keyLevel = 18, upgrade = 1, par = 2040,
+			players = {
+				{ name = "Stinkie-Realm", class = 9, spec = 266, team = 0, role = 8, dmg = 1000 },
+				{ name = "Tank-Realm", class = 1, spec = 0, team = 0, role = 1, dmg = 500 },
+				{ name = "Ret-Realm", class = 2, spec = 70, team = 0, role = 8, dmg = 900 },
+				{ name = "Mage-Realm", class = 8, spec = 0, team = 0, role = 8, dmg = 950 },
+			},
+		}
+		local sum = D.Summarize(sampleMPlus, 1)
+		check("M+ Summarize populates allyComp, infers Warrior Tank -> 73, and falls back to -classID for multi-spec Mage",
+			sum.allyComp ~= nil and sum.allyComp:find("73", 1, true) ~= nil and sum.allyComp:find("70", 1, true) ~= nil
+			and sum.allyComp:find("-8", 1, true) ~= nil,
+			tostring(sum.allyComp))
+		_G.C_SpecializationInfo, _G.GetSpecializationInfoForClassID = oldCSpec, oldSpecForClass
+	end
+
+	-- 3. ClassPower Death Knight Runes
+	local CP = ns.ClassPower
+	local oldUC, oldRC = UnitClass, rawget(_G, "GetRuneCooldown")
+	local oldCPEn = ns.db.classPower.enabled
+	ns.db.classPower.enabled = true
+	UnitClass = function() return "Death Knight", "DEATHKNIGHT", 6 end
+	local runeState = {
+		{ 0, 0, true }, { 0, 0, true }, { 0, 0, true },
+		{ GetTime() - 4, 10, false }, { GetTime() - 2, 10, false }, { GetTime() - 1, 10, false },
+	}
+	rawset(_G, "GetRuneCooldown", function(i) local r = runeState[i]; return r[1], r[2], r[3] end)
+	CP:UpdateResource()
+	check("Death Knight Class Resource detects RUNES and builds 6 rune bars",
+		CP.powerType == "RUNES" and CP.bar.runes ~= nil and #CP.bar.runes == 6
+		and tostring(CP.bar.Text._text) == "3" and CP.runeDriver:IsShown())
+	for i = 1, 6 do runeState[i] = { 0, 0, true } end
+	CP:Update()
+	check("DK rune animation driver sleeps (0 CPU) once all 6 runes are ready",
+		tostring(CP.bar.Text._text) == "6" and not CP.runeDriver:IsShown())
+	UnitClass = oldUC
+	rawset(_G, "GetRuneCooldown", oldRC)
+	ns.db.classPower.enabled = oldCPEn
+	CP:UpdateResource()
+
+	-- 4. Boss Frames: raid icon, debuff/buff aura containers, right-click focus attribute
+	local BF = ns.BossFrames
+	if BF and BF.frames and BF.frames[1] then
+		local b1 = BF.frames[1]
+		check("Boss frames have RaidIcon, Debuffs, Buffs, and right-click focus attribute",
+			b1.RaidIcon ~= nil and b1.Debuffs ~= nil and b1.Buffs ~= nil and b1:GetAttribute("*type2") == "focus")
+	end
+
+	-- 5. Pre-Pull Consumables Reminder (off by default; detects missing food/flask/weapon oil/lust OOC in M+)
+	local REM = ns.Reminders
+	local rc = ns.db.misc.reminders
+	check("Consumables reminder starts off by default (preset rule)", ns.defaults.misc.reminders.consumables == false)
+	local oldCons, oldLust = rc.consumables, rc.checkLust
+	local oldInstInfo, oldCM = GetInstanceInfo, rawget(_G, "C_ChallengeMode")
+	local oldWeap = C_Item.GetWeaponEnchantInfo
+	rc.consumables, rc.checkLust = true, true
+	GetInstanceInfo = function() return "Den of Nalorakk", "party", 8, "Mythic+", 5, 0, false, 2825 end
+	rawset(_G, "C_ChallengeMode", { IsChallengeModeActive = function() return true end })
+	C_Item.GetWeaponEnchantInfo = function() return false, 0, 0, 0, false, 0, 0, 0 end
+	local missCons = REM.MissingConsumables()
+	check("MissingConsumables flags missing food, flask, weapon oil, and no Bloodlust",
+		#missCons >= 4, #missCons)
+	C_Item.GetWeaponEnchantInfo = function() return true, 600000, 0, 0, false, 0, 0, 0 end
+	local missWithOil = REM.MissingConsumables()
+	check("MissingConsumables clears weapon oil once mainhand enchant is present",
+		#missWithOil == #missCons - 1)
+	rc.consumables, rc.checkLust = oldCons, oldLust
+	GetInstanceInfo = oldInstInfo
+	rawset(_G, "C_ChallengeMode", oldCM)
+	C_Item.GetWeaponEnchantInfo = oldWeap
+	REM.Update()
+
+	-- 6. Flat Mythic+ Timer & Forces HUD (off by default; renders sample & splits/forces/bosses in test mode)
+	local MT = ns.MPlusTimer
+	local mtc = ns.db.misc.mplusTimer
+	check("Mythic+ Timer HUD starts off by default (preset rule)", ns.defaults.misc.mplusTimer.enabled == false)
+	mtc.enabled = true
+	MT.SetTestMode(true)
+	check("M+ Timer HUD renders key, splits, forces bar, and boss lines in test mode",
+		MT.frame ~= nil and MT.frame:IsShown()
+		and MT.frame.keyText._text:find("+18 Den of Nalorakk", 1, true) ~= nil
+		and MT.frame.forcesBar.text._text:find("68.4%", 1, true) ~= nil
+		and MT.frame.bossLines[1]:IsShown())
+	MT.SetTestMode(false)
+	mtc.enabled = false
+	MT.Refresh()
+
+	-- 7. Pull Timer & Raid/M+ Utility Bar (off by default; secure /wm & /cwm attributes)
+	local UB = ns.UtilityBar
+	local ubc = ns.db.misc.utilityBar
+	check("PvE Utility Bar starts off by default (preset rule)", ns.defaults.misc.utilityBar.enabled == false)
+	ubc.enabled = true
+	UB.SetTestMode(true)
+	check("PvE Utility Bar builds Ready, Pull, 8 Target Markers, and 8 secure World Markers + Clear",
+		UB.frame ~= nil and UB.frame:IsShown()
+		and UB.frame.readyBtn ~= nil and UB.frame.pullBtn ~= nil
+		and #UB.frame.targetBtns == 8 and #UB.frame.worldBtns == 8
+		and UB.frame.worldBtns[1]:GetAttribute("macrotext") == "/wm 1"
+		and UB.frame.clearWorldBtn:GetAttribute("macrotext") == "/cwm 0")
+	UB.SetTestMode(false)
+	ubc.enabled = false
+	UB.Refresh()
+
+	-- 8. Live AlertFrame subsystem toast hooking (captured setUpFunction + AddAlertFrame + glow/shine silencing)
+	do
+		local SK = ns.Skins
+		local oldAF = rawget(_G, "AlertFrame")
+		local oldAAS = rawget(_G, "AchievementAlertSystem")
+		local oldMAS = rawget(_G, "MonthlyActivityAlertSystem")
+		local oldGAI = rawget(_G, "GetAchievementInfo")
+
+		local origAchSetUp = function(f, id) f.id = id end
+		local origMonSetUp = function(f) f.Name:SetText("Final Surge") end
+		local fakeAchSys = { alertFrameTemplate = "AchievementAlertFrameTemplate", setUpFunction = origAchSetUp }
+		local fakeMonSys = { alertFrameTemplate = "MonthlyActivityAlertFrameTemplate", setUpFunction = origMonSetUp }
+		local fakeAF = {
+			alertFrameSubSystems = { fakeAchSys, fakeMonSys },
+			AddAlertFrame = function(self, f)
+				if f.glow and f.glow.animIn then f.glow:Show(); f.glow.animIn:Play() end
+				if f.shine and f.shine.animIn then f.shine:Show(); f.shine.animIn:Play() end
+			end,
+			AddQueuedAlertFrameSubSystem = function() end,
+			AddSimpleAlertFrameSubSystem = function() end,
+		}
+		rawset(_G, "AlertFrame", fakeAF)
+		rawset(_G, "AchievementAlertSystem", fakeAchSys)
+		rawset(_G, "MonthlyActivityAlertSystem", fakeMonSys)
+		rawset(_G, "GetAchievementInfo", function(id)
+			return id, "Midnight Keystone Myth: Season 2", 0, true, 12, 31, 2026, "Reach 3000 rating", 0, 135884, "", false
+		end)
+
+		local oldSkEn, oldAchT, oldOthT = ns.db.skins.enabled, ns.db.skins.achievementToasts, ns.db.skins.otherToasts
+		ns.db.skins.enabled, ns.db.skins.achievementToasts, ns.db.skins.otherToasts = true, true, true
+		SK.InitToastHooks()
+
+		-- Simulate Blizzard calling subSystem.setUpFunction directly (NOT _G.AchievementAlertFrame_SetUp)
+		local achFrame = CreateFrame("Button", nil, UIParent)
+		achFrame:SetSize(300, 88)
+		achFrame.Background = achFrame:CreateTexture()
+		achFrame.glow = achFrame:CreateTexture()
+		achFrame.glow.animIn = achFrame.glow:CreateAnimationGroup()
+		achFrame.shine = achFrame:CreateTexture()
+		achFrame.shine.animIn = achFrame.shine:CreateAnimationGroup()
+		achFrame.Unlocked = achFrame:CreateFontString()
+		achFrame.Name = achFrame:CreateFontString()
+		achFrame.Shield = CreateFrame("Frame", nil, achFrame)
+		achFrame.Icon = CreateFrame("Frame", nil, achFrame)
+
+		fakeAchSys.setUpFunction(achFrame, 62999, false)
+		fakeAF:AddAlertFrame(achFrame)
+
+		local skinnedChild = SK.toastCards and SK.toastCards[achFrame]
+		check("AchievementAlertSystem.setUpFunction hook skins live FoS achievement toast and silences Blizzard glow/shine",
+			skinnedChild ~= nil and skinnedChild:IsShown()
+			and skinnedChild.kicker._text == "FEAT OF STRENGTH"
+			and skinnedChild.title._text == "Midnight Keystone Myth: Season 2"
+			and not achFrame.glow:IsShown() and not achFrame.shine:IsShown()
+			and achFrame.Background:GetAlpha() == 0)
+
+		local monFrame = CreateFrame("Button", nil, UIParent)
+		monFrame:SetSize(300, 68)
+		monFrame.Background = monFrame:CreateTexture()
+		monFrame.Name = monFrame:CreateFontString()
+		fakeMonSys.setUpFunction(monFrame)
+		fakeAF:AddAlertFrame(monFrame)
+		local monCard = SK.otherToastCards and SK.otherToastCards[monFrame]
+		check("MonthlyActivityAlertSystem.setUpFunction hook skins Traveler's Log Progress toast",
+			monFrame.Background:GetAlpha() == 0 and monCard ~= nil and monCard:IsShown())
+
+		ns.db.skins.enabled, ns.db.skins.achievementToasts, ns.db.skins.otherToasts = oldSkEn, oldAchT, oldOthT
+		rawset(_G, "AlertFrame", oldAF)
+		rawset(_G, "AchievementAlertSystem", oldAAS)
+		rawset(_G, "MonthlyActivityAlertSystem", oldMAS)
+		rawset(_G, "GetAchievementInfo", oldGAI)
+	end
+
+	-- 9. Minimap auto-hide hides inner Minimap (player arrow) while keeping MinimapCluster shown (alpha 0)
+	do
+		local MM = ns.MinimapSkin
+		local oldInst, oldHideArena = MOCK.instanceType, ns.db.minimap.hideArena
+		ns.db.minimap.hideArena = true
+		MOCK.instanceType = "arena"
+		Minimap:Show()
+		MM:UpdateVisibility()
+		check("Minimap hideArena hides inner Minimap (player arrow) and fades MinimapCluster to alpha 0",
+			MinimapCluster:GetAlpha() == 0 and not Minimap:IsShown() and MM.hiddenByRule == true)
+		MOCK.instanceType = "none"
+		MM:UpdateVisibility()
+		check("Leaving arena restores inner Minimap and MinimapCluster alpha 1",
+			MinimapCluster:GetAlpha() == 1 and Minimap:IsShown() and not MM.hiddenByRule)
+		ns.db.minimap.hideArena = oldHideArena
+		MOCK.instanceType = oldInst
+		MM:UpdateVisibility()
+	end
+
+	-- 10. Audit regression checks: APM sparse-tail, DK queued runes, Party rangeDriver, M+ forces fallback & mover
+	do
+		-- APM: adding, expiring past midpoint, and adding again must never hit Lua 5.1 #t collapse or nil compare
+		local APM = ns.Misc.APM
+		local oldTimes, oldHead, oldTail = APM.times, APM.head, APM.tail
+		APM.times = {}
+		local baseT = 5000
+		for i = 1, 20 do APM.Add(nil, baseT + i) end
+		APM.Current(baseT + 15 + ns.db.misc.apm.window) -- expires first 15, leaving leading nil holes past midpoint
+		APM.Add(nil, baseT + 16 + ns.db.misc.apm.window)
+		APM.Add(nil, baseT + 17 + ns.db.misc.apm.window)
+		local apmVal = APM.Current(baseT + 17 + ns.db.misc.apm.window)
+		check("APM handles sparse leading expirations + new adds without nil-compare crash or dropped events",
+			type(apmVal) == "number" and apmVal > 0 and (APM.tail - APM.head + 1) == 6)
+		APM.times, APM.head, APM.tail = oldTimes, oldHead, oldTail
+
+		-- DK queued runes (ready=false, start=0, dur=0) count as NOT ready (0 ready when all 6 spent)
+		local CP = ns.ClassPower
+		local oldUC, oldRC, oldCPEn = UnitClass, rawget(_G, "GetRuneCooldown"), ns.db.classPower.enabled
+		ns.db.classPower.enabled = true
+		UnitClass = function() return "Death Knight", "DEATHKNIGHT", 6 end
+		local now = GetTime()
+		local queuedRunes = {
+			{ now - 2, 10, false }, { now - 1, 10, false }, { now - 0.5, 10, false },
+			{ 0, 0, false }, { 0, 0, false }, { 0, 0, false },
+		}
+		rawset(_G, "GetRuneCooldown", function(i) local r = queuedRunes[i]; return r[1], r[2], r[3] end)
+		CP:UpdateResource()
+		check("DK queued spent runes (start=0, ready=false) are never falsely counted as ready",
+			tostring(CP.bar.Text._text) == "0" and CP.runeDriver:IsShown())
+		UnitClass = oldUC
+		rawset(_G, "GetRuneCooldown", oldRC)
+		ns.db.classPower.enabled = oldCPEn
+		CP:UpdateResource()
+
+		-- MPlusTimer: SUIActive stays true when enabled outside an active key (so /st unlock shows mover)
+		local MT = ns.MPlusTimer
+		local oldMTEn = ns.db.misc.mplusTimer.enabled
+		ns.db.misc.mplusTimer.enabled = true
+		MT.Render()
+		check("MPlusTimer registers mover and stays SUIActive=true outside active key when enabled",
+			MT.frame ~= nil and MT.frame.SUIActive == true and not MT.frame:IsShown())
+		ns.db.misc.mplusTimer.enabled = oldMTEn
+		MT.Render()
+
+		-- Nameplates: IsTargetPlate handles explicit false without falling back and ignores non-plate true
+		local NP = ns.Nameplates
+		local fakePlate = { nameplate = {} }
+		check("Nameplates IsTargetPlate respects explicit false and compares real plates accurately",
+			NP.IsTargetPlate(fakePlate, fakePlate.nameplate) == true
+			and NP.IsTargetPlate(fakePlate, false) ~= true)
+
+		-- CharacterSheet ApplyTitleStyle with classColor = true uses ns.GetUnitClassColor (no nil crash)
+		local CS = ns.CharacterSheet
+		if CS and CS.ApplyTitleStyle and _G.CharacterFrame then
+			local oldTS = ns.db.character.titleStyle
+			ns.db.character.titleStyle = { size = 15, outline = "OUTLINE", color = { 1, 1, 1 }, classColor = true }
+			local okT = pcall(CS.ApplyTitleStyle, _G.CharacterFrame, "player")
+			check("CharacterSheet ApplyTitleStyle with classColor=true runs without error", okT == true)
+			ns.db.character.titleStyle = oldTS
+		end
+
+		-- Widgets.GetHealthColor honors explicit forceClass = false even when global classColorHealth is true
+		local oldCCH = ns.db.classColorHealth
+		ns.db.classColorHealth = true
+		local fc = ns.GetHealthColor("player", false)
+		local hc = ns.db.colors.health
+		check("GetHealthColor respects explicit forceClass=false over global classColorHealth",
+			fc and math.abs(fc.r - hc[1]) < 0.01 and math.abs(fc.g - hc[2]) < 0.01 and math.abs(fc.b - hc[3]) < 0.01)
+		ns.db.classColorHealth = oldCCH
+
+		-- Core.RunOOC isolates errors so one failing OOC task never drops remaining combat-end tasks
+		local oldInCombat, oldErr = _G.InCombatLockdown, ns.Error
+		local ranSecond = false
+		_G.InCombatLockdown = function() return true end
+		ns.Error = function() end
+		ns:RunOOC(function() error("boom") end)
+		ns:RunOOC(function() ranSecond = true end)
+		_G.InCombatLockdown = function() return false end
+		MOCK.Fire("PLAYER_REGEN_ENABLED")
+		ns.Error = oldErr
+		_G.InCombatLockdown = oldInCombat
+		check("RunOOC isolates callback errors so subsequent combat-end tasks still run", ranSecond == true)
+	end
+
+	do
+		-- Party dispel & buff containers sit above Health and TextLayer so HEALTH/ON positions are never covered
+		local pf = ns.Party and ns.Party.frames and ns.Party.frames[1]
+		check("Party DispelIcons and BuffIcons render above Health and TextLayer",
+			pf and pf.DispelIcons and pf.BuffIcons and pf.Health and pf.TextLayer
+			and pf.DispelIcons:GetFrameLevel() > pf.TextLayer:GetFrameLevel()
+			and pf.BuffIcons:GetFrameLevel() > pf.TextLayer:GetFrameLevel()
+			and pf.DispelIcons:GetFrameLevel() > pf.Health:GetFrameLevel())
+
+		-- Party teammate major cooldowns (defensives + offensives)
+		check("Party major CD defaults: defensives on, offensives off, where=always",
+			ns.defaults.party.defensiveIcon == true
+			and ns.defaults.party.offensiveIcon == false
+			and ns.defaults.party.majorCDWhere == "always"
+			and ns.defaults.party.majorCDDefMax == 2
+			and ns.defaults.party.majorCDOffMax == 2)
+		check("Party DefIcons has 3 groups: bigDefensive, externalDefensive, importantOffensive",
+			pf and pf.DefIcons and pf.DefIcons.SUIFilter
+			and pf.DefIcons.SUIFilter[1] == ns.AuraFilters.bigDefensive
+			and pf.DefIcons.SUIFilter[2] == ns.AuraFilters.externalDefensive
+			and pf.DefIcons.SUIFilter[3] == ns.AuraFilters.importantOffensive)
+		check("Party.MajorCDAllowed matches always / pvp / pvpMplus / mplus across instance types",
+			ns.Party.MajorCDAllowed("always", "none") == true
+			and ns.Party.MajorCDAllowed("pvp", "arena") == true
+			and ns.Party.MajorCDAllowed("pvp", "pvp") == true
+			and ns.Party.MajorCDAllowed("pvp", "party") == false
+			and ns.Party.MajorCDAllowed("pvpMplus", "arena") == true
+			and ns.Party.MajorCDAllowed("pvpMplus", "party") == true
+			and ns.Party.MajorCDAllowed("pvpMplus", "raid") == false
+			and ns.Party.MajorCDAllowed("mplus", "party") == true
+			and ns.Party.MajorCDAllowed("mplus", "arena") == false)
+		check("Party.MajorCDSize falls back to frame height when 0 and honors explicit size",
+			ns.Party.MajorCDSize({ height = 44, majorCDSize = 0 }) == 44
+			and ns.Party.MajorCDSize({ height = 44, majorCDSize = 24 }) == 24)
+		local oldOff = ns.db.party.offensiveIcon
+		ns.db.party.offensiveIcon = true
+		ns.Party:SetTestMode(true, "arena")
+		local p2 = ns.Party.frames[2]
+		check("Party test mode renders both defensive and offensive preview icons when enabled",
+			p2 and p2.SUIPreview and p2.SUIPreview.def and p2.SUIPreview.def:IsShown()
+			and p2.SUIPreview.off and p2.SUIPreview.off:IsShown())
+		ns.Party:SetTestMode(false)
+		ns.db.party.offensiveIcon = oldOff
+		ns.Party:Refresh()
+	end
+
+	do
+		-- Audit round 3 regression tests:
+		-- 1. WindowMover WM.Apply restores saved scale/position using weak-keyed hookedFrames (not stale frame.SUIMove)
+		local WM = ns.WindowMover
+		local wf = _G.FriendsFrame or _G.CharacterFrame
+		local wName = _G.FriendsFrame and "FriendsFrame" or "CharacterFrame"
+		local oldWmRem, oldWmEn = ns.db.windowMover.remember, ns.db.windowMover.enabled
+		ns.db.windowMover.remember, ns.db.windowMover.enabled = true, true
+		ns.db.windowMover.frames = ns.db.windowMover.frames or {}
+		local oldWmEntry = ns.db.windowMover.frames[wName]
+		local oldWmSetScale, oldWmGetScale, oldWmSetPt = wf.SetScale, wf.GetScale, wf.SetPoint
+		local wmSetScale, wmSetPt = nil, nil
+		wf.SetScale = function(self, s) wmSetScale = s; self._scale = s end
+		wf.GetScale = function(self) return self._scale or 1 end
+		wf.SetPoint = function(self, p, rel, rp, x, y) wmSetPt = { p, x, y } end
+		WM:Refresh()
+		ns.db.windowMover.frames[wName] = { scale = 1.25, point = { "CENTER", 42, -18 } }
+		WM.Apply(wName)
+		check("WindowMover WM.Apply restores saved scale and point via weak-keyed hookedFrames",
+			wmSetScale == 1.25 and wmSetPt and wmSetPt[2] == 42 and wmSetPt[3] == -18 and rawget(wf, "SUIMove") == nil)
+		wf.SetScale, wf.GetScale, wf.SetPoint = oldWmSetScale, oldWmGetScale, oldWmSetPt
+		ns.db.windowMover.frames[wName] = oldWmEntry
+		ns.db.windowMover.remember, ns.db.windowMover.enabled = oldWmRem, oldWmEn
+
+		-- 2. Target CC icon clears Portrait width on the same side and sits above TextLayer
+		local tf = ns.UF.frames.target
+		check("Target CCIcon sits above TextLayer", tf and tf.CCIcon and tf.CCIcon:GetFrameLevel() > tf.TextLayer:GetFrameLevel())
+		local ccOff
+		local oldCCPt = tf.CCIcon.SetPoint
+		tf.CCIcon.SetPoint = function(_, _, _, _, x) ccOff = x end
+		ns.UF:Refresh()
+		tf.CCIcon.SetPoint = oldCCPt
+		check("Target CCIcon offsets past right-side Portrait by default",
+			type(ccOff) == "number" and ccOff > 10)
+
+		-- 3. DispelTint container sits at healthBar+1 (so child buttons sit below TextLayer at healthBar+3)
+		local pf = ns.Party.frames[1]
+		check("DispelTint container sits at healthBar+1 so child buttons draw under TextLayer",
+			pf and pf.DispelTint and pf.Health and pf.DispelTint:GetFrameLevel() == pf.Health:GetFrameLevel() + 1)
+
+		-- 4. Editing an option while unlocked keeps testFromUnlock intact so locking exits test mode cleanly
+		ns:SetLocked(false)
+		ns:Refresh()
+		ns:SetLocked(true)
+		check("Editing an option while unlocked still exits Party/Arena/BG test mode on lock",
+			not ns.Party.testMode and not ns.Arena.testMode and not ns.BGEnemies.testMode)
+
+		-- 5. StyleDispel does not double-multiply alpha before any button has been created
+		local dummyTint = ns.CreateDispelTint(pf, pf.Health, 120, 30, 0.55)
+		ns.StyleDispel(dummyTint, nil, 120, 30, 0.20)
+		check("StyleDispel keeps container alpha=1 before first button is created (no double-alpha)",
+			dummyTint:GetAlpha() == 1 and dummyTint.SUIOpts.tintAlpha == 0.20 and dummyTint.SUIOpts.initAlpha == 0.20)
+
+		-- 6. Reminders suppress aura-based false alarms while ns.AurasLocked() is true (active M+)
+		local oldLocked = ns.AurasLocked
+		ns.AurasLocked = function() return true end
+		local oldMB, oldCons = ns.db.misc.reminders.missingBuffs, ns.db.misc.reminders.consumables
+		ns.db.misc.reminders.missingBuffs, ns.db.misc.reminders.consumables = true, true
+		check("Reminders suppress missing group buffs while auras are secret (active M+)",
+			#ns.Reminders.MissingGroupBuffs() == 0)
+		ns.db.misc.reminders.missingBuffs, ns.db.misc.reminders.consumables = oldMB, oldCons
+		ns.AurasLocked = oldLocked
+
+		-- 7. QueueInfo disables ticker when disabled while queued
+		ns.QueueInfo.ticker:Show()
+		local oldQEn = ns.db.queueInfo.enabled
+		ns.db.queueInfo.enabled = false
+		ns.QueueInfo:Update()
+		check("QueueInfo hides its ticker when disabled while queued", not ns.QueueInfo.ticker:IsShown())
+		ns.db.queueInfo.enabled = oldQEn
+		ns.QueueInfo:Update()
+
+		-- 8. Castbar ignores live events while in preview mode
+		local pcb = ns.UF.frames.target and ns.UF.frames.target.Castbar
+		if pcb then
+			pcb.preview = true
+			pcb:Show()
+			local onEv = pcb:GetScript("OnEvent")
+			if onEv then onEv(pcb, "PLAYER_TARGET_CHANGED") end
+			check("Castbar OnEvent does not hide preview bar on PLAYER_TARGET_CHANGED", pcb:IsShown())
+			pcb.preview = nil
+			pcb:Hide()
+		end
+	end
+
+	flushErrors("Audit fixes, DK runes, and new PvE features")
 end
 
 -- calls to names the mock doesn't know: any that match one of our own local functions means a

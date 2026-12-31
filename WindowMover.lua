@@ -81,11 +81,15 @@ local function CanTouch(frame)
 	return not (InCombatLockdown() and frame:IsProtected())
 end
 
+local hookedFrames = setmetatable({}, { __mode = "k" })
+local movingFrames = setmetatable({}, { __mode = "k" })
+function WM.IsHooked(frame) return hookedFrames[frame] and true or false end
+
 -- puts a window where (and at the size) it was left
 function WM.Apply(name)
 	if not WM.Active() then return end
 	local frame = _G[name]
-	if not frame or not frame.SUIMove then return end
+	if not frame or not hookedFrames[frame] then return end
 	if not CanTouch(frame) then
 		ns:RunOOC(function() WM.Apply(name) end)
 		return
@@ -105,8 +109,32 @@ local function SavePoint(name, frame)
 	local st = Store()
 	st[name] = st[name] or {}
 	st[name].point = p
-	frame:ClearAllPoints()
-	frame:SetPoint(p[1], UIParent, p[1], p[2], p[3])
+	if CanTouch(frame) then
+		frame:ClearAllPoints()
+		frame:SetPoint(p[1], UIParent, p[1], p[2], p[3])
+	else
+		ns:RunOOC("wmSave_" .. name, function()
+			if CanTouch(frame) then
+				frame:ClearAllPoints()
+				frame:SetPoint(p[1], UIParent, p[1], p[2], p[3])
+			end
+		end)
+	end
+end
+
+local function FinishDrag(name, target, clearUserPlaced)
+	if not movingFrames[target] then return end
+	movingFrames[target] = nil
+	local function stop()
+		target:StopMovingOrSizing()
+		if clearUserPlaced and target.SetUserPlaced then target:SetUserPlaced(false) end
+		SavePoint(name, target)
+	end
+	if CanTouch(target) then
+		stop()
+	else
+		ns:RunOOC("wmDragEnd_" .. name, stop)
+	end
 end
 
 local MODIFIERS = {
@@ -146,27 +174,14 @@ local function HookHandle(handle, target, name)
 			if mod() and CanTouch(target) then
 				target:SetMovable(true)
 				target:StartMoving()
-				target.SUIMoving = true
+				movingFrames[target] = true
 			end
 		elseif button == "RightButton" and IsAltKeyDown() then
 			WM.Reset(name)
 		end
 	end)
-	handle:HookScript("OnMouseUp", function()
-		if target.SUIMoving then
-			target.SUIMoving = nil
-			target:StopMovingOrSizing()
-			if target.SetUserPlaced then target:SetUserPlaced(false) end
-			SavePoint(name, target)
-		end
-	end)
-	handle:HookScript("OnHide", function()
-		if target.SUIMoving then
-			target.SUIMoving = nil
-			target:StopMovingOrSizing()
-			SavePoint(name, target)
-		end
-	end)
+	handle:HookScript("OnMouseUp", function() FinishDrag(name, target, true) end)
+	handle:HookScript("OnHide", function() FinishDrag(name, target, false) end)
 	handle:HookScript("OnMouseWheel", function(_, delta)
 		if not (WM.Active() and cfg().wheel and IsControlKeyDown() and CanTouch(target)) then return end
 		local old = target:GetScale()
@@ -195,16 +210,21 @@ local function HookDragHandles(frame, name)
 end
 
 local function Hook(frame, name)
-	if frame.SUIMove then
+	if hookedFrames[frame] then
 		HookDragHandles(frame, name)
 		return
 	end
-	frame.SUIMove = true
-	if not (InCombatLockdown() and frame:IsProtected()) then
+	hookedFrames[frame] = true
+	local function setupProps()
 		frame:SetMovable(true)
 		if frame.SetClampedToScreen then frame:SetClampedToScreen(true) end
 		if not frame:IsMouseEnabled() then frame:EnableMouse(true) end
 		if frame.EnableMouseWheel then frame:EnableMouseWheel(true) end
+	end
+	if InCombatLockdown() and frame:IsProtected() then
+		ns:RunOOC("wmSetup_" .. name, setupProps)
+	else
+		setupProps()
 	end
 	frame:HookScript("OnMouseDown", function(self, button)
 		if not WM.Active() then return end
@@ -213,27 +233,14 @@ local function Hook(frame, name)
 			if mod() and CanTouch(self) then
 				self:SetMovable(true)
 				self:StartMoving()
-				self.SUIMoving = true
+				movingFrames[self] = true
 			end
 		elseif button == "RightButton" and IsAltKeyDown() then
 			WM.Reset(name)
 		end
 	end)
-	frame:HookScript("OnMouseUp", function(self)
-		if self.SUIMoving then
-			self.SUIMoving = nil
-			self:StopMovingOrSizing()
-			if self.SetUserPlaced then self:SetUserPlaced(false) end -- we remember it, not the game's layout cache
-			SavePoint(name, self)
-		end
-	end)
-	frame:HookScript("OnHide", function(self)
-		if self.SUIMoving then
-			self.SUIMoving = nil
-			self:StopMovingOrSizing()
-			SavePoint(name, self)
-		end
-	end)
+	frame:HookScript("OnMouseUp", function(self) FinishDrag(name, self, true) end)
+	frame:HookScript("OnHide", function(self) FinishDrag(name, self, false) end)
 	frame:HookScript("OnMouseWheel", function(self, delta)
 		if not (WM.Active() and cfg().wheel and IsControlKeyDown() and CanTouch(self)) then return end
 		local old = self:GetScale()
@@ -254,16 +261,17 @@ local function Hook(frame, name)
 	if frame:IsShown() then WM.Apply(name) end
 end
 
+local function EachWindow(fn)
+	for _, f in ipairs(WM.FRAMES) do fn(f[1]) end
+	for _, name in ipairs(cfg().extra or {}) do fn(name) end
+end
+
 function WM.HookAll()
 	if not WM.Active() then return end
-	for _, f in ipairs(WM.FRAMES) do
-		local frame = _G[f[1]]
-		if type(frame) == "table" and frame.HookScript and frame.GetObjectType then pcall(Hook, frame, f[1]) end
-	end
-	for _, name in ipairs(cfg().extra or {}) do
+	EachWindow(function(name)
 		local frame = _G[name]
 		if type(frame) == "table" and frame.HookScript and frame.GetObjectType then pcall(Hook, frame, name) end
-	end
+	end)
 end
 
 function WM.ResetAll()
@@ -274,10 +282,10 @@ function WM.ResetAll()
 		if t then t[k] = DefaultScale(name) end
 	end
 	cfg().frames = {}
-	for _, f in ipairs(WM.FRAMES) do
-		local frame = _G[f[1]]
-		if frame and frame.SUIMove and CanTouch(frame) then frame:SetScale(DefaultScale(f[1])) end
-	end
+	EachWindow(function(name)
+		local frame = _G[name]
+		if frame and hookedFrames[frame] and CanTouch(frame) then frame:SetScale(DefaultScale(name)) end
+	end)
 	ns:Print("All windows reset. Blizzard places them again the next time they open.")
 end
 
@@ -296,10 +304,10 @@ function WM:Init()
 	if _G.UpdateUIPanelPositions then
 		hooksecurefunc("UpdateUIPanelPositions", function()
 			if not WM.Active() then return end
-			for _, f in ipairs(WM.FRAMES) do
-				local frame = _G[f[1]]
-				if frame and frame.SUIMove and frame:IsShown() and Store()[f[1]] then WM.Apply(f[1]) end
-			end
+			EachWindow(function(name)
+				local frame = _G[name]
+				if frame and hookedFrames[frame] and frame:IsShown() and Store()[name] then WM.Apply(name) end
+			end)
 		end)
 	end
 end
@@ -307,10 +315,10 @@ end
 function WM:Refresh()
 	if WM.blocked then return end
 	WM.HookAll()
-	for _, f in ipairs(WM.FRAMES) do
-		local frame = _G[f[1]]
-		if frame and frame.SUIMove and frame:IsShown() then WM.Apply(f[1]) end
-	end
+	EachWindow(function(name)
+		local frame = _G[name]
+		if frame and hookedFrames[frame] and frame:IsShown() then WM.Apply(name) end
+	end)
 end
 
 ns:RegisterModule("WindowMover", WM)

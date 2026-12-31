@@ -337,8 +337,9 @@ local function UpdateHotkeyHover()
 			local over = BarHovered(bar)
 			if over ~= (hotkeysShown[bar] or false) then
 				hotkeysShown[bar] = over
-				for _, b in ipairs(bar.actionButtons or {}) do
-					SyncHotkeyAlpha(b, over)
+				local buttons = bar.actionButtons
+				if buttons then
+					for i = 1, #buttons do SyncHotkeyAlpha(buttons[i], over) end
 				end
 			end
 		end
@@ -355,7 +356,7 @@ local function NeedsTicker()
 	local cfg = ns.db.actionBars
 	if not cfg.hotkeys and cfg.hotkeysHover then return true end
 	for _, def in ipairs(AB.BARS) do
-		if AB.BarMode(def[1], cfg) ~= "show" then return true end
+		if AB.BarMode(def[1], cfg) == "mouseover" then return true end
 	end
 	return false
 end
@@ -409,10 +410,21 @@ function AB:Init()
 	ns:On("PLAYER_ENTERING_WORLD", function()
 		if not AB.worldSkinned then
 			AB.worldSkinned = true
-			C_Timer.After(0, function() ns:RunOOC(SkinAll) end)
+			C_Timer.After(0, function() ns:RunOOC(SkinAll); UpdateFade() end)
+		else
+			UpdateFade()
 		end
 	end)
+	ns:On("ZONE_CHANGED_NEW_AREA", UpdateFade)
+	ns:On("PLAYER_REGEN_DISABLED", function() UpdateFade(); C_Timer.After(0, UpdateFade) end)
+	ns:On("PLAYER_REGEN_ENABLED", function() UpdateFade(); C_Timer.After(0, UpdateFade) end)
+	if EditModeManagerFrame and EditModeManagerFrame.HookScript then
+		EditModeManagerFrame:HookScript("OnShow", UpdateFade)
+		EditModeManagerFrame:HookScript("OnHide", UpdateFade)
+	end
+	table.insert(ns.lockCallbacks, UpdateFade)
 	ns:On("UPDATE_BINDINGS", function() C_Timer.After(0, function() ns:RunOOC(SkinAll) end) end)
+	UpdateFade()
 	SyncTicker()
 	AB.KeepVehicleExit()
 end

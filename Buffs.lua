@@ -18,37 +18,52 @@ end
 ---------------------------------------------------------------------------
 -- Look
 ---------------------------------------------------------------------------
+local skinVersion = 0
+local buttonState = setmetatable({}, { __mode = "k" }) -- button -> { ver, enchant, edge, fontHook }
+function B.GetEdge(button)
+	local st = button and buttonState[button]
+	return st and st.edge or nil
+end
+
 local function SkinButton(button, debuff)
 	local icon = button.Icon
 	if not (icon and icon.SetTexCoord) then return end -- private aura anchors have no texture
 	local c = cfg()
 	local on = c.enabled and c.skin
-	if on and c.zoom then icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) else icon:SetTexCoord(0, 1, 0, 1) end
-	if not button.SUIEdge then
-		local e = CreateFrame("Frame", nil, button)
-		e:SetAllPoints(icon)
-		ns.CreateBackdrop(e, 0, true)
-		e.SUIBorder.bg:Hide()
-		button.SUIEdge = e
+	local isEnchant = (button.TempEnchantBorder and button.TempEnchantBorder:IsShown()) and true or false
+	local st = buttonState[button]
+	if st and st.ver == skinVersion and st.enchant == isEnchant then return end
+	if not st then st = {}; buttonState[button] = st end
+	local verChanged = (st.ver ~= skinVersion)
+	st.ver, st.enchant = skinVersion, isEnchant
+	if verChanged then
+		if on and c.zoom then icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) else icon:SetTexCoord(0, 1, 0, 1) end
+		if not st.edge then
+			local e = CreateFrame("Frame", nil, button)
+			e:SetAllPoints(icon)
+			ns.CreateBackdrop(e, 0, true)
+			e.SUIBorder.bg:Hide()
+			st.edge = e
+		end
+		st.edge:SetShown(on and c.border and true or false)
 	end
-	button.SUIEdge:SetShown(on and c.border and true or false)
 	if on and c.border then
-		if button.TempEnchantBorder and button.TempEnchantBorder:IsShown() then
-			ns.SetBorderColor(button.SUIEdge, 0.60, 0.25, 0.90, 1) -- weapon enchant: purple
+		if isEnchant then
+			ns.SetBorderColor(st.edge, 0.60, 0.25, 0.90, 1) -- weapon enchant: purple
 		else
-			ns.SetBorderColor(button.SUIEdge, 0, 0, 0, 1)
+			ns.SetBorderColor(st.edge, 0, 0, 0, 1)
 		end
 		-- debuffs keep Blizzard's type-colored border (magic, poison ...); the round enchant art goes
 		if button.TempEnchantBorder then button.TempEnchantBorder:SetAlpha(0) end
-	elseif button.TempEnchantBorder then
+	elseif verChanged and button.TempEnchantBorder then
 		button.TempEnchantBorder:SetAlpha(1)
 	end
-	if on then
+	if on and verChanged then
 		if button.Duration then
 			ns.ApplyText(button.Duration, c.durationStyle)
-			if not button.SUIFontHook then
+			if not st.fontHook then
 				-- some locales swap the duration font every frame; put ours back after it
-				button.SUIFontHook = true
+				st.fontHook = true
 				hooksecurefunc(button.Duration, "SetFontObject", function(fs)
 					local cc = cfg()
 					if cc.enabled and cc.skin then ns.ApplyText(fs, cc.durationStyle) end
@@ -69,6 +84,7 @@ local function SkinFrame(frame, debuff)
 end
 
 function B.ApplySkin()
+	skinVersion = skinVersion + 1
 	local buffs, debuffs = Frames()
 	SkinFrame(buffs, false)
 	SkinFrame(debuffs, true)

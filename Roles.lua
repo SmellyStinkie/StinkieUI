@@ -13,7 +13,29 @@ local function readable(v) return not issecret(v) and v ~= nil end -- secret che
 
 local byGUID = {}   -- guid -> role from an inspect
 local iconByGUID = {} -- guid -> spec icon from an inspect
+local specByGUID = {} -- guid -> specID from an inspect
+local timeByGUID = {} -- guid -> GetTime() when last inspected (so respecs refresh)
+local SPEC_TTL = 60
+local cacheCount = 0
+local MAX_CACHE = 800
 local callbacks = {}
+
+local function RememberInspect(guid, role, icon, specID)
+	if not byGUID[guid] and not specByGUID[guid] then
+		cacheCount = cacheCount + 1
+		if cacheCount > MAX_CACHE then
+			wipe(byGUID)
+			wipe(iconByGUID)
+			wipe(specByGUID)
+			wipe(timeByGUID)
+			cacheCount = 1
+		end
+	end
+	if readable(role) then byGUID[guid] = role end
+	if readable(icon) then iconByGUID[guid] = icon end
+	if readable(specID) and specID > 0 then specByGUID[guid] = specID end
+	timeByGUID[guid] = GetTime and GetTime() or 0
+end
 
 function R:OnChange(fn) table.insert(callbacks, fn) end
 local function Changed()
@@ -44,7 +66,7 @@ local function SyncTicker()
 	if ticker then ticker:SetShown(#queue > 0 or pending ~= nil) end
 end
 
--- Spec icon for a unit: the player's own spec, or one learned by inspecting.
+-- Spec icon or spec ID for a unit learned by inspecting.
 function R.GetSpecIcon(unit)
 	if not unit then return nil end
 	local guid = UnitGUID(unit)
@@ -52,16 +74,56 @@ function R.GetSpecIcon(unit)
 	return nil
 end
 
-function R.Request(unit, forSpec)
-	local np = ns.db.nameplates
-	if not (np.inspectHealers or (forSpec and np.specIcons)) then return end
+function R.GetSpecID(unit)
+	if not unit then return nil end
+	local guid = UnitGUID(unit)
+	if readable(guid) and specByGUID[guid] then return specByGUID[guid] end
+	return nil
+end
+
+local function NeedsInspect(unit, guid, forSpec, allowRefresh)
+	if not byGUID[guid] then return true end
+	if forSpec and not (iconByGUID[guid] and specByGUID[guid]) then return true end
+	if allowRefresh then
+		local role = UnitGroupRolesAssigned and UnitGroupRolesAssigned(unit)
+		if readable(role) and role ~= "NONE" and byGUID[guid] ~= role then return true end
+		local t = timeByGUID[guid]
+		if not t or ((GetTime and GetTime() or 0) - t) >= SPEC_TTL then return true end
+	end
+	return false
+end
+
+local function EnqueueUnit(unit, forSpec, allowRefresh)
 	local isPlayer = UnitIsPlayer(unit)
 	if not readable(isPlayer) or not isPlayer then return end
 	local guid = UnitGUID(unit)
-	if not readable(guid) or (byGUID[guid] and (not forSpec or iconByGUID[guid])) or queued[guid] or #queue >= 40 then return end
+	if not readable(guid) or not NeedsInspect(unit, guid, forSpec, allowRefresh) or queued[guid] or #queue >= 40 then return end
 	queued[guid] = true
-	table.insert(queue, { unit = unit, guid = guid })
+	table.insert(queue, { unit = unit, guid = guid, refresh = allowRefresh and true or false })
 	SyncTicker()
+end
+
+function R.Request(unit, forSpec)
+	local np = ns.db.nameplates
+	if not (np.inspectHealers or (forSpec and np.specIcons)) then return end
+	EnqueueUnit(unit, forSpec)
+end
+
+-- Politely inspects party or raid teammates out of combat so M+ and Raid History record real specs.
+function R.RequestGroup()
+	if IsInRaid and IsInRaid() then
+		local n = GetNumGroupMembers and GetNumGroupMembers() or 0
+		for i = 1, n do
+			local u = "raid" .. i
+			local isSelf = UnitIsUnit and UnitIsUnit(u, "player")
+			if UnitExists(u) and not (readable(isSelf) and isSelf) then EnqueueUnit(u, true, true) end
+		end
+	elseif IsInGroup and IsInGroup() then
+		for i = 1, 4 do
+			local u = "party" .. i
+			if UnitExists(u) then EnqueueUnit(u, true, true) end
+		end
+	end
 end
 
 local function Busy()
@@ -76,13 +138,13 @@ end
 local function Next()
 	if pending and GetTime() - pending.time < 4 then return end
 	pending = nil
-	if Busy() then return end
+	if Busy() then SyncTicker(); return end
 	while #queue > 0 do
 		local item = table.remove(queue, 1)
 		queued[item.guid] = nil
 		local u = item.unit
 		local guid = UnitExists(u) and UnitGUID(u)
-		if guid and readable(guid) and guid == item.guid and not iconByGUID[guid] then
+		if readable(guid) and guid == item.guid and NeedsInspect(u, guid, true, item.refresh) then
 			local ok, can = pcall(CanInspect, u)
 			if ok and readable(can) and can then
 				pending = { unit = u, guid = guid, time = GetTime() }
@@ -98,15 +160,15 @@ function R:Init()
 	local f = CreateFrame("Frame")
 	f:RegisterEvent("INSPECT_READY")
 	f:SetScript("OnEvent", function(_, _, guid)
-		if not (pending and guid == pending.guid) then return end
+		if not (pending and readable(guid) and guid == pending.guid) then return end
 		local u = pending.unit
 		pending = nil
-		if UnitExists(u) and UnitGUID(u) == guid then
+		local uguid = UnitExists(u) and UnitGUID(u)
+		if readable(uguid) and uguid == guid then
 			local specID = GetInspectSpecialization and GetInspectSpecialization(u)
 			if readable(specID) and specID > 0 and GetSpecializationInfoByID then
 				local _, _, _, icon, role = GetSpecializationInfoByID(specID)
-				if readable(role) then byGUID[guid] = role end
-				if readable(icon) then iconByGUID[guid] = icon end
+				RememberInspect(guid, role, icon, specID)
 				Changed()
 			end
 		end

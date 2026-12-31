@@ -10,6 +10,7 @@ BF.MAX = 5
 BF.frames = {}
 
 local UF = ns.UF
+local issecret = ns.issecret
 local function cfg() return ns.db.bossFrames end
 
 local PREVIEW = {
@@ -58,16 +59,53 @@ function BF.UpdateHighlight(f)
 	f.Highlight:SetAlphaFromBoolean(UnitIsUnit(f.unit, "target"), 1, 0)
 end
 
+function BF.UpdateRaidIcon(f)
+	if not f.RaidIcon then return end
+	local c = cfg()
+	if not c.raidIcon then f.RaidIcon:Hide() return end
+	if f.preview then
+		local idx = f.index <= 2 and (9 - f.index) or nil -- skull on boss1, cross on boss2
+		if idx and SetRaidTargetIconTexture then
+			SetRaidTargetIconTexture(f.RaidIcon, idx)
+			f.RaidIcon:Show()
+		else
+			f.RaidIcon:Hide()
+		end
+		return
+	end
+	if not f:IsShown() then
+		f.RaidIcon:Hide()
+		return
+	end
+	ns.UpdateMarker(f.RaidIcon, f.unit)
+end
+
 local function CreateBossFrame(i, holder)
 	local unit = "boss" .. i
 	local f = UF.CreateFrame(unit, "StinkieUI_Boss" .. i)
 	f.index = i
 	f:SetParent(holder)
 	CreateHighlight(f)
+	f.RaidIcon = f.TextLayer:CreateTexture(nil, "OVERLAY")
+	f.RaidIcon:SetTexture([[Interface\TargetingFrame\UI-RaidTargetingIcons]])
+	f.RaidIcon:Hide()
+	local c = cfg()
+	local asz = c.auraSize or 18
+	local amax = c.maxAuras or 6
+	local F = ns.AuraFilters
+	f.Debuffs = ns.CreateAuraContainer(f, {
+		{ filter = c.debuffsOnlyMine and F.mine or F.anyDebuff, max = amax },
+	}, { size = asz, spacing = 3, anchor = "RIGHT", growthX = "LEFT", growthY = "DOWN", maxWidth = (asz + 3) * amax })
+	f.Buffs = ns.CreateAuraContainer(f, {
+		{ filter = "HELPFUL", max = amax },
+	}, { size = asz, spacing = 3, anchor = "RIGHT", growthX = "LEFT", growthY = "DOWN", maxWidth = (asz + 3) * amax })
 	f.Castbar = ns.CreateCastbar(f)
 	f.Castbar.previewLabel = "Big Boss Spell"
 	f.Castbar:SetUnit(unit)
-	f:HookScript("OnShow", BF.UpdateHighlight)
+	f:HookScript("OnShow", function(self)
+		BF.UpdateHighlight(self)
+		BF.UpdateRaidIcon(self)
+	end)
 	return f
 end
 
@@ -77,6 +115,7 @@ local function ShowPreview(f, on)
 		if f.Castbar then f.Castbar:ForceUpdate() end
 		UF.SafeUpdateAll(f)
 		BF.UpdateHighlight(f)
+		BF.UpdateRaidIcon(f)
 		return
 	end
 	local d = PREVIEW[f.index]
@@ -99,13 +138,20 @@ local function ShowPreview(f, on)
 		bar:Show()
 	end
 	BF.UpdateHighlight(f)
+	BF.UpdateRaidIcon(f)
 end
 
 -- Test mode shows all five with stand-in bosses (the game only shows boss units in encounters)
 function BF:SetTestMode(on)
 	if not BF.active then return end
 	if InCombatLockdown() then
-		ns:Print("Can't toggle boss frame test mode in combat.")
+		if not on and BF.testMode then
+			ns:RunOOC("bossExitTest", function()
+				if not ns.unlocked and BF.testMode then BF:SetTestMode(false) end
+			end)
+		else
+			ns:Print("Can't toggle boss frame test mode in combat.")
+		end
 		return
 	end
 	BF.testMode = on or nil
@@ -125,11 +171,67 @@ local function LayoutBossFrame(f)
 	local c = cfg()
 	local lc = {
 		width = c.width, height = c.height, showPower = c.showPower, powerHeight = c.powerHeight,
-		healthText = c.healthText, shields = c.shields, nameStyle = c.nameStyle, healthStyle = c.healthStyle,
+		healthText = c.healthText, healthPrecision = c.healthPrecision, shields = c.shields, nameStyle = c.nameStyle, healthStyle = c.healthStyle,
 		nameFormat = c.nameFormat, showLevel = c.showLevel, showName = c.showName, leaderIcon = false,
 	}
 	UF.Layout(f, lc)
 	LayoutHighlight(f)
+	-- Right-click focus / menu (protected attribute, OOC only)
+	ns:RunOOC("bossRightClick" .. f.index, function()
+		local rc = cfg().rightClick or "focus"
+		f:SetAttribute("*type2", rc == "focus" and "focus" or (rc == "menu" and "togglemenu" or nil))
+	end)
+	-- Raid target marker
+	if f.RaidIcon then
+		local rsz = c.raidIconSize or 16
+		f.RaidIcon:SetSize(rsz, rsz)
+		f.RaidIcon:ClearAllPoints()
+		f.RaidIcon:SetPoint("CENTER", f, "TOP", 0, 0)
+		BF.UpdateRaidIcon(f)
+	end
+	-- Boss debuffs & buffs via Blizzard's secure aura container
+	local asz = c.auraSize or 18
+	local amax = c.maxAuras or 6
+	local side = c.auraSide or "LEFT"
+	local F = ns.AuraFilters
+	if f.Debuffs then
+		ns.SetAuraGroupFilter(f.Debuffs, 1, c.debuffsOnlyMine and F.mine or F.anyDebuff)
+		ns.SetAuraGroupMax(f.Debuffs, 1, amax)
+		if f.Debuffs.SetFlowLayoutMaximumLineSize then f.Debuffs:SetFlowLayoutMaximumLineSize((asz + 3) * amax) end
+		ns.RestyleAuraButtons(f.Debuffs, nil, asz)
+		f.Debuffs:ClearAllPoints()
+		if side == "RIGHT" then
+			ns.SetAuraGrowth(f.Debuffs, "LEFT", "RIGHT", "DOWN")
+			f.Debuffs:SetPoint("LEFT", f, "RIGHT", 4, 0)
+		elseif side == "ABOVE" then
+			ns.SetAuraGrowth(f.Debuffs, "BOTTOMLEFT", "RIGHT", "UP")
+			f.Debuffs:SetPoint("BOTTOMLEFT", f, "TOPLEFT", 0, 4)
+		else
+			ns.SetAuraGrowth(f.Debuffs, "RIGHT", "LEFT", "DOWN")
+			f.Debuffs:SetPoint("RIGHT", f, "LEFT", -4, 0)
+		end
+		ns.SetAuraUnit(f.Debuffs, c.debuffs and f.unit or nil)
+		f.Debuffs:SetShown(c.debuffs and true or false)
+	end
+	if f.Buffs then
+		ns.SetAuraGroupFilter(f.Buffs, 1, "HELPFUL")
+		ns.SetAuraGroupMax(f.Buffs, 1, amax)
+		if f.Buffs.SetFlowLayoutMaximumLineSize then f.Buffs:SetFlowLayoutMaximumLineSize((asz + 3) * amax) end
+		ns.RestyleAuraButtons(f.Buffs, nil, asz)
+		f.Buffs:ClearAllPoints()
+		if side == "RIGHT" then
+			ns.SetAuraGrowth(f.Buffs, "TOPLEFT", "RIGHT", "DOWN")
+			f.Buffs:SetPoint("TOPLEFT", f, "TOPRIGHT", 4, c.debuffs and -(asz + 3) or 0)
+		elseif side == "ABOVE" then
+			ns.SetAuraGrowth(f.Buffs, "BOTTOMRIGHT", "LEFT", "UP")
+			f.Buffs:SetPoint("BOTTOMRIGHT", f, "TOPRIGHT", 0, 4)
+		else
+			ns.SetAuraGrowth(f.Buffs, "TOPRIGHT", "LEFT", "DOWN")
+			f.Buffs:SetPoint("TOPRIGHT", f, "TOPLEFT", -4, c.debuffs and -(asz + 3) or 0)
+		end
+		ns.SetAuraUnit(f.Buffs, c.buffs and f.unit or nil)
+		f.Buffs:SetShown(c.buffs and true or false)
+	end
 	local cb = f.Castbar
 	local on = c.castbar.enabled
 	cb.SUIActive = false
@@ -158,24 +260,29 @@ function BF:Init()
 
 	-- boss units can change mob mid-fight; the target outline follows your target
 	local driver = CreateFrame("Frame")
-	for _, e in ipairs({ "INSTANCE_ENCOUNTER_ENGAGE_UNIT", "UNIT_TARGETABLE_CHANGED", "PLAYER_TARGET_CHANGED", "ENCOUNTER_END" }) do
+	for _, e in ipairs({ "INSTANCE_ENCOUNTER_ENGAGE_UNIT", "UNIT_TARGETABLE_CHANGED", "PLAYER_TARGET_CHANGED", "ENCOUNTER_END", "RAID_TARGET_UPDATE" }) do
 		pcall(driver.RegisterEvent, driver, e)
 	end
 	driver:SetScript("OnEvent", function(_, event)
 		for _, f in ipairs(BF.frames) do
 			if not f.preview then
-				if event ~= "PLAYER_TARGET_CHANGED" and f:IsShown() then
-					UF.SafeUpdateAll(f)
-					if f.Castbar.unit then f.Castbar:ForceUpdate() end
+				if event == "RAID_TARGET_UPDATE" then
+					BF.UpdateRaidIcon(f)
+				else
+					if event ~= "PLAYER_TARGET_CHANGED" and f:IsShown() then
+						UF.SafeUpdateAll(f)
+						if f.Castbar.unit then f.Castbar:ForceUpdate() end
+					end
+					BF.UpdateHighlight(f)
+					BF.UpdateRaidIcon(f)
 				end
-				BF.UpdateHighlight(f)
 			end
 		end
 	end)
 
 	table.insert(ns.lockCallbacks, function(unlocked)
 		if unlocked then
-			BF.testFromUnlock = not BF.testMode
+			if not BF.testMode then BF.testFromUnlock = true end
 			BF:SetTestMode(true)
 		elseif BF.testFromUnlock then
 			BF.testFromUnlock = nil

@@ -933,11 +933,13 @@ end
 local PVP_CACHE_TTL = 300
 local PVP_INSPECT_CD = 1.2
 local pvpCache = {}
+local pvpCacheCount = 0
 local pvpPending = nil
 local lastInspectAt = nil
 
 function T.ClearPvPCache()
 	pvpCache = {}
+	pvpCacheCount = 0
 	pvpPending = nil
 	lastInspectAt = nil
 end
@@ -1046,14 +1048,31 @@ end
 
 function T.OnInspectPvP(guid, isHonorEvent)
 	if not pvpPending then return end
-	if guid and readable(guid) and guid ~= pvpPending.guid then return end
+	local now = GetTime()
+	if (now - (pvpPending.at or 0)) > 5 or (InspectFrame and InspectFrame:IsShown()) then
+		pvpPending = nil
+		return
+	end
+	if not isHonorEvent then
+		if not readable(guid) or guid ~= pvpPending.guid then return end
+	elseif guid ~= nil and (not readable(guid) or guid ~= pvpPending.guid) then
+		return
+	end
 	local targetGuid = pvpPending.guid
 	local rows = T.ReadInspectPvPRatings()
 	-- INSPECT_READY can fire slightly before INSPECT_HONOR_UPDATE populates PvP data:
 	-- keep pending alive on empty INSPECT_READY so INSPECT_HONOR_UPDATE can fill it in.
 	if #rows == 0 and not isHonorEvent then return end
 	local alreadyDrawn = pvpPending.drawn
-	pvpCache[targetGuid] = { t = GetTime(), rows = rows }
+	pvpCache[targetGuid] = { t = now, rows = rows }
+	pvpCacheCount = (pvpCacheCount or 0) + 1
+	if pvpCacheCount > 200 then
+		pvpCacheCount = 0
+		for g, entry in pairs(pvpCache) do
+			if (now - entry.t) >= PVP_CACHE_TTL then pvpCache[g] = nil
+			else pvpCacheCount = pvpCacheCount + 1 end
+		end
+	end
 	if isHonorEvent then pvpPending = nil else pvpPending.drawn = true end
 	if #rows > 0 and not alreadyDrawn and GameTooltip and GameTooltip:IsShown() and cfg().enabled and cfg().pvpRatings then
 		local _, ttUnit = GameTooltip:GetUnit()
@@ -1314,9 +1333,10 @@ function T.GetAHPrice(itemID)
 	if not s then return nil end
 	local cp, cd, cdet = ParseAHEntry(s.c[itemID])
 	local rt = s.r[CurrentRealm()]
-	local rp, rd, rdet = rt and ParseAHEntry(rt[itemID]) or nil, nil, nil
+	local rp, rd, rdet
+	if rt then rp, rd, rdet = ParseAHEntry(rt[itemID]) end
 	if cp and rp then
-		if cd >= rd then return cp, cd, cdet end
+		if (cd or 0) >= (rd or 0) then return cp, cd, cdet end
 		return rp, rd, rdet
 	elseif cp then
 		return cp, cd, cdet
@@ -1683,11 +1703,13 @@ end
 -- IDs
 ---------------------------------------------------------------------------
 local function AddID(tooltip, label, id)
+	if not tooltip or (tooltip.IsForbidden and tooltip:IsForbidden()) then return end
 	if not (cfg().enabled and cfg().ids) or not readable(id) or not id then return end
 	tooltip:AddDoubleLine(label, tostring(id), 0.6, 0.6, 0.6, 1, 1, 1)
 end
 
 local function OnItem(tooltip, data)
+	if not tooltip or (tooltip.IsForbidden and tooltip:IsForbidden()) then return end
 	local id = istable(data) and data.id or nil
 	if not (readable(id) and id) then return end
 	T.AddItemPriceLines(tooltip, id)
@@ -1717,8 +1739,18 @@ function T:Init()
 	local TT = Enum and Enum.TooltipDataType
 	if P and P.AddTooltipPostCall and TT then
 		P.AddTooltipPostCall(TT.Unit, function(tt) local ok, err = pcall(OnUnit, tt); if not ok then T.lastError = err end end)
-		if TT.Spell then P.AddTooltipPostCall(TT.Spell, function(tt, data) AddID(tt, "Spell ID", data and data.id) end) end
-		if TT.UnitAura then P.AddTooltipPostCall(TT.UnitAura, function(tt, data) AddID(tt, "Spell ID", data and data.id) end) end
+		if TT.Spell then
+			P.AddTooltipPostCall(TT.Spell, function(tt, data)
+				local ok, err = pcall(AddID, tt, "Spell ID", istable(data) and data.id or nil)
+				if not ok then T.lastError = err end
+			end)
+		end
+		if TT.UnitAura then
+			P.AddTooltipPostCall(TT.UnitAura, function(tt, data)
+				local ok, err = pcall(AddID, tt, "Spell ID", istable(data) and data.id or nil)
+				if not ok then T.lastError = err end
+			end)
+		end
 		if TT.Item then P.AddTooltipPostCall(TT.Item, function(tt, data) local ok, err = pcall(OnItem, tt, data); if not ok then T.lastError = err end end) end
 	end
 	local function HookLFGTooltips()

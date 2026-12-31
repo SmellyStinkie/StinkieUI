@@ -152,7 +152,7 @@ function A.StyleDRItem(item, info)
 	local f = tray and trays[tray]
 	if not f then return end
 	local c = cfg()
-	if info and not issecret(info) then
+	if ns.istable(info) then
 		drKey[item] = CategoryKey(info.category) or false
 	end
 	if not styled[item] then
@@ -178,7 +178,8 @@ function A.LayoutDR(tray)
 	for _, child in ipairs({ tray:GetChildren() }) do
 		if not issecret(child) and child:IsShown() and child.Icon then
 			A.StyleDRItem(child)
-			if child:GetAlpha() > 0 then table.insert(items, child) end
+			local a = child:GetAlpha()
+			if not issecret(a) and a > 0 then table.insert(items, child) end
 		end
 	end
 	local order = {}
@@ -220,7 +221,8 @@ function A:HookDRMixin()
 	if A.drHooked or not SpellDiminishStatusTrayItemMixin then return end
 	A.drHooked = true
 	hooksecurefunc(SpellDiminishStatusTrayItemMixin, "SetCategoryInfo", function(item, info)
-		A.StyleDRItem(item, info)
+		local ok, err = pcall(A.StyleDRItem, item, info)
+		if not ok then ns.Error(err) end
 	end)
 end
 
@@ -268,7 +270,10 @@ function A:AttachBlizzard()
 				tray:ClearAllPoints()
 				tray:SetPoint("CENTER", f.DRAnchor, "CENTER")
 				if tray.RefreshTrayLayout then
-					hooksecurefunc(tray, "RefreshTrayLayout", function(t) A.LayoutDR(t) end)
+					hooksecurefunc(tray, "RefreshTrayLayout", function(t)
+						local ok, err = pcall(A.LayoutDR, t)
+						if not ok then ns.Error(err) end
+					end)
 				end
 				A.LayoutDR(tray)
 				f.blizzTray = tray
@@ -323,6 +328,14 @@ local function ClearFrame(f)
 	f.HealthText:SetText("")
 	f.Health:SetMinMaxValues(0, 1)
 	f.Health:SetValue(1)
+	f.Health:SetAlpha(1)
+	f.HealthText:SetAlpha(1)
+	if f.Absorb then f.Absorb:SetValue(0) end
+	if f.OverAbsorb then f.OverAbsorb:SetAlpha(0) end
+	if f.Power then f.Power:SetValue(0); f.Power:Hide() end
+	if f.PowerSeparator then f.PowerSeparator:Hide() end
+	if f.Status then f.Status:Hide() end
+	if f.Highlight then f.Highlight:SetAlpha(0) end
 	if f.OOCIcon then f.OOCIcon:Hide() end
 end
 
@@ -418,7 +431,7 @@ local function LayoutArenaFrame(f)
 		showPower = false, powerHeight = c.powerHeight,
 		showName = true, nameAbove = false,
 		nameFormat = c.nameFormat, showLevel = c.showLevel,
-		healthText = c.healthText,
+		healthText = c.healthText, healthPrecision = c.healthPrecision,
 		nameStyle = c.nameStyle, healthStyle = c.healthStyle,
 	})
 	local px = ns.Pixel(f)
@@ -591,6 +604,8 @@ local function ShowPreview(f, on)
 		p:SetShown(on and cfg().dr and k <= f.index)
 	end
 	if not on then
+		UpdateStatus(f)
+		UpdateDots(f)
 		if f.OOCIcon then UF.UpdateOOC(f) end
 		if f.Castbar then f.Castbar:ForceUpdate() end
 		return
@@ -617,19 +632,28 @@ local function ShowPreview(f, on)
 		f.OOCIcon:SetAlpha(1)
 		f.OOCIcon:SetShown(cfg().oocIcon and f.index ~= 3 and true or false)
 	end
-	if f.Castbar and f.index == 3 then
-		f.Castbar:SetMinMaxValues(0, 1)
-		f.Castbar:SetValue(0.6)
-		f.Castbar.Text:SetText("Polymorph")
-		f.Castbar:GetStatusBarTexture():SetVertexColor(unpack(ns.db.colors.castInterruptible))
-		f.Castbar:Show()
+	if f.Castbar then
+		f.Castbar.preview = on and true or nil
+		if on and f.index == 3 then
+			f.Castbar:SetMinMaxValues(0, 1)
+			f.Castbar:SetValue(0.6)
+			f.Castbar.Text:SetText("Polymorph")
+			f.Castbar:GetStatusBarTexture():SetVertexColor(unpack(ns.db.colors.castInterruptible))
+			f.Castbar:Show()
+		end
 	end
 end
 
 function A:SetTestMode(on)
 	if not A.active then return end
 	if InCombatLockdown() then
-		ns:Print("Can't toggle arena test mode in combat.")
+		if not on and A.testMode then
+			ns:RunOOC("arenaExitTest", function()
+				if not ns.unlocked and A.testMode then A:SetTestMode(false) end
+			end)
+		else
+			ns:Print("Can't toggle arena test mode in combat.")
+		end
 		return
 	end
 	A.testMode = on or nil
@@ -732,7 +756,7 @@ function A:Init()
 
 	table.insert(ns.lockCallbacks, function(unlocked)
 		if unlocked then
-			A.testFromUnlock = not A.testMode
+			if not A.testMode then A.testFromUnlock = true end
 			A:SetTestMode(true)
 		elseif A.testFromUnlock then
 			A.testFromUnlock = nil

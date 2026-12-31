@@ -9,6 +9,7 @@ ns.AuraFilters = {
 	anyDebuff = "HARMFUL|INCLUDE_NAME_PLATE_ONLY|!CROWD_CONTROL",
 	bigDefensive = "HELPFUL|BIG_DEFENSIVE",
 	externalDefensive = "HELPFUL|EXTERNAL_DEFENSIVE|!BIG_DEFENSIVE",
+	importantOffensive = "HELPFUL|IMPORTANT|!BIG_DEFENSIVE|!EXTERNAL_DEFENSIVE",
 	dispellable = "HARMFUL|RAID_PLAYER_DISPELLABLE|!CROWD_CONTROL",
 }
 
@@ -98,8 +99,9 @@ function ns.HasImpLord(skipTalentScan)
 		if SpellKnown(SINGE_MAGIC_SPELLS[i]) then return true end
 	end
 	if SpellKnownByName(SINGE_MAGIC_NAME) then return true end
-	-- Active talent tree check (persists regardless of cooldown / spell override)
-	if skipTalentScan and impLordTalentCache ~= nil then return impLordTalentCache end
+	-- Active talent tree check (persists regardless of cooldown / spell override; cache cleared on talent/spec change)
+	if impLordTalentCache ~= nil then return impLordTalentCache end
+	if skipTalentScan then return false end
 	impLordTalentCache = HasImpLordTalent()
 	return impLordTalentCache
 end
@@ -130,6 +132,9 @@ local function ApplyOneDispelContainer(container, info)
 		ns.SetAuraGroupFilter(container, info.otherGroup, of)
 		ns.SetAuraGroupCandidates(container, info.otherGroup, oc)
 	end
+	if container.UpdateAllAuras and container.GetUnit and container:GetUnit() then
+		pcall(container.UpdateAllAuras, container)
+	end
 end
 
 function ns.RegisterDispelContainer(container, groupIndex, excludeCC, otherGroupIndex)
@@ -159,6 +164,22 @@ function ns.DebugDispel()
 	for _ in pairs(dispelContainers) do n = n + 1 end
 	ns:Print(string.format("Dispel: class=%s impLord=%s filter=%s magicOnly=%s tracked=%d",
 		tostring(cls), tostring(has), tostring(filter), tostring(cand ~= nil), n))
+	local p = ns.db and ns.db.party
+	if p then
+		ns:Print(string.format("Party dispel cfg: icons=%s color=%s border=%s pos=%s size=%s",
+			tostring(p.dispelIcons), tostring(p.dispelColor), tostring(p.dispelBorder), tostring(p.dispelPosition), tostring(p.dispelSize)))
+	end
+	local f = ns.Party and ns.Party.frames and ns.Party.frames[1]
+	if f then
+		local hl = f.Health and f.Health.GetFrameLevel and f.Health:GetFrameLevel() or -1
+		local tl = f.TextLayer and f.TextLayer.GetFrameLevel and f.TextLayer:GetFrameLevel() or -1
+		local dl = f.DispelIcons and f.DispelIcons.GetFrameLevel and f.DispelIcons:GetFrameLevel() or -1
+		local dShown = f.DispelIcons and f.DispelIcons.IsShown and f.DispelIcons:IsShown() or false
+		local dUnit = f.DispelIcons and f.DispelIcons.GetUnit and f.DispelIcons:GetUnit() or "nil"
+		local dBtns = f.DispelIcons and f.DispelIcons.SUIButtons and #f.DispelIcons.SUIButtons or 0
+		ns:Print(string.format("Party[1]: unit=%s near=%s levels H=%d T=%d D=%d dispelShown=%s dispelUnit=%s btns=%d",
+			tostring(f.unit), tostring(f.SUINear), hl, tl, dl, tostring(dShown), tostring(dUnit), dBtns))
+	end
 end
 
 for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "PLAYER_TALENT_UPDATE", "TRAIT_CONFIG_UPDATED",
@@ -270,6 +291,8 @@ local function StyleOutlineBody(opts, button)
 	end
 end
 
+local buttonGlowFn = setmetatable({}, { __mode = "k" })
+
 local function StyleButtonBody(size, opts, button)
 	if opts.outlineOnly or opts.tintOnly then return StyleOutlineBody(opts, button) end
 	button:SetSize(size, size)
@@ -310,7 +333,10 @@ local function StyleButtonBody(size, opts, button)
 		owner.SUIButtons = owner.SUIButtons or {}
 		table.insert(owner.SUIButtons, button)
 	end
-	if opts.glow then ns.ApplyGlow(button, opts.glow()) end
+	if opts.glow then
+		buttonGlowFn[button] = opts.glow
+		ns.ApplyGlow(button, opts.glow())
+	end
 	if opts.decorate then opts.decorate(button, textParent) end
 
 	if opts.dispelBorder then
@@ -386,8 +412,8 @@ function ns.CreateAuraContainer(parent, groups, opts)
 	container.SUIGroupKeys = {}
 	for i, g in ipairs(groups) do
 		local key = "SUIGroup" .. i
-		local groupOpts = (g.decorate or g.dispelBorder ~= nil)
-			and setmetatable({ decorate = g.decorate, dispelBorder = g.dispelBorder }, { __index = opts }) or opts
+		local groupOpts = (g.decorate or g.dispelBorder ~= nil or g.glow)
+			and setmetatable({ decorate = g.decorate, dispelBorder = g.dispelBorder, glow = g.glow }, { __index = opts }) or opts
 		container:AddAuraGroup(key, g.filter, {
 			maxFrameCount = g.max or 4,
 			sortMethod = AuraContainerSortMethod.ExpirationOnly,
@@ -476,7 +502,12 @@ local function RestyleOne(b, glowCfg, size, assistCountdown)
 	if b.Cooldown and s then
 		b.Cooldown:SetCountdownFont(assistCountdown and ns.AssistCountdownFont(s) or ns.GetCountdownFont(s * 0.42))
 	end
-	if glowCfg then ns.ApplyGlow(b, glowCfg) end
+	if glowCfg == true then
+		local fn = buttonGlowFn[b]
+		if fn then ns.ApplyGlow(b, fn()) end
+	elseif glowCfg then
+		ns.ApplyGlow(b, glowCfg)
+	end
 end
 
 function ns.RestyleAuraButtons(container, glowCfg, size, assistCountdown)
@@ -565,7 +596,8 @@ function ns.CreateDispelTint(parent, healthBar, width, height, alpha, includeHel
 	}
 	local container = ns.CreateAuraContainer(parent, groups, opts)
 	container.SUIOpts = opts
-	container:SetFrameLevel(healthBar:GetFrameLevel() + 2)
+	-- +1 so child aura buttons sit at healthBar+2 (above Absorb, below TextLayer at healthBar+3)
+	container:SetFrameLevel(healthBar:GetFrameLevel() + 1)
 	container:SetPoint("TOPLEFT", healthBar, "TOPLEFT", 0, 0)
 	if not includeHelpful then ns.RegisterDispelContainer(container, 1, false) end
 	return container
@@ -607,7 +639,7 @@ function ns.ResizeDispelTint(container, width, height)
 	end
 	container:SetFlowLayoutMaximumLineSize(width + 1)
 	if not container.SUIButtons then return end
-	ns.WhenAurasOpen(container, function()
+	ns.WhenAurasOpen(tostring(container) .. ":size", function()
 		for _, b in ipairs(container.SUIButtons) do
 			pcall(b.SetSize, b, width, height)
 		end
@@ -620,20 +652,24 @@ function ns.StyleDispel(tintContainer, borderContainer, width, height, alpha, th
 		ns.ResizeDispelTint(tintContainer, width, height)
 		local a = alpha or 0.55
 		if tintContainer.SUIOpts then tintContainer.SUIOpts.tintAlpha = a end
-		-- Scale container alpha relative to button creation alpha so live opacity changes work even in combat
-		local base = (tintContainer.SUIOpts and tintContainer.SUIOpts.initAlpha) or a
-		if tintContainer.SUIOpts and not tintContainer.SUIOpts.initAlpha then
-			tintContainer.SUIOpts.initAlpha = base
-		end
-		tintContainer:SetAlpha(math.max(0.05, math.min(1, a / math.max(0.05, base))))
-		if tintContainer.SUIButtons then
-			ns.WhenAurasOpen(tintContainer, function()
+		if tintContainer.SUIButtons and #tintContainer.SUIButtons > 0 then
+			-- Scale container alpha relative to button creation alpha so live opacity changes work even in combat
+			local base = (tintContainer.SUIOpts and tintContainer.SUIOpts.initAlpha) or a
+			if tintContainer.SUIOpts and not tintContainer.SUIOpts.initAlpha then
+				tintContainer.SUIOpts.initAlpha = base
+			end
+			tintContainer:SetAlpha(math.max(0.05, math.min(1, a / math.max(0.05, base))))
+			ns.WhenAurasOpen(tostring(tintContainer) .. ":alpha", function()
 				for _, b in ipairs(tintContainer.SUIButtons) do
 					pcall(b.SetAlpha, b, a)
 				end
-				tintContainer.SUIOpts.initAlpha = a
+				if tintContainer.SUIOpts then tintContainer.SUIOpts.initAlpha = a end
 				tintContainer:SetAlpha(1)
 			end)
+		else
+			-- No buttons exist yet: next created button will use opts.tintAlpha directly at container alpha 1
+			if tintContainer.SUIOpts then tintContainer.SUIOpts.initAlpha = a end
+			tintContainer:SetAlpha(1)
 		end
 	end
 	if borderContainer then
@@ -642,7 +678,7 @@ function ns.StyleDispel(tintContainer, borderContainer, width, height, alpha, th
 		if borderContainer.SUIOpts then borderContainer.SUIOpts.borderThickness = th end
 		ns.ApplyBorderGlow(borderContainer, glow, 1)
 		if borderContainer.SUIButtons then
-			ns.WhenAurasOpen(borderContainer, function()
+			ns.WhenAurasOpen(tostring(borderContainer) .. ":border", function()
 				local px = ns.Pixel and ns.Pixel(borderContainer) or 1
 				local t = th * px
 				local blend = (glow == "on" or glow == "pulse") and "ADD" or "BLEND"

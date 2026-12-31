@@ -30,7 +30,8 @@ end
 local function PartyStep()
 	local p = ns.db.party
 	local castH = (p.castbar.enabled and (p.castbar.height + 2)) or 0
-	if p.dispelIcons and (p.dispelPosition or "BELOW") == "BELOW" then castH = castH + ns.Party.DispelSize(p) + 3 end
+	local row = ns.Party and ns.Party.RowBelow and ns.Party.RowBelow(p) or 0
+	if row > 0 then castH = castH + row + 3 end
 	return p.height + castH + p.spacing, castH
 end
 
@@ -98,7 +99,7 @@ function PT:Init()
 	ns:On("ZONE_CHANGED_NEW_AREA", function() PT:UpdateVisibility() end)
 	table.insert(ns.lockCallbacks, function(unlocked)
 		if unlocked then
-			PT.fromUnlock = not PT.testMode
+			if not PT.testMode then PT.fromUnlock = true end
 			PT:SetTestMode(true)
 		elseif PT.fromUnlock then
 			PT.fromUnlock = nil
@@ -152,7 +153,14 @@ end
 -- count: how many to show (nil = all of them)
 function PT:SetTestMode(on, count)
 	if not PT.holder then return end
-	if InCombatLockdown() then return end
+	if InCombatLockdown() then
+		if not on and PT.testMode then
+			ns:RunOOC("partyTargetsExitTest", function()
+				if not ns.unlocked and PT.testMode then PT:SetTestMode(false) end
+			end)
+		end
+		return
+	end
 	PT.testMode = on or nil
 	for i, f in ipairs(PT.frames) do
 		if on then

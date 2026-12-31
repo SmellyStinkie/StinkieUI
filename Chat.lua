@@ -84,6 +84,8 @@ local function IsFrame(f)
 end
 
 local tickFrames, tickSeen = {}, {}
+local CHAT_FRAME_NAMES = {}
+for i = 1, 10 do CHAT_FRAME_NAMES[i] = "ChatFrame" .. i end
 local function FillChatFrames(list, seen)
 	wipe(list)
 	wipe(seen)
@@ -94,8 +96,9 @@ local function FillChatFrames(list, seen)
 			if IsFrame(f) and not seen[f] then seen[f] = true; list[#list + 1] = f end
 		end
 	end
-	for i = 1, (tonumber(NUM_CHAT_WINDOWS) or 10) do
-		local f = _G["ChatFrame" .. i]
+	local maxWin = tonumber(NUM_CHAT_WINDOWS) or 10
+	for i = 1, maxWin do
+		local f = _G[CHAT_FRAME_NAMES[i] or ("ChatFrame" .. i)]
 		if IsFrame(f) and not seen[f] then seen[f] = true; list[#list + 1] = f end
 	end
 	return list
@@ -255,7 +258,7 @@ end
 -- Text
 ---------------------------------------------------------------------------
 local measure
-local widthCache = {}
+local widthCache, widthCacheCount = {}, 0
 local function TextWidth(text, size)
 	local sz = type(size) == "number" and size > 0 and size or CH.FontSizeFor(_G.ChatFrame1)
 	local key = sz .. ":" .. text
@@ -270,10 +273,12 @@ local function TextWidth(text, size)
 	measure:SetText(text)
 	w = measure:GetStringWidth() or 0
 	if type(w) ~= "number" or issecret(w) then w = 0 end
+	widthCacheCount = widthCacheCount + 1
+	if widthCacheCount > 400 then wipe(widthCache); widthCacheCount = 1 end
 	widthCache[key] = w
 	return w
 end
-function CH.ResetMeasure() wipe(widthCache) end
+function CH.ResetMeasure() wipe(widthCache); widthCacheCount = 0 end
 
 local function Hex(c) return string.format("%02x%02x%02x", (c[1] or 1) * 255, (c[2] or 1) * 255, (c[3] or 1) * 255) end
 
@@ -296,10 +301,14 @@ function CH.Stamp(t, f)
 	return text .. " "
 end
 
--- level cache: name (with and without realm) -> level
-local levels = {}
+-- level cache: name (with and without realm) -> level (bounded to prevent unbounded session growth)
+local levels, levelsCount = {}, 0
 local function NoteLevel(name, level)
 	if type(name) ~= "string" or issecret(name) or type(level) ~= "number" or issecret(level) or level <= 0 then return end
+	if not levels[name] then
+		levelsCount = levelsCount + 1
+		if levelsCount > 1500 then wipe(levels); levelsCount = 1 end
+	end
 	levels[name] = level
 	local short = name:match("^([^%-]+)")
 	if short then levels[short] = level end
@@ -307,7 +316,7 @@ end
 CH.NoteLevel = NoteLevel
 
 local function NoteUnit(unit)
-	if not cfg().senderLevel then return end
+	if not cfg().showLevel then return end
 	local exists = UnitExists(unit)
 	if issecret(exists) or not exists then return end
 	local isP = UnitIsPlayer(unit)
@@ -319,7 +328,7 @@ local function NoteUnit(unit)
 end
 
 local function ScanGroup()
-	if not cfg().senderLevel then return end
+	if not cfg().showLevel then return end
 	if IsInRaid() then
 		for i = 1, 40 do NoteUnit("raid" .. i) end
 	else
@@ -329,7 +338,7 @@ local function ScanGroup()
 end
 
 local function ScanGuild()
-	if not cfg().senderLevel then return end
+	if not cfg().showLevel then return end
 	if not (IsInGuild and IsInGuild()) or type(GetNumGuildMembers) ~= "function" or type(GetGuildRosterInfo) ~= "function" then return end
 	local n = GetNumGuildMembers()
 	if type(n) ~= "number" then return end
@@ -340,7 +349,7 @@ local function ScanGuild()
 end
 
 local function ScanFriends()
-	if not cfg().senderLevel then return end
+	if not cfg().showLevel then return end
 	if not (C_FriendList and C_FriendList.GetNumFriends) then return end
 	local n = C_FriendList.GetNumFriends()
 	if type(n) ~= "number" then return end
@@ -483,7 +492,7 @@ local function OnAddMessage(f, msg, r, g, b, id, accessID, typeID, event, eventA
 	-- find this exact line: by Blizzard's per-message event table when there is one, otherwise by
 	-- its (readable) text. Secret entries are never compared.
 	local predicate
-	if type(eventArgs) == "table" then
+	if ns.istable(eventArgs) then
 		predicate = function(_, _, _, _, ...)
 			local v = select(5, ...)
 			return not issecret(v) and v == eventArgs
@@ -591,12 +600,27 @@ end
 -- Copy window
 ---------------------------------------------------------------------------
 local function Plain(s)
+	-- Strip protected |K...|k tokens (BNet names / LFG titles) first: WoW's EditBox:SetText() silently blanks the entire box if any |K token is present.
+	s = s:gsub("|K.-|k", "[hidden]")
 	s = s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|cn[^:]*:", ""):gsub("|r", "")
 	s = s:gsub("|H.-|h(.-)|h", "%1")
 	s = s:gsub("|T.-|t", ""):gsub("|A.-|a", "")
+	s = s:gsub("|n", "\n"):gsub("|[Kk]", ""):gsub("||", "|")
 	return s
 end
 CH.Plain = Plain
+
+local function SavedCopyLines(f)
+	local id = CH.TabKey(f)
+	local saved = id and Store().lines[id]
+	if type(saved) ~= "table" or #saved == 0 then return nil end
+	local out = {}
+	for i = 1, #saved do
+		local m = saved[i] and saved[i].m
+		if type(m) == "string" and not issecret(m) then out[#out + 1] = Plain(m) end
+	end
+	return #out > 0 and out or nil
+end
 
 function CH.CopyText(f)
 	if not IsFrame(f) then return "" end
@@ -604,15 +628,8 @@ function CH.CopyText(f)
 	local okN, n = pcall(f.GetNumMessages, f)
 	if not okN or issecret(n) or type(n) ~= "number" then
 		-- When the game hides message count in restricted content, fall back to our recorded lines.
-		local id = CH.TabKey(f)
-		local saved = id and Store().lines[id]
-		if type(saved) == "table" and #saved > 0 then
-			for i = #saved, 1, -1 do
-				local m = saved[i] and saved[i].m
-				if type(m) == "string" and not issecret(m) then lines[#lines + 1] = Plain(m) end
-			end
-			return table.concat(lines, "\n")
-		end
+		local saved = SavedCopyLines(f)
+		if saved then return table.concat(saved, "\n") end
 		return "(chat lines are hidden by the game during restricted content)"
 	end
 	for i = 1, n do
@@ -622,6 +639,10 @@ function CH.CopyText(f)
 		elseif type(msg) == "string" then
 			lines[#lines + 1] = Plain(msg)
 		end
+	end
+	if #lines == 0 then
+		local saved = SavedCopyLines(f)
+		if saved then return table.concat(saved, "\n") end
 	end
 	return table.concat(lines, "\n")
 end
@@ -673,14 +694,16 @@ local function CopyWindow()
 	eb:SetMultiLine(true)
 	eb:SetAutoFocus(false)
 	ns.SetFont(eb, 13)
+	eb:SetTextColor(1, 1, 1, 1)
 	eb:SetWidth(610)
+	eb:SetHeight(350)
 	eb:SetTextInsets(6, 6, 6, 6)
 	eb:SetScript("OnEscapePressed", function() p:Hide() end)
 	eb:SetScript("OnTextChanged", function(self, user) if user then self:SetText(p.text or "") end end)
 	sf:SetScrollChild(eb)
 	sf:EnableMouseWheel(true)
 	sf:SetScript("OnMouseWheel", function(self, d)
-		self:SetVerticalScroll(math.max(0, math.min(self:GetVerticalScrollRange(), self:GetVerticalScroll() - d * 40)))
+		self:SetVerticalScroll(math.max(0, math.min(self:GetVerticalScrollRange() or 0, (self:GetVerticalScroll() or 0) - d * 40)))
 	end)
 	sf:SetScript("OnMouseDown", function() eb:SetFocus() end)
 	p.eb, p.sf = eb, sf
@@ -691,20 +714,27 @@ end
 -- Any text you may want out of the game, in the same window
 function CH.ShowText(title, text)
 	local p = CopyWindow()
+	local safe = type(text) == "string" and text:gsub("|K.-|k", "[hidden]"):gsub("|[Kk]", "") or ""
 	p.title:SetText(title)
-	p.text = text
-	p.eb:SetText(text)
-	p.sf:SetVerticalScroll(0)
+	p.text = safe
+	ns.SetFont(p.eb, 13)
+	p.eb:SetTextColor(1, 1, 1, 1)
 	p:Show()
+	p.eb:SetText(safe)
+	if p.sf.UpdateScrollChildRect then p.sf:UpdateScrollChildRect() end
+	p.sf:SetVerticalScroll(0)
 	p.eb:SetFocus()
 	return p
 end
 
 function CH.ShowCopy(f)
-	local p = CH.ShowText("Copy chat", CH.CopyText(f or SELECTED_CHAT_FRAME or DEFAULT_CHAT_FRAME))
+	local text = CH.CopyText(f or SELECTED_CHAT_FRAME or DEFAULT_CHAT_FRAME)
+	if text == "" then text = "(no chat messages to copy)" end
+	local p = CH.ShowText("Copy chat", text)
 	-- start at the newest line
 	C_Timer.After(0, function()
-		if p.sf.GetVerticalScrollRange then p.sf:SetVerticalScroll(p.sf:GetVerticalScrollRange() or 0) end
+		if p.sf.UpdateScrollChildRect then p.sf:UpdateScrollChildRect() end
+		if p.sf.GetVerticalScrollRange then p.sf:SetVerticalScroll(math.max(0, p.sf:GetVerticalScrollRange() or 0)) end
 	end)
 end
 
@@ -873,22 +903,28 @@ local function Skin(f)
 			end
 		end
 
-		-- input box: flat, same font
-		local eb = f.editBox or Part(f, "EditBox")
-		if eb and not InCombatLockdown() then
-			o.edit = eb
-			for _, key in ipairs(EDIT_TEXTURES) do HideRegion(Part(eb, key)) end
-			local ebg = CreateFrame("Frame", nil, eb)
-			ebg:SetPoint("TOPLEFT", 4, -5)
-			ebg:SetPoint("BOTTOMRIGHT", -4, 5)
-			ebg:SetFrameLevel(math.max(0, (eb:GetFrameLevel() or 1) - 1))
-			ebg.tex = ebg:CreateTexture(nil, "BACKGROUND")
-			ebg.tex:SetAllPoints()
-			ns.CreateBackdrop(ebg, 0)
-			o.editBg = ebg
-		end
-
 		f:HookScript("OnShow", function() flashing[f] = nil end)
+	end
+
+	-- input box: flat, same font (if opened in combat, defer editbox skinning to OOC)
+	if not o.editBg then
+		local eb = f.editBox or Part(f, "EditBox")
+		if eb then
+			if InCombatLockdown() then
+				ns:RunOOC("chatEditBox_" .. (f:GetName() or tostring(f)), function() Skin(f) end)
+			else
+				o.edit = eb
+				for _, key in ipairs(EDIT_TEXTURES) do HideRegion(Part(eb, key)) end
+				local ebg = CreateFrame("Frame", nil, eb)
+				ebg:SetPoint("TOPLEFT", 4, -5)
+				ebg:SetPoint("BOTTOMRIGHT", -4, 5)
+				ebg:SetFrameLevel(math.max(0, (eb:GetFrameLevel() or 1) - 1))
+				ebg.tex = ebg:CreateTexture(nil, "BACKGROUND")
+				ebg.tex:SetAllPoints()
+				ns.CreateBackdrop(ebg, 0)
+				o.editBg = ebg
+			end
+		end
 	end
 
 	local bc = c.bgColor
@@ -1045,7 +1081,7 @@ end
 ---------------------------------------------------------------------------
 -- Visibility: hide-until-mouseover, selected tab, flashing
 ---------------------------------------------------------------------------
-local lastFocus = {}
+local lastFocus = setmetatable({}, { __mode = "k" })
 
 -- the last answer we could read stands in for a hidden one, so chat doesn't fade as you type
 local function Focused(eb)
@@ -1061,10 +1097,12 @@ local function Hovered(f)
 	-- values inside dungeons, raids and PvP matches.
 	if o and o.copy and Known(o.copy:IsMouseOver(), false) then return true end
 	if o and o.bg and Known(o.bg:IsMouseOver(30, -4, -4, 4), false) then return true end
-	local box = Part(f, "Background") or f
+	local box = (o and o.box) or Part(f, "Background") or f
+	if o and not o.box then o.box = box end
 	if Known(box:IsMouseOver(30, -4, -4, 4), false) then return true end
 	if o and o.tab and Known(o.tab:IsMouseOver(), false) then return true end
-	local eb = f.editBox or Part(f, "EditBox")
+	local eb = f.editBox or (o and o.editBox) or Part(f, "EditBox")
+	if o and not o.editBox and eb then o.editBox = eb end
 	if eb and eb.HasFocus and Focused(eb) then return true end
 	if f.IsSelectingText and Known(f:IsSelectingText(), false) then return true end
 	return false
@@ -1078,17 +1116,27 @@ local function SetAlphaTo(frame, a)
 	if issecret(cur) or cur ~= a then frame:SetAlpha(a) end
 end
 
+local hoveredCache = {}
 local function Tick()
 	local c = cfg()
 	local now = GetTime()
 	local frames = FillChatFrames(tickFrames, tickSeen)
+	wipe(hoveredCache)
+	local function IsHovered(f)
+		local v = hoveredCache[f]
+		if v == nil then
+			v = Hovered(f)
+			hoveredCache[f] = v
+		end
+		return v
+	end
 	-- docked windows share one dock, so they fade together
 	local dockShown = not c.mouseover
 	if c.mouseover then
 		if GeneralDockManager and Known(GeneralDockManager:IsMouseOver(), false) then dockShown = true end
 		for i = 1, #frames do
 			local f = frames[i]
-			if f.isDocked and (Hovered(f) or (showUntil[f] and showUntil[f] > now)) then dockShown = true end
+			if f.isDocked and (IsHovered(f) or (showUntil[f] and showUntil[f] > now)) then dockShown = true end
 		end
 		if rawget(_G, "MOVING_CHATFRAME") or ns.unlocked then dockShown = true end
 	end
@@ -1099,7 +1147,7 @@ local function Tick()
 		local shown = not c.mouseover
 		if c.mouseover then
 			if f.isDocked then shown = dockShown
-			else shown = Hovered(f) or (showUntil[f] and showUntil[f] > now) or false end
+			else shown = IsHovered(f) or (showUntil[f] and showUntil[f] > now) or false end
 		end
 		local a = shown and 1 or (c.fadeAlpha or 0)
 		SetAlphaTo(f, a)
@@ -1107,7 +1155,7 @@ local function Tick()
 		if o then
 			local selDefault = (not issecret(SELECTED_CHAT_FRAME) and f == SELECTED_CHAT_FRAME) or false
 			local selected = Known(f:IsShown(), selDefault)
-			local wantCopy = (c.copyButton and shown and selected and Hovered(f)) and true or false
+			local wantCopy = (c.copyButton and shown and selected and IsHovered(f)) and true or false
 			if o._copyShown ~= wantCopy then
 				o._copyShown = wantCopy
 				o.copy:SetShown(wantCopy)
@@ -1296,7 +1344,7 @@ function CH:Refresh()
 	ApplyCVars()
 	ApplyClassColors()
 	CH.SetupAll()
-	if cfg().senderLevel then ScanGroup(); ScanGuild(); ScanFriends() end
+	if cfg().showLevel then ScanGroup(); ScanGuild(); ScanFriends() end
 	Tick()
 end
 

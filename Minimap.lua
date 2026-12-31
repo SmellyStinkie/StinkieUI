@@ -5,6 +5,7 @@ local _, ns = ...
 
 local MM = {}
 ns.MinimapSkin = MM
+local issecret = ns.issecret
 
 local function cfg() return ns.db.minimap end
 
@@ -182,6 +183,7 @@ end
 -- The bar behind the zone name. Up to 12.1.5 retail put BorderTop on the cluster; 12.1.7 moved it
 -- onto ZoneTextButton. WoW Forever draws it on ZoneTextButton.StateTexture and relights AddTexture
 -- on hover, so that's put back after each update.
+local headerHooked = setmetatable({}, { __mode = "k" })
 function MM.ApplyHeaderArt()
 	local cluster = MinimapCluster
 	if not cluster then return end
@@ -191,8 +193,8 @@ function MM.ApplyHeaderArt()
 	if border then border:SetAlpha(alpha) end
 	if not (zone and zone.StateTexture) then return end
 	zone.StateTexture:SetAlpha(alpha)
-	if zone.OnButtonStateChanged and not zone.SUIHeaderHook then
-		zone.SUIHeaderHook = true
+	if zone.OnButtonStateChanged and not headerHooked[zone] then
+		headerHooked[zone] = true
 		hooksecurefunc(zone, "OnButtonStateChanged", function(self)
 			if cfg().hideHeaderArt and self.AddTexture then self.AddTexture:SetAlpha(0) end
 		end)
@@ -266,7 +268,7 @@ local COORD_POINTS = {
 function MM.SyncCoordsVisibility()
 	local coords = MinimapCluster and MinimapCluster.MinimapContainer and MinimapCluster.MinimapContainer.PlayerCoords
 	if not coords then return end
-	local show = Minimap and Minimap:IsShown() and (cfg().coords ~= false)
+	local show = (not MM.hiddenByRule) and Minimap and Minimap:IsShown() and (cfg().coords ~= false)
 	coords:SetAlpha(show and 1 or 0)
 end
 
@@ -313,17 +315,20 @@ local SKIP_NAMES = {
 function MM.IsCollectable(child)
 	if not child or child == MM.edge or child == MM.tray or child == MM.trayToggle then return false end
 	if child == (Minimap and Minimap.ZoomIn) or child == (Minimap and Minimap.ZoomOut) then return false end
+	if child.IsForbidden and child:IsForbidden() then return false end
 	if child.IsProtected and child:IsProtected() then return false end
 	local name = child.GetName and child:GetName()
-	if not name or SKIP_NAMES[name] then return false end
+	if not name or issecret(name) or SKIP_NAMES[name] then return false end
 	if name:find("^LibDBIcon10_") then return true end
 	if name:find("^Minimap") or name:find("^MiniMap") or name:find("^TimeManager") then return false end
 	if not (child.GetObjectType and child:GetObjectType() == "Button") then return false end
-	if child.IsShown and not child:IsShown() then return false end
+	local shown = child.IsShown and child:IsShown()
+	if issecret(shown) or not shown then return false end
 	local clickable = child.HasScript and (child:HasScript("OnClick") or child:HasScript("OnMouseUp"))
 	if not clickable then return false end
 	local w = child.GetWidth and child:GetWidth() or 0
 	local h = child.GetHeight and child:GetHeight() or 0
+	if issecret(w) or issecret(h) then return false end
 	return w >= 16 and w <= 48 and h >= 16 and h <= 48
 end
 
@@ -472,7 +477,26 @@ function MM:UpdateVisibility()
 	local hide = (c.hideArena and t == "arena") or (c.hidePvP and t == "pvp") or (c.hideMPlus and mplus)
 		or (c.hideRaid and t == "raid")
 	if ns.unlocked then hide = false end
-	ns:RunOOC(function() MinimapCluster:SetShown(not hide) end)
+	-- Keep MinimapCluster shown (alpha + mouse) to avoid Edit Mode taint, while hiding the inner
+	-- Minimap widget itself so its native 3D player arrow, pings, and quest blobs disappear too.
+	MinimapCluster:SetAlpha(hide and 0 or 1)
+	ns:RunOOC("minimapVis", function()
+		if MinimapCluster.EnableMouse then MinimapCluster:EnableMouse(not hide) end
+		if Minimap then
+			if Minimap.EnableMouse then Minimap:EnableMouse(not hide) end
+			if hide then
+				if Minimap:IsShown() then
+					MM.hiddenByRule = true
+					Minimap:Hide()
+				end
+			elseif MM.hiddenByRule then
+				MM.hiddenByRule = nil
+				Minimap:Show()
+			end
+		end
+		MM.SyncCoordsVisibility()
+	end)
+	MM.SyncCoordsVisibility()
 end
 
 function MM:Init()

@@ -80,11 +80,16 @@ local specMemory = {} -- fullName -> { icon, role } remembered from before the m
 
 local function MyTeam()
 	local me = UnitName("player")
-	for i = 1, (GetNumBattlefieldScores() or 0) do
-		local info = C_PvP.GetScoreInfo(i)
-		if info and info.name == me then return info.faction end
+	if readable(me) then
+		for i = 1, (GetNumBattlefieldScores() or 0) do
+			local info = C_PvP.GetScoreInfo(i)
+			if info and readable(info.name) and info.name == me and readable(info.faction) then return info.faction end
+		end
 	end
-	if GetBattlefieldArenaFaction then return GetBattlefieldArenaFaction() end
+	if GetBattlefieldArenaFaction then
+		local f = GetBattlefieldArenaFaction()
+		if readable(f) then return f end
+	end
 end
 
 -- team index 0 = Horde, 1 = Alliance
@@ -113,8 +118,14 @@ Side.__index = Side
 function Side:cfg() return ns.db[self.key] end
 
 function Side:FindRowForUnit(unit)
-	if not (UnitExists(unit) and UnitIsPlayer(unit)) then return nil end
-	if self.enemy and not UnitIsEnemy("player", unit) then return nil end
+	local exists = UnitExists(unit)
+	if not (readable(exists) and exists) then return nil end
+	local isP = UnitIsPlayer(unit)
+	if not (readable(isP) and isP) then return nil end
+	if self.enemy then
+		local isE = UnitIsEnemy("player", unit)
+		if not (readable(isE) and isE) then return nil end
+	end
 	local name, realm = UnitName(unit)
 	if readable(name) then
 		local full = (readable(realm) and realm ~= "") and (name .. "-" .. realm) or name
@@ -280,7 +291,8 @@ function Side:UpdateRowHealth(row, immediate)
 	local c = self:cfg()
 	ns.UpdateHealthBar(row, unit, immediate)
 	row.hasHealth = true
-	if UnitIsDeadOrGhost(unit) then
+	local dead = UnitIsDeadOrGhost(unit)
+	if not issecret(dead) and dead then
 		row.Health:SetStatusBarColor(0.35, 0.35, 0.35)
 		row.Status:SetText(DEAD)
 	else
@@ -289,7 +301,6 @@ function Side:UpdateRowHealth(row, immediate)
 		row.Status:SetText(c.showHealthText and ns.FormatHealth(unit, "percent") or "")
 	end
 	if c.oocIcon and row.OOCIcon and row.OOCIcon:IsShown() then
-		local dead = UnitIsDeadOrGhost(unit)
 		if not issecret(dead) and dead then row.OOCIcon:Hide() end
 	end
 end
@@ -672,12 +683,6 @@ function Side:LayoutRow(row)
 		row.SUIOrbStacks = nil
 	end
 
-	if row.DispelTint then
-		ns.ResizeDispelTint(row.DispelTint, c.width, c.height)
-	end
-	if row.DispelBorder then
-		ns.ResizeDispelTint(row.DispelBorder, c.width, c.height)
-	end
 	if row.Buffs then
 		-- beyond the carrier and stack icons when they're on the same side
 		local past = c.carrierSide == c.buffSide and (cs + c.stackSize + 5) or 0
@@ -798,12 +803,12 @@ function Side:ReadRoster()
 	wipe(self.roster)
 	if not (C_PvP and C_PvP.GetScoreInfo) then return end
 	local mine = MyTeam()
-	if mine == nil then return end
+	if not readable(mine) then return end
 	self.team = self.enemy and (1 - mine) or mine
 	for i = 1, (GetNumBattlefieldScores() or 0) do
 		local info = C_PvP.GetScoreInfo(i)
-		local isMine = info and info.faction == mine
-		if info and readable(info.name) and ((self.enemy and not isMine) or (not self.enemy and isMine)) then
+		local isMine = info and readable(info.faction) and info.faction == mine
+		if info and readable(info.faction) and readable(info.name) and ((self.enemy and not isMine) or (not self.enemy and isMine)) then
 			local entry = {
 				fullName = info.name,
 				baseName = info.name:match("^[^%-]+") or info.name,
@@ -1090,7 +1095,13 @@ end
 
 function BG:SetTestMode(on)
 	if InCombatLockdown() then
-		ns:Print("Can't toggle battleground test mode in combat.")
+		if not on and BG.testMode then
+			ns:RunOOC("bgExitTest", function()
+				if not ns.unlocked and BG.testMode then BG:SetTestMode(false) end
+			end)
+		else
+			ns:Print("Can't toggle battleground test mode in combat.")
+		end
 		return
 	end
 	BG.testMode = on or nil
@@ -1232,7 +1243,7 @@ function BG:Init()
 			end
 		elseif event == "PLAYER_TARGET_CHANGED" then
 			if E then E:TryBind("target") end
-			EachSide(function(side) side:UpdateTargetHighlight() end)
+			for i = 1, #BG.sides do BG.sides[i]:UpdateTargetHighlight() end
 		elseif event == "PLAYER_FOCUS_CHANGED" then
 			if E then E:TryBind("focus") end
 		elseif event == "UPDATE_MOUSEOVER_UNIT" then
@@ -1245,25 +1256,28 @@ function BG:Init()
 		elseif event == "UNIT_IN_RANGE_UPDATE" or event == "UNIT_DISTANCE_CHECK_UPDATE" or event == "UNIT_FLAGS" then
 			-- the game's own range-change signal (what Blizzard's raid frames use): fade at once
 			-- (payloads are secret; ApplyRange asks the game again)
-			EachSide(function(side)
+			for i = 1, #BG.sides do
+				local side = BG.sides[i]
 				local row = unit and side.rowByUnit[unit]
 				if row and row:IsShown() then
 					side:ApplyRange(row)
 					if event == "UNIT_FLAGS" and side:cfg().oocIcon then side:UpdateRowOOC(row) end
 				end
-			end)
+			end
 		elseif event == "UNIT_CLASSIFICATION_CHANGED" then
-			EachSide(function(side) side:UpdateCarriers() end)
+			for i = 1, #BG.sides do BG.sides[i]:UpdateCarriers() end
 		elseif event == "UNIT_POWER_FREQUENT" or event == "UNIT_MAXPOWER" or event == "UNIT_DISPLAYPOWER" then
-			EachSide(function(side)
+			for i = 1, #BG.sides do
+				local side = BG.sides[i]
 				local row = unit and side.rowByUnit[unit]
 				if row then side:UpdateRowPower(row) end
-			end)
+			end
 		else
-			EachSide(function(side)
+			for i = 1, #BG.sides do
+				local side = BG.sides[i]
 				local row = unit and side.rowByUnit[unit]
 				if row then side:UpdateRowHealth(row) end
-			end)
+			end
 		end
 	end)
 
@@ -1283,17 +1297,23 @@ function BG:Init()
 		end
 		if rangeElapsed >= 0.1 then
 			rangeElapsed = 0
-			EachSide(function(side)
-				for _, row in ipairs(side.rows) do
+			for si = 1, #BG.sides do
+				local side = BG.sides[si]
+				local rows = side.rows
+				for ri = 1, #rows do
+					local row = rows[ri]
 					if row:IsShown() then side:ApplyRange(row) end
 				end
-			end)
+			end
 		end
 		if elapsed < 0.25 then return end
 		elapsed = 0
-		EachSide(function(side)
+		for si = 1, #BG.sides do
+			local side = BG.sides[si]
 			local showOOC = side:cfg().oocIcon
-			for _, row in ipairs(side.rows) do
+			local rows = side.rows
+			for ri = 1, #rows do
+				local row = rows[ri]
 				if row:IsShown() and row.unit then
 					if side.enemy then
 						local u = row.unit
@@ -1307,12 +1327,12 @@ function BG:Init()
 			end
 			side:UpdateCarriers()
 			side:UpdateTargetHighlight()
-		end)
+		end
 	end))
 
 	table.insert(ns.lockCallbacks, function(unlocked)
 		if unlocked then
-			BG.testFromUnlock = not BG.testMode
+			if not BG.testMode then BG.testFromUnlock = true end
 			BG:SetTestMode(true)
 		elseif BG.testFromUnlock then
 			BG.testFromUnlock = nil

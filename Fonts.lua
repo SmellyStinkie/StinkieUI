@@ -67,7 +67,12 @@ function GF.ApplyWorldNameSize()
 		pcall(set, "WorldTextMinSize", tostring(math.floor(math.max(4, math.min(32, v)) + 0.5)))
 		GF.worldNameSizeSet = true
 	elseif GF.worldNameSizeSet then
-		pcall(set, "WorldTextMinSize", tostring(origWorldNameSize or "10"))
+		local def
+		if C_CVar and C_CVar.GetCVarDefault then
+			local ok, d = pcall(C_CVar.GetCVarDefault, "WorldTextMinSize")
+			if ok and tonumber(d) and tonumber(d) >= 4 then def = d end
+		end
+		pcall(set, "WorldTextMinSize", tostring(def or origWorldNameSize or "10"))
 		GF.worldNameSizeSet = nil
 	end
 end

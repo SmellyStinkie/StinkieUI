@@ -1,5 +1,5 @@
--- StinkieUI: class resource bar (soul shards, combo points, holy power, chi, arcane charges, essence, bear rage).
--- One flat bar with 1px separators between segments. Destruction shows partial shards.
+-- StinkieUI: class resource bar (soul shards, combo points, holy power, chi, arcane charges, essence, bear rage, DK runes).
+-- One flat bar with 1px separators between segments. Destruction shows partial shards; Death Knights get 6 live rune bars.
 -- Primary power (like Bear Rage) can be secret in combat on Midnight, so secret values go straight
 -- to StatusBar:SetMinMaxValues / SetValue and FontString:SetText without math or comparisons.
 local _, ns = ...
@@ -12,6 +12,12 @@ local PT = Enum.PowerType
 local SPEC_MAGE_ARCANE, SPEC_MONK_WINDWALKER, SPEC_WARLOCK_DESTRUCTION = 1, 3, 3
 local SPEC_SHAMAN_ELEMENTAL, SPEC_SHAMAN_ENHANCEMENT = 1, 2
 local MAELSTROM_WEAPON_SPELL, MAELSTROM_WEAPON_MAX = 344179, 10
+local NUM_RUNES = 6
+local RUNE_SPEC_COLORS = {
+	[1] = { 0.88, 0.20, 0.25 }, -- Blood
+	[2] = { 0.28, 0.72, 1.00 }, -- Frost
+	[3] = { 0.42, 0.88, 0.28 }, -- Unholy
+}
 
 -- default colors per resource (used unless a custom color is set)
 local resourceColors = {
@@ -25,6 +31,7 @@ local resourceColors = {
 	[PT.Energy] = { 1.00, 0.90, 0.20 },
 	[PT.Maelstrom] = { 0.00, 0.50, 1.00 },
 	MAELSTROM_WEAPON = { 0.00, 0.50, 1.00 },
+	RUNES = { 0.77, 0.12, 0.23 },
 }
 CP.resourceColors = resourceColors
 
@@ -53,6 +60,8 @@ local function GetResource()
 		if spec == SPEC_MAGE_ARCANE then return PT.ArcaneCharges end
 	elseif class == "EVOKER" then
 		return PT.Essence
+	elseif class == "DEATHKNIGHT" then
+		return "RUNES"
 	elseif class == "SHAMAN" then
 		local pt = UnitPowerType("player")
 		if spec == SPEC_SHAMAN_ELEMENTAL or (not issecret(pt) and PT.Maelstrom and pt == PT.Maelstrom) then
@@ -85,21 +94,133 @@ local function LayoutSeparators(bar, max)
 	end
 end
 
+local runeData = {}
+for i = 1, NUM_RUNES do runeData[i] = { frac = 1, ready = true, rem = 0 } end
+
+local function RuneColor()
+	local cfg = ns.db.classPower
+	if cfg.useCustomColor then return cfg.color end
+	local getSpec = (C_SpecializationInfo and C_SpecializationInfo.GetSpecialization) or GetSpecialization
+	local spec = getSpec and getSpec()
+	return RUNE_SPEC_COLORS[spec] or resourceColors.RUNES
+end
+
+local function LayoutRunes(bar)
+	bar.runes = bar.runes or {}
+	for i = 1, NUM_RUNES do
+		local r = bar.runes[i]
+		if not r then
+			r = CreateFrame("StatusBar", nil, bar)
+			r:SetStatusBarTexture(ns.TEXTURE)
+			r:SetMinMaxValues(0, 1)
+			r:SetFrameLevel(bar:GetFrameLevel() + 1)
+			bar.runes[i] = r
+		end
+	end
+	local w, h = bar:GetWidth() or 0, bar:GetHeight() or 0
+	if w <= 0 or h <= 0 then return end
+	local segW = w / NUM_RUNES
+	for i = 1, NUM_RUNES do
+		local r = bar.runes[i]
+		r:ClearAllPoints()
+		r:SetPoint("TOPLEFT", bar, "TOPLEFT", segW * (i - 1), 0)
+		r:SetPoint("BOTTOMRIGHT", bar, "BOTTOMLEFT", segW * i, 0)
+	end
+end
+
+local function HideRunes(bar)
+	if bar.runes then
+		for i = 1, #bar.runes do bar.runes[i]:Hide() end
+	end
+	if CP.runeDriver then CP.runeDriver:Hide() end
+end
+
+local function SortRunes(a, b)
+	if a.ready ~= b.ready then return a.ready end
+	return a.rem < b.rem
+end
+
+local function UpdateRunes(bar)
+	local cfg = ns.db.classPower
+	if bar.max ~= NUM_RUNES or bar.lastWidth ~= bar:GetWidth() then
+		bar.max = NUM_RUNES
+		bar.lastWidth = bar:GetWidth()
+		LayoutRunes(bar)
+		LayoutSeparators(bar, NUM_RUNES)
+	end
+	local now = GetTime()
+	local readyCount, anyRecharging = 0, false
+	for i = 1, NUM_RUNES do
+		local d = runeData[i]
+		local start, dur, ready
+		if GetRuneCooldown then start, dur, ready = GetRuneCooldown(i) end
+		local readyKnown = not issecret(ready)
+		if (readyKnown and ready) or (not readyKnown and (issecret(start) or issecret(dur))) then
+			d.ready, d.frac, d.rem = true, 1, 0
+			readyCount = readyCount + 1
+		elseif issecret(start) or issecret(dur) or type(start) ~= "number" or start <= 0 or type(dur) ~= "number" or dur <= 0 then
+			-- Spent rune waiting in the 3-rune recharge queue (ready == false, start == 0 or dur == 0)
+			if readyKnown and ready == false then
+				d.ready, d.frac, d.rem = false, 0, math.huge
+			else
+				d.ready, d.frac, d.rem = true, 1, 0
+				readyCount = readyCount + 1
+			end
+		else
+			local elapsed = now - start
+			if elapsed >= dur then
+				d.ready, d.frac, d.rem = true, 1, 0
+				readyCount = readyCount + 1
+			else
+				d.ready = false
+				d.frac = math.max(0, math.min(1, elapsed / dur))
+				d.rem = dur - elapsed
+				anyRecharging = true
+			end
+		end
+	end
+	table.sort(runeData, SortRunes)
+	local col = RuneColor()
+	bar:SetMinMaxValues(0, 1)
+	bar:SetValue(0)
+	for i = 1, NUM_RUNES do
+		local r = bar.runes[i]
+		local d = runeData[i]
+		if d.ready then
+			r:SetStatusBarColor(col[1], col[2], col[3], 1)
+		else
+			r:SetStatusBarColor(col[1] * 0.45, col[2] * 0.45, col[3] * 0.45, 0.85)
+		end
+		r:SetValue(d.frac)
+		r:Show()
+	end
+	bar.Text:SetText(readyCount)
+	bar.Text:SetShown(cfg.showText)
+	bar:Show()
+	if CP.runeDriver then CP.runeDriver:SetShown(anyRecharging) end
+end
+
 function CP:Update()
 	local bar = CP.bar
 	if not bar then return end
 	local cfg = ns.db.classPower
 	if not cfg.enabled or not CP.powerType then
+		HideRunes(bar)
 		bar:Hide()
 		return
 	end
 	local pt = CP.powerType
+	if pt == "RUNES" then
+		UpdateRunes(bar)
+		return
+	end
+	HideRunes(bar)
 	local max, secretMax, cur
 	if pt == "MAELSTROM_WEAPON" then
 		max, secretMax, cur = MAELSTROM_WEAPON_MAX, false, 0
 		if C_UnitAuras and C_UnitAuras.GetPlayerAuraBySpellID then
 			local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, MAELSTROM_WEAPON_SPELL)
-			if ok and type(aura) == "table" and aura.applications ~= nil then
+			if ok and ns.istable(aura) and aura.applications ~= nil then
 				cur = aura.applications
 			end
 		end
@@ -152,13 +273,23 @@ end
 function CP:UpdateResource()
 	CP.powerType, CP.fractional = GetResource()
 	local cfg = ns.db.classPower
-	local c = (cfg.useCustomColor or not resourceColors[CP.powerType]) and cfg.color or resourceColors[CP.powerType]
+	local c
+	if CP.powerType == "RUNES" then
+		c = RuneColor()
+	else
+		c = (cfg.useCustomColor or not resourceColors[CP.powerType]) and cfg.color or resourceColors[CP.powerType]
+	end
 	if CP.bar then
 		CP.bar:SetStatusBarColor(c[1], c[2], c[3])
 		if CP.powerType == "MAELSTROM_WEAPON" then
 			CP.bar:RegisterUnitEvent("UNIT_AURA", "player")
 		else
 			CP.bar:UnregisterEvent("UNIT_AURA")
+		end
+		if CP.powerType == "RUNES" then
+			CP.bar:RegisterEvent("RUNE_POWER_UPDATE")
+		else
+			CP.bar:UnregisterEvent("RUNE_POWER_UPDATE")
 		end
 	end
 	CP:Update()
@@ -178,10 +309,22 @@ function CP:Init()
 	bar.Text:SetPoint("CENTER")
 	bar:SetScript("OnSizeChanged", function(self)
 		self.lastWidth = nil
+		if CP.powerType == "RUNES" then
+			LayoutRunes(self)
+			if self:IsShown() then UpdateRunes(self) end
+		end
 		if self.max then LayoutSeparators(self, self.max) end
 	end)
 	bar:Hide()
 	CP.bar = bar
+
+	-- Animates recharging DK runes smoothly; sleeps (hidden, 0 CPU) whenever all 6 runes are ready.
+	local runeDriver = CreateFrame("Frame")
+	runeDriver:Hide()
+	runeDriver:SetScript("OnUpdate", ns.Timed("Class runes", function()
+		if CP.powerType == "RUNES" and bar:IsShown() then UpdateRunes(bar) else runeDriver:Hide() end
+	end))
+	CP.runeDriver = runeDriver
 
 	ns:RegisterMover("classPower", bar, "Class Resource",
 		function() return ns.db.classPower.point end,
@@ -198,8 +341,10 @@ function CP:Init()
 	bar:RegisterEvent("PLAYER_ENTERING_WORLD")
 	bar:RegisterEvent("SPELLS_CHANGED")
 	bar:SetScript("OnEvent", function(_, event)
+		if ns.unlocked then return end
 		if event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" or event == "UNIT_MAXPOWER"
-			or event == "PLAYER_TARGET_CHANGED" or event == "COMBO_TARGET_CHANGED" or event == "UNIT_AURA" then
+			or event == "PLAYER_TARGET_CHANGED" or event == "COMBO_TARGET_CHANGED" or event == "UNIT_AURA"
+			or event == "RUNE_POWER_UPDATE" then
 			CP:Update()
 		else
 			CP:UpdateResource()
@@ -208,6 +353,7 @@ function CP:Init()
 	-- a preview so it can be positioned on any character
 	table.insert(ns.lockCallbacks, function(unlocked)
 		if unlocked and ns.db.classPower.enabled then
+			HideRunes(bar)
 			bar:SetMinMaxValues(0, 5)
 			bar:SetValue(2.4)
 			LayoutSeparators(bar, 5)

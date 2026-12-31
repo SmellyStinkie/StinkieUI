@@ -852,6 +852,7 @@ end
 -- layout and straight away, so nothing is drawn in between.
 function QL.Place()
 	if QL.placing then return end -- our own background anchor, below
+	if InCombatLockdown() then QL.dirty = true; return end
 	local t, list = Tracker(), QL.list
 	if not (t and list and t.modules) then return end
 	local spacing = t.moduleSpacing or 0
@@ -912,7 +913,8 @@ function QL.Setup()
 	hooksecurefunc(t, "Update", place)
 	if t.NineSlice then hooksecurefunc(t.NineSlice, "SetPoint", place) end
 	for _, event in ipairs({ "QUEST_LOG_UPDATE", "QUEST_WATCH_LIST_CHANGED", "QUEST_AUTOCOMPLETE", "QUEST_TURNED_IN",
-		"QUEST_REMOVED", "SUPER_TRACKING_CHANGED", "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA" }) do
+		"QUEST_REMOVED", "SUPER_TRACKING_CHANGED", "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA",
+		"CHALLENGE_MODE_START", "CHALLENGE_MODE_COMPLETED", "CHALLENGE_MODE_RESET" }) do
 		ns:On(event, QL.Schedule)
 	end
 	ns:On("BAG_UPDATE_COOLDOWN", function()

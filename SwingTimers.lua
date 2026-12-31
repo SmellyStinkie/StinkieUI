@@ -5,6 +5,10 @@ local _, ns = ...
 
 local ST = {}
 ns.SwingTimers = ST
+local issecret = ns.issecret
+local skinned = setmetatable({}, { __mode = "k" })
+local watched = setmetatable({}, { __mode = "k" })
+function ST.IsSkinned(f) return skinned[f] and true or false end
 
 ST.BARS = {
 	{ "SwingTimerMainHandFrame", "mainColor" },
@@ -17,7 +21,9 @@ local function cfg() return ns.db.swingTimers end
 -- Blizzard turns the text white or red whenever range changes. Red stays (out of range); white
 -- becomes our color.
 local function ColorText(f)
-	if f:IsOutOfRange() then return end
+	if not (cfg() and cfg().enabled and f and f.StatusBar) then return end
+	local ok, oor = pcall(f.IsOutOfRange, f)
+	if ok and not issecret(oor) and oor then return end
 	local c = cfg().textStyle.color
 	local bar = f.StatusBar
 	bar.TypeLabel:SetTextColor(c[1], c[2], c[3])
@@ -30,22 +36,24 @@ local function FirstSkin(f)
 	local col = ns.db.colors.background
 	f.Background:SetColorTexture(col[1], col[2], col[3], col[4])
 	f.Border:SetColorTexture(0, 0, 0, 0)
-	ns.CreateBackdrop(f, 0)
+	ns.IconBorder(f)
 	f.StatusBar.TypeLabelShadow:SetAlpha(0)
 	f.StatusBar.Pip:SetColorTexture(1, 1, 1, 0.9)
-	hooksecurefunc(f, "ApplyRangePresentation", ColorText)
+	hooksecurefunc(f, "ApplyRangePresentation", function(self)
+		local ok, err = pcall(ColorText, self)
+		if not ok then ns.Error(err) end
+	end)
 end
 
 local function Skin(f, colorKey)
 	if not (f and f.StatusBar) then return end
-	if not f.SUISwingSkin then
-		f.SUISwingSkin = true
+	if not skinned[f] then
+		skinned[f] = true
 		FirstSkin(f)
 	end
 	local c = cfg()
 	local bar = f.StatusBar
 	local px = ns.Pixel(f)
-	ns.UpdateBackdrop(f)
 	bar:ClearAllPoints()
 	bar:SetPoint("TOPLEFT", f, "TOPLEFT", px, -px)
 	bar:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -px, px)
@@ -75,12 +83,15 @@ local function IsActive(f)
 end
 
 local function UpdateIdle(f)
-	f:SetAlpha((cfg().hideIdle and not IsActive(f)) and 0 or 1)
+	local ok, err = pcall(function()
+		f:SetAlpha((cfg().hideIdle and not IsActive(f)) and 0 or 1)
+	end)
+	if not ok then ns.Error(err) end
 end
 
 local function Watch(f)
-	if f.SUISwingWatch then return end
-	f.SUISwingWatch = true
+	if watched[f] then return end
+	watched[f] = true
 	hooksecurefunc(f, "ResetSwingTimer", UpdateIdle)
 	hooksecurefunc(f, "ClearSwingTimer", UpdateIdle)
 	hooksecurefunc(f, "SetIsInEditMode", UpdateIdle)

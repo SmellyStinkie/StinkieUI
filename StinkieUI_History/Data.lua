@@ -273,6 +273,28 @@ function D.ModeOf(bracket)
 end
 
 local ROLE_FROM_FLAG = { [1] = "TANK", [2] = "DAMAGER", [4] = "HEALER", [8] = "DAMAGER" }
+local uniqueSpecCache = {}
+function D.UniqueSpecForClassRole(classID, roleFlag)
+	local wantRole = roleFlag and ROLE_FROM_FLAG[roleFlag]
+	if not (classID and classID > 0 and wantRole) then return nil end
+	local key = classID .. ":" .. wantRole
+	if uniqueSpecCache[key] ~= nil then return uniqueSpecCache[key] or nil end
+	local found, count = false, 0
+	local getNum = C_SpecializationInfo and C_SpecializationInfo.GetNumSpecializationsForClassID
+	if getNum and GetSpecializationInfoForClassID then
+		local n = getNum(classID) or 0
+		for i = 1, n do
+			local id, _, _, _, role = GetSpecializationInfoForClassID(classID, i)
+			if id and role == wantRole then
+				count = count + 1
+				found = id
+			end
+		end
+	end
+	uniqueSpecCache[key] = (count == 1) and found or false
+	return uniqueSpecCache[key] or nil
+end
+
 function D.RoleOfSpec(specID, roleFlag)
 	if specID and specID ~= 0 and GetSpecializationInfoByID then
 		local ok, _, _, _, _, role = pcall(GetSpecializationInfoByID, specID)
@@ -294,7 +316,7 @@ function D.Summarize(m, index)
 		pveDeaths = m.pveDeaths, affixes = m.affixes, groupSize = #(m.players or {}),
 		dmg = me and me.dmg, heal = me and me.heal, kb = me and me.kb, deaths = me and me.deaths, hk = me and me.hk,
 		int = me and me.int, disp = me and me.disp, dtak = me and me.dtak,
-		enemySpecs = {}, enemyClasses = {}, enemies = {}, allies = {}, allySpecs = {}, names = {},
+		enemySpecs = {}, enemyClasses = {}, enemies = {}, allies = {}, allySpecs = {}, allyClasses = {}, names = {},
 	}
 	if not me then return s end
 	local shuffle = m.bracket == "shuffle" or m.bracket == "shuffle-u"
@@ -309,7 +331,10 @@ function D.Summarize(m, index)
 				if p.name then s.enemies[#s.enemies + 1] = p.name end
 			else
 				if p.name then s.allies[#s.allies + 1] = p.name end
-				s.allySpecs[#s.allySpecs + 1] = p.spec or 0
+				local sp = p.spec
+				if (not sp or sp == 0) and pve then sp = D.UniqueSpecForClassRole(p.class, p.role) end
+				s.allySpecs[#s.allySpecs + 1] = sp or 0
+				s.allyClasses[#s.allyClasses + 1] = p.class or 0
 			end
 		end
 		if (pve or p.team == me.team) and p.dmg then teamDmg[#teamDmg + 1] = p.dmg end
@@ -384,6 +409,18 @@ function D.Summarize(m, index)
 	local specs = {}
 	for i, v in ipairs(s.enemySpecs) do specs[i] = v end
 	s.enemyComp = SortedKey(specs)
+	if #s.allySpecs > 0 then
+		local ally = {}
+		for i, v in ipairs(s.allySpecs) do
+			if v and v > 0 then
+				ally[#ally + 1] = v
+			else
+				local cid = s.allyClasses[i]
+				if cid and cid > 0 then ally[#ally + 1] = -cid end
+			end
+		end
+		if #ally > 0 then s.allyComp = SortedKey(ally) end
+	end
 	-- the side you fought on, in battlegrounds and Blitz (scoreboard team 0 = Horde, 1 = Alliance)
 	if D.BG_BRACKETS[m.bracket] and (me.team == 0 or me.team == 1) then s.side = me.team == 0 and "Horde" or "Alliance" end
 	table.sort(teamDmg, function(a, b) return a > b end)
@@ -432,7 +469,6 @@ end
 function D.Release()
 	D.summaries = nil
 	D.summarySeq = (D.summarySeq or 0) + 1
-	collectgarbage("collect")
 end
 
 -- Rolling 24-hour session snapshot for the given mode's summaries.
@@ -668,8 +704,15 @@ D.GROUP_BY = {
 	mapFaction = function(s) return s.side and ((s.map or "?") .. " - " .. s.side) or nil end,
 	allyComp = function(s)
 		local specs = {}
-		for i, v in ipairs(s.allySpecs) do specs[i] = v end
-		if s.spec then specs[#specs + 1] = s.spec end
+		for i, v in ipairs(s.allySpecs) do
+			if v and v > 0 then
+				specs[#specs + 1] = v
+			else
+				local cid = s.allyClasses and s.allyClasses[i]
+				if cid and cid > 0 then specs[#specs + 1] = -cid end
+			end
+		end
+		if s.spec and s.spec > 0 then specs[#specs + 1] = s.spec end
 		return #specs > 0 and SortedKey(specs) or nil
 	end,
 	hour = function(s) return tonumber(date("%H", s.t)) end,
@@ -1051,7 +1094,7 @@ function D.MatchSummaryText(m, specName, heroName)
 			if p.int and p.int > 0 then extras = extras .. " Int:" .. p.int end
 			if p.disp and p.disp > 0 then extras = extras .. " Disp:" .. p.disp end
 			lines[#lines + 1] = string.format("%s%-20s %-14s Dmg:%-7s Heal:%-7s KB:%-2d D:%-2d%s",
-				mark, (p.name or "?"):match("^([^-]+)"), specName(p.spec), shortNum(p.dmg), shortNum(p.heal), p.kb or 0, p.deaths or 0, extras)
+				mark, (p.name or "?"):match("^([^-]+)") or "?", specName(p.spec), shortNum(p.dmg), shortNum(p.heal), p.kb or 0, p.deaths or 0, extras)
 		end
 	end
 	if shuffle or not me then

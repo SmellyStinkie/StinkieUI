@@ -136,16 +136,28 @@ function ns.SetBorderColor(frame, r, g, b, a)
 	if not holder then return end
 	local th = ns.Theme and ns.Theme() or nil
 	local isDefaultReset = (not issecret(r) and not issecret(g) and not issecret(b) and r == 0 and g == 0 and b == 0)
+	local alpha = a or 1
 	if th and th.borderStyle ~= "flat" and isDefaultReset then
 		holder.customColor = nil
 		local bc = th.borderColor or { 0.82, 0.66, 0.30, 0.98 }
-		r, g, b, a = bc[1], bc[2], bc[3], bc[4] or 1
+		r, g, b, alpha = bc[1], bc[2], bc[3], bc[4] or 1
 	else
-		holder.customColor = { r, g, b, a or 1 }
+		local cc = holder.customColor
+		if cc then
+			cc[1], cc[2], cc[3], cc[4] = r, g, b, alpha
+		else
+			holder.customColor = { r, g, b, alpha }
+		end
 	end
-	for i = 1, 4 do holder.edges[i]:SetColorTexture(r, g, b, a or 1) end
+	if not (issecret(r) or issecret(g) or issecret(b) or issecret(alpha)) then
+		if holder._cr == r and holder._cg == g and holder._cb == b and holder._ca == alpha then return end
+		holder._cr, holder._cg, holder._cb, holder._ca = r, g, b, alpha
+	else
+		holder._cr = nil
+	end
+	for i = 1, 4 do holder.edges[i]:SetColorTexture(r, g, b, alpha) end
 	if holder.backdrop and holder.backdrop.SetBackdropBorderColor then
-		pcall(holder.backdrop.SetBackdropBorderColor, holder.backdrop, r, g, b, a or 1)
+		pcall(holder.backdrop.SetBackdropBorderColor, holder.backdrop, r, g, b, alpha)
 	end
 end
 
@@ -285,18 +297,25 @@ function ns.GetUnitClassColor(unit)
 end
 
 function ns.GetHealthColor(unit, forceClass)
-	if not UnitIsConnected(unit) then return grey end
-	if UnitIsPlayer(unit) or UnitInPartyIsAI(unit) then
-		if forceClass or ns.db.classColorHealth then
+	local conn = UnitIsConnected(unit)
+	if not issecret(conn) and not conn then return grey end
+	local isPlayer = UnitIsPlayer(unit)
+	local isAI = UnitInPartyIsAI and UnitInPartyIsAI(unit)
+	if (not issecret(isPlayer) and isPlayer) or (not issecret(isAI) and isAI) then
+		local useClass
+		if forceClass ~= nil then useClass = forceClass else useClass = ns.db.classColorHealth end
+		if useClass then
 			return ns.GetUnitClassColor(unit)
 		end
 		local c = ns.db.colors.health
 		customHealthColor:SetRGB(c[1], c[2], c[3])
 		return customHealthColor
 	end
-	if not UnitPlayerControlled(unit) and UnitIsTapDenied(unit) then return grey end
+	local pc = UnitPlayerControlled(unit)
+	local tap = UnitIsTapDenied(unit)
+	if (not issecret(pc) and not pc) and (not issecret(tap) and tap) then return grey end
 	local reaction = UnitReaction(unit, "player")
-	return reaction and reactionColors[reaction] or grey
+	return (not issecret(reaction) and reaction) and reactionColors[reaction] or grey
 end
 
 function ns.GetPowerColor(unit)
@@ -409,8 +428,10 @@ end
 
 function ns.FormatHealth(unit, mode, precision)
 	if mode == "none" then return "" end
-	if UnitIsDeadOrGhost(unit) then return DEAD end
-	if not UnitIsConnected(unit) then return PLAYER_OFFLINE end
+	local dead = UnitIsDeadOrGhost(unit)
+	if not issecret(dead) and dead then return DEAD end
+	local conn = UnitIsConnected(unit)
+	if not issecret(conn) and not conn then return PLAYER_OFFLINE end
 	if mode == "percent" then
 		return string.format("%d%%", UnitHealthPercent(unit, true, CurveConstants.ScaleTo100))
 	elseif mode == "current" then
@@ -624,7 +645,7 @@ local function HideCloseTex(tex)
 	if not hiddenCloseTex[tex] then
 		hiddenCloseTex[tex] = true
 		hooksecurefunc(tex, "SetAlpha", function(self, a)
-			if a and a > 0 then self:SetAlpha(0) end
+			if not ns.issecret(a) and type(a) == "number" and a > 0 then self:SetAlpha(0) end
 		end)
 	end
 end

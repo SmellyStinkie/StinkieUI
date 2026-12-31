@@ -81,15 +81,15 @@ local function SkinBar(bar, color)
 	for _, key in ipairs({ "BorderLeft", "BorderRight", "BorderCenter", "BG", "Spark" }) do
 		if bar[key] then bar[key]:SetAlpha(0) end
 	end
-	if not skinned[bar] then
-		skinned[bar] = true
-		local bg = bar:CreateTexture(nil, "BACKGROUND", nil, -8)
+	local bg = skinned[bar]
+	if not bg then
+		bg = bar:CreateTexture(nil, "BACKGROUND", nil, -8)
 		bg:SetAllPoints()
 		bg:SetColorTexture(0, 0, 0, 0.6)
-		bar.SUIBg = bg
+		skinned[bar] = bg
 		ns.IconBorder(bar)
 	end
-	bar.SUIBg:Show()
+	bg:Show()
 end
 
 -- every text in a widget (and its child frames, one level down) in the Stinkie UI font
@@ -142,7 +142,7 @@ local function TextBounds(frame, b, depth, icons)
 		elseif r:IsObjectType("FontString") and r:IsVisible() then
 			local text = r:GetText()
 			local l, rt = r:GetLeft(), r:GetRight()
-			if type(text) == "string" and text ~= "" and type(l) == "number" and type(rt) == "number"
+			if type(text) == "string" and not issecret(text) and text ~= "" and type(l) == "number" and type(rt) == "number"
 				and not issecret(l) and not issecret(rt) then
 				-- a wide box with short text: only the text's own width counts, placed by its justify
 				local w = r:GetStringWidth()
@@ -357,26 +357,33 @@ function W:Apply()
 		if not arena then p.dx = nil end -- a fresh measure each arena
 		p.use = arena and W.arenaAnchor or nil
 		if p.frame then
-			if want then
-				p.active = true
-				p.frame:SetScale((arena and c[k.arena.scale]) or c[k.scale] or 1)
-				Pin(p)
-			elseif p.active then
-				-- hand it back: Blizzard re-anchors it on its next layout
-				p.active = false
-				p.frame:SetScale(1)
-				if key == "bgScore" then
-					p.busy = true
-					p.frame:ClearAllPoints()
-					p.frame:SetPoint("TOP", UIParent, "TOP", 0, -15)
-					p.busy = false
-				elseif key == "bgGhost" then
-					local top = _G.UIWidgetTopCenterContainerFrame
-					p.busy = true
-					p.frame:ClearAllPoints()
-					if top then p.frame:SetPoint("TOP", top, "BOTTOM", 0, -4) else p.frame:SetPoint("TOP", UIParent, "TOP", 0, -60) end
-					p.busy = false
+			local function applyFrame()
+				if want then
+					p.active = true
+					p.frame:SetScale((arena and c[k.arena.scale]) or c[k.scale] or 1)
+					Pin(p)
+				elseif p.active then
+					-- hand it back: Blizzard re-anchors it on its next layout
+					p.active = false
+					p.frame:SetScale(1)
+					if key == "bgScore" then
+						p.busy = true
+						p.frame:ClearAllPoints()
+						p.frame:SetPoint("TOP", UIParent, "TOP", 0, -15)
+						p.busy = false
+					elseif key == "bgGhost" then
+						local top = _G.UIWidgetTopCenterContainerFrame
+						p.busy = true
+						p.frame:ClearAllPoints()
+						if top then p.frame:SetPoint("TOP", top, "BOTTOM", 0, -4) else p.frame:SetPoint("TOP", UIParent, "TOP", 0, -60) end
+						p.busy = false
+					end
 				end
+			end
+			if InCombatLockdown() and p.frame.IsProtected and p.frame:IsProtected() then
+				ns:RunOOC("bgWidgetApply_" .. key, applyFrame)
+			else
+				applyFrame()
 			end
 		end
 	end

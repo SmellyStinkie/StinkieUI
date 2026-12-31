@@ -8,6 +8,34 @@ Party.frames = {}
 
 local issecret = ns.issecret
 
+local function InArena()
+	local _, t = IsInInstance()
+	return t == "arena"
+end
+
+function Party.MajorCDAllowed(where, instanceType)
+	local w = where or "always"
+	if w == "always" then return true end
+	local t = instanceType
+	if t == nil then _, t = IsInInstance() end
+	if w == "pvp" then return t == "arena" or t == "pvp" end
+	if w == "pvpMplus" then return t == "arena" or t == "pvp" or t == "party" end
+	if w == "mplus" then return t == "party" end
+	return true
+end
+
+function Party.MajorCDSize(cfg)
+	local s = tonumber(cfg and cfg.majorCDSize) or 0
+	return s > 0 and s or (cfg and cfg.height or 34)
+end
+
+local function MajorCDGlow(kind)
+	local AA = ns.db and ns.db.arenaAssist
+	if not AA then return { glow = "none" } end
+	local p = kind == "off" and "partyOff" or "partyDef"
+	return { glow = AA[p .. "Glow"], glowColor = AA[p .. "GlowColor"], glowThickness = AA[p .. "GlowThickness"] }
+end
+
 local function ShouldShowPower(f)
 	local mode = ns.db.party.power
 	if mode == "none" then return false end
@@ -137,7 +165,15 @@ local function PostUpdate(f)
 	local near = Party.Visible(f)
 	f.SUINear = near
 	watch(f.CCIcons, cfg.ccIcon and near)
-	watch(f.DefIcons, cfg.defensiveIcon and near)
+	local showMajor = Party.MajorCDAllowed(cfg.majorCDWhere)
+	local wantDef = cfg.defensiveIcon and true or false
+	local wantOff = cfg.offensiveIcon and true or false
+	if f.DefIcons then
+		ns.SetAuraGroupEnabled(f.DefIcons, 1, wantDef)
+		ns.SetAuraGroupEnabled(f.DefIcons, 2, wantDef)
+		ns.SetAuraGroupEnabled(f.DefIcons, 3, wantOff)
+	end
+	watch(f.DefIcons, showMajor and (wantDef or wantOff) and near)
 	watch(f.DispelIcons, cfg.dispelIcons and near)
 	watch(f.BuffIcons, cfg.buffs and near)
 	watch(f.DispelTint, cfg.dispelColor and near)
@@ -314,12 +350,18 @@ local function CreatePartyFrame(unit, index)
 		})
 	end
 	do
+		local ms = Party.MajorCDSize(cfg)
+		local perRow = math.max(1, cfg.majorCDPerRow or 4)
+		local defGlow = function() return MajorCDGlow("def") end
+		local offGlow = function() return MajorCDGlow("off") end
 		f.DefIcons = ns.CreateAuraContainer(f, {
-			{ filter = F.bigDefensive, max = 1 },
-			{ filter = F.externalDefensive, max = 1 },
+			{ filter = F.bigDefensive, max = cfg.majorCDDefMax or 2, glow = defGlow },
+			{ filter = F.externalDefensive, max = cfg.majorCDDefMax or 2, glow = defGlow },
+			{ filter = F.importantOffensive, max = cfg.majorCDOffMax or 2, glow = offGlow },
 		}, {
-			size = iconSize, spacing = 3, anchor = anchorFor(side), growthX = grow(side), growthY = "DOWN",
-			maxWidth = (iconSize + 3) * 4,
+			size = ms, spacing = 3, anchor = anchorFor(side), growthX = grow(side), growthY = "DOWN",
+			maxWidth = (ms + 3) * perRow,
+			assistCountdown = true,
 		})
 	end
 	do
@@ -333,6 +375,7 @@ local function CreatePartyFrame(unit, index)
 			maxWidth = (s + 2) * 3,
 			disableMouse = onBar, -- on the health bar they'd take the clicks meant for the player
 		})
+		f.DispelIcons:SetFrameLevel(f.TextLayer:GetFrameLevel() + 2)
 		ns.RegisterDispelContainer(f.DispelIcons, 1, true)
 	end
 	do
@@ -343,6 +386,7 @@ local function CreatePartyFrame(unit, index)
 			maxWidth = (s + 1) * cfg.buffMax,
 			disableMouse = not below, -- on the frame they'd take the clicks meant for the player
 		})
+		f.BuffIcons:SetFrameLevel(f.TextLayer:GetFrameLevel() + 2)
 	end
 	f.DispelTint = ns.CreateDispelTint(f, f.Health, cfg.width, cfg.height, cfg.dispelAlpha)
 	f.DispelBorder = ns.CreateDispelBorder(f, f, cfg.width, cfg.height, false, cfg.dispelBorderThickness, cfg.dispelGlow)
@@ -365,14 +409,6 @@ local function CreatePartyFrame(unit, index)
 		f.Castbar:SetUnit(unit)
 	end
 
-	f.rangeElapsed = 0
-	f:HookScript("OnUpdate", function(self, elapsed)
-		self.rangeElapsed = self.rangeElapsed + elapsed
-		if self.rangeElapsed > 0.25 then
-			self.rangeElapsed = 0
-			UpdateRange(self)
-		end
-	end)
 	return f
 end
 
@@ -384,7 +420,7 @@ local function LayoutPartyFrame(f, index)
 		powerHeight = cfg.powerHeight,
 		showName = true, nameAbove = false,
 		nameFormat = cfg.nameFormat, showLevel = cfg.showLevel, leaderIcon = cfg.leaderIcon,
-		healthText = cfg.healthText,
+		healthText = cfg.healthText, healthPrecision = cfg.healthPrecision,
 		nameStyle = cfg.nameStyle, healthStyle = cfg.healthStyle,
 		portrait = cfg.portrait, portraitShape = cfg.portraitShape,
 		portraitBorder = cfg.portraitBorder, portraitStyle = cfg.portraitStyle,
@@ -454,8 +490,16 @@ local function LayoutPartyFrame(f, index)
 	-- the containers' own growth follows the side too, so the side can change without a reload
 	local function anchorFor(s) return s == "LEFT" and "TOPRIGHT" or "TOPLEFT" end
 	if f.DefIcons then
-		Beside(f.DefIcons, side, gap + (cfg.trinket and (ts + gap) or 0))
+		local trinketPad = (cfg.trinket and (InArena() or f.preview)) and (ts + gap) or 0
+		local ms = Party.MajorCDSize(cfg)
+		local perRow = math.max(1, cfg.majorCDPerRow or 4)
+		Beside(f.DefIcons, side, gap + trinketPad)
 		ns.SetAuraGrowth(f.DefIcons, anchorFor(side), side, "DOWN")
+		f.DefIcons:SetFlowLayoutMaximumLineSize((ms + gap) * perRow)
+		ns.SetAuraGroupMax(f.DefIcons, 1, cfg.majorCDDefMax or 2)
+		ns.SetAuraGroupMax(f.DefIcons, 2, cfg.majorCDDefMax or 2)
+		ns.SetAuraGroupMax(f.DefIcons, 3, cfg.majorCDOffMax or 2)
+		ns.RestyleAuraButtons(f.DefIcons, true, ms, true)
 	end
 	-- crowd control on the other side
 	local cs = (cfg.ccSize and cfg.ccSize > 0) and cfg.ccSize or cfg.height
@@ -468,7 +512,8 @@ local function LayoutPartyFrame(f, index)
 		local side = cfg.dispelPosition == "SIDE"
 		-- beside the frame, or a row under it (under the castbar when there is one)
 		local rel = Party.DispelRelative(f, cfg)
-		local p, rp, x, y = Party.DispelPoint(cfg, other, gap + (cfg.ccIcon and (cs + gap) * (cfg.ccMax or 2) or 0))
+		local otherPad = (other == portraitSide) and portraitPad or 0
+		local p, rp, x, y = Party.DispelPoint(cfg, other, gap + otherPad + (cfg.ccIcon and (cs + gap) * (cfg.ccMax or 2) or 0))
 		f.DispelIcons:ClearAllPoints()
 		f.DispelIcons:SetPoint(p, rel, rp, x, y)
 		if side then
@@ -504,11 +549,6 @@ end
 ---------------------------------------------------------------------------
 -- Trinkets
 ---------------------------------------------------------------------------
-local function InArena()
-	local _, t = IsInInstance()
-	return t == "arena"
-end
-
 local DEFAULT_TRINKET = 336126 -- Gladiator's Medallion
 
 local function TrinketWanted(f)
@@ -617,6 +657,24 @@ function Party:Init()
 		Party.frames[i] = f
 	end
 
+	local rangeDriver = CreateFrame("Frame")
+	rangeDriver:Hide()
+	local rangeAcc = 0
+	rangeDriver:SetScript("OnUpdate", ns.Timed("Party range", function(_, dt)
+		rangeAcc = rangeAcc + dt
+		if rangeAcc < 0.25 then return end
+		rangeAcc = 0
+		if Party.testMode or not (Party.holder and Party.holder:IsShown()) then return end
+		for i = 1, #Party.frames do
+			local f = Party.frames[i]
+			if f:IsShown() then UpdateRange(f) end
+		end
+	end))
+	Party.rangeDriver = rangeDriver
+	holder:HookScript("OnShow", function() rangeDriver:Show() end)
+	holder:HookScript("OnHide", function() rangeDriver:Hide() end)
+	rangeDriver:SetShown(holder:IsShown())
+
 	local ev = CreateFrame("Frame")
 	for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "ARENA_PREP_OPPONENT_SPECIALIZATIONS",
 		"GROUP_ROSTER_UPDATE", "PVP_MATCH_STATE_CHANGED", "ARENA_CROWD_CONTROL_SPELL_UPDATE", "ARENA_COOLDOWNS_UPDATE",
@@ -638,13 +696,23 @@ function Party:Init()
 		elseif event == "READY_CHECK_FINISHED" then
 			Party.FinishReady()
 		else
-			if event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" or event == "GROUP_ROSTER_UPDATE" then Party:UpdateVisibility() end
+			if event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" or event == "GROUP_ROSTER_UPDATE" then
+				Party:UpdateVisibility()
+				for _, f in ipairs(Party.frames) do
+					if not f.preview then PostUpdate(f) end
+				end
+				ns:RunOOC("partyLayout", function()
+					for _, f in ipairs(Party.frames) do
+						if not f.preview then pcall(LayoutPartyFrame, f) end
+					end
+				end)
+			end
 			RequestTrinkets()
 		end
 	end)
 	table.insert(ns.lockCallbacks, function(unlocked)
 		if unlocked then
-			Party.testFromUnlock = not Party.testMode
+			if not Party.testMode then Party.testFromUnlock = true end
 			Party:SetTestMode(true)
 		elseif Party.testFromUnlock then
 			Party.testFromUnlock = nil
@@ -693,21 +761,21 @@ end
 -- party: a tank, a healer and two damage dealers; arena: you plus two teammates, both in CC
 local PREVIEW = {
 	party = {
-		{ name = "Tankie", class = "WARRIOR", hp = 0.91, def = 871, dispel = 0, tank = true },
-		{ name = "Pinkie", class = "PRIEST", hp = 0.62, healer = true, cc = 118, dispel = 2 },
-		{ name = "Minkie", class = "MAGE", hp = 0.34, cc = 853, dispel = 0, trinketCD = 74 },
-		{ name = "Winkie", class = "ROGUE", hp = 0.88, def = 31224, dispel = 1 },
-		{ name = "Dinkie", class = "SHAMAN", hp = 1.00, dispel = 0 },
+		{ name = "Tankie", class = "WARRIOR", hp = 0.91, def = 871, off = 107574, dispel = 0, tank = true },
+		{ name = "Pinkie", class = "PRIEST", hp = 0.62, healer = true, cc = 118, def = 33206, dispel = 2 },
+		{ name = "Minkie", class = "MAGE", hp = 0.34, cc = 853, off = 190319, dispel = 0, trinketCD = 74 },
+		{ name = "Winkie", class = "ROGUE", hp = 0.88, def = 31224, off = 121471, dispel = 1 },
+		{ name = "Dinkie", class = "SHAMAN", hp = 1.00, off = 114050, dispel = 0 },
 	},
 	-- a team of three: you, then two teammates
 	three = {
-		{ name = "Stinkie", class = "WARRIOR", hp = 0.78, def = 871, dispel = 0 },
-		{ name = "Pinkie", class = "PRIEST", hp = 0.62, healer = true, cc = 118, dispel = 1 },
-		{ name = "Minkie", class = "MAGE", hp = 0.41, cc = 5782, def = 45438, dispel = 0, trinketCD = 74 },
+		{ name = "Stinkie", class = "WARRIOR", hp = 0.78, def = 871, off = 107574, dispel = 0 },
+		{ name = "Pinkie", class = "PRIEST", hp = 0.62, healer = true, cc = 118, def = 33206, dispel = 1 },
+		{ name = "Minkie", class = "MAGE", hp = 0.41, cc = 5782, def = 45438, off = 190319, dispel = 0, trinketCD = 74 },
 	},
 	arena = {
-		{ name = "Pinkie", class = "PRIEST", hp = 0.62, healer = true, cc = 118, dispel = 1 },
-		{ name = "Minkie", class = "MAGE", hp = 0.41, cc = 5782, def = 45438, dispel = 0, trinketCD = 74 },
+		{ name = "Pinkie", class = "PRIEST", hp = 0.62, healer = true, cc = 118, def = 33206, dispel = 1 },
+		{ name = "Minkie", class = "MAGE", hp = 0.41, cc = 5782, def = 45438, off = 190319, dispel = 0, trinketCD = 74 },
 	},
 }
 local DISPEL_PREVIEW = { 589, 172 }
@@ -756,6 +824,7 @@ local function PreviewIcon(f, key)
 	local p = f.SUIPreview[key]
 	if not p then
 		p = CreateFrame("Frame", nil, f)
+		p:SetFrameLevel(f.TextLayer:GetFrameLevel() + 2)
 		p.tex = p:CreateTexture(nil, "ARTWORK")
 		p.tex:SetAllPoints()
 		p.cd = CreateFrame("Cooldown", nil, p, "CooldownFrameTemplate")
@@ -780,13 +849,16 @@ function Party.LayoutPreview(f)
 	local other = side == "LEFT" and "RIGHT" or "LEFT"
 	local cs = (cfg.ccSize and cfg.ccSize > 0) and cfg.ccSize or h
 	local ts = (cfg.trinketSize and cfg.trinketSize > 0) and cfg.trinketSize or h
+	local portraitPad = UF.PortraitWidth and UF.PortraitWidth(f, cfg) or 0
+	local portraitSide = UF.PortraitSide and UF.PortraitSide(f.unit, cfg) or "LEFT"
 	local function Beside(p, s, offset, size)
+		local pad = (s == portraitSide) and portraitPad or 0
 		p:SetSize(size, size)
 		p:ClearAllPoints()
 		if s == "LEFT" then
-			p:SetPoint("TOPRIGHT", f, "TOPLEFT", -offset, 0)
+			p:SetPoint("TOPRIGHT", f, "TOPLEFT", -(offset + pad), 0)
 		else
-			p:SetPoint("TOPLEFT", f, "TOPRIGHT", offset, 0)
+			p:SetPoint("TOPLEFT", f, "TOPRIGHT", offset + pad, 0)
 		end
 	end
 	-- crowd control, on the side away from the trinket
@@ -796,19 +868,57 @@ function Party.LayoutPreview(f)
 	cc:SetShown(cfg.ccIcon and d.cc ~= nil)
 	if d.cc then cc.tex:SetTexture(C_Spell.GetSpellTexture(d.cc)); ns.ZoomIcon(cc.tex); cc.cd:SetCooldown(GetTime() - 2, 8) end
 	ns.ApplyGlow(cc, { glow = AA.ccGlow, glowColor = AA.ccGlowColor, glowThickness = AA.ccGlowThickness })
-	-- defensive, beyond the trinket
+	-- major cooldowns (defensives + offensives), beyond the trinket
+	local ms = Party.MajorCDSize(cfg)
+	local perRow = math.max(1, cfg.majorCDPerRow or 4)
+	local baseOff = gap + (cfg.trinket and (ts + gap) or 0)
+	local function PlaceMajor(p, idx)
+		local col = (idx - 1) % perRow
+		local row = math.floor((idx - 1) / perRow)
+		local pad = (side == portraitSide) and portraitPad or 0
+		local dist = baseOff + pad + col * (ms + gap)
+		p:SetSize(ms, ms)
+		p:ClearAllPoints()
+		if side == "LEFT" then
+			p:SetPoint("TOPRIGHT", f, "TOPLEFT", -dist, -row * (ms + gap))
+		else
+			p:SetPoint("TOPLEFT", f, "TOPRIGHT", dist, -row * (ms + gap))
+		end
+	end
 	local def = PreviewIcon(f, "def")
-	Beside(def, side, gap + (cfg.trinket and (ts + gap) or 0), h)
-	def:SetShown(cfg.defensiveIcon and d.def ~= nil)
-	if d.def then def.tex:SetTexture(C_Spell.GetSpellTexture(d.def)); ns.ZoomIcon(def.tex); def.cd:SetCooldown(GetTime() - 1, 8) end
+	local off = PreviewIcon(f, "off")
+	local showDef = cfg.defensiveIcon and d.def ~= nil
+	local showOff = cfg.offensiveIcon and d.off ~= nil
+	local slot = 0
+	if showDef then
+		slot = slot + 1
+		PlaceMajor(def, slot)
+		def.cd:SetCountdownFont(ns.AssistCountdownFont(ms))
+		def.tex:SetTexture(C_Spell.GetSpellTexture(d.def))
+		ns.ZoomIcon(def.tex)
+		def.cd:SetCooldown(GetTime() - 1, 8)
+		ns.ApplyGlow(def, MajorCDGlow("def"))
+	end
+	def:SetShown(showDef)
+	if showOff then
+		slot = slot + 1
+		PlaceMajor(off, slot)
+		off.cd:SetCountdownFont(ns.AssistCountdownFont(ms))
+		off.tex:SetTexture(C_Spell.GetSpellTexture(d.off))
+		ns.ZoomIcon(off.tex)
+		off.cd:SetCooldown(GetTime() - 2, 12)
+		ns.ApplyGlow(off, MajorCDGlow("off"))
+	end
+	off:SetShown(showOff)
 	-- dispellable debuffs
 	local ds = Party.DispelSize(cfg)
+	local otherPad = (other == portraitSide) and portraitPad or 0
 	for k = 1, 2 do
 		local p = PreviewIcon(f, "dispel" .. k)
 		p:SetSize(ds, ds)
 		p:ClearAllPoints()
 		local rel = Party.DispelRelative(f, cfg)
-		local pt, rp, x, y = Party.DispelPoint(cfg, other, gap + (cfg.ccIcon and (cs + gap) * (cfg.ccMax or 2) or 0), k, ds + 2)
+		local pt, rp, x, y = Party.DispelPoint(cfg, other, gap + otherPad + (cfg.ccIcon and (cs + gap) * (cfg.ccMax or 2) or 0), k, ds + 2)
 		p:SetPoint(pt, rel, rp, x, y)
 		p:SetShown(cfg.dispelIcons and k <= (d.dispel or 0))
 		p.tex:SetTexture(C_Spell.GetSpellTexture(DISPEL_PREVIEW[k]))
@@ -890,7 +1000,13 @@ end
 function Party:SetTestMode(on, preset)
 	if not Party.holder then return end
 	if InCombatLockdown() then
-		ns:Print("Can't toggle party test mode in combat.")
+		if not on and Party.testMode then
+			ns:RunOOC("partyExitTest", function()
+				if not ns.unlocked and Party.testMode then Party:SetTestMode(false); Party:UpdateVisibility() end
+			end)
+		else
+			ns:Print("Can't toggle party test mode in combat.")
+		end
 		return
 	end
 	Party.testMode = on or nil
@@ -899,6 +1015,10 @@ function Party:SetTestMode(on, preset)
 		if on then
 			Party.Unwatch(f)
 			f.preview = true
+			for _, cont in ipairs({ f.CCIcons, f.DefIcons, f.DispelIcons, f.BuffIcons, f.DispelTint, f.DispelBorder }) do
+				ns.SetAuraUnit(cont, nil)
+				cont:Hide()
+			end
 			f:Show()
 			local ok, err = pcall(Party.FillPreview, f, i)
 			if not ok then ns.Error(err) end

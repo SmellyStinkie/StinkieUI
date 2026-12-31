@@ -316,6 +316,7 @@ Enum = setmetatable({
 	TooltipDataLineType = { ItemLevel = 31, ItemEnchantmentPermanent = 15, GemSocket = 3 },
 	ItemClass = { Weapon = 2, Armor = 4 },
 	PvPUnitClassification = { FlagCarrierHorde = 0, FlagCarrierAlliance = 1, FlagCarrierNeutral = 2 },
+	PvPMatchState = { Inactive = 0, Waiting = 1, StartUp = 2, Engaged = 3, PostRound = 4, Complete = 5 },
 	StatusBarInterpolation = { ExponentialEaseOut = 1, Immediate = 0 },
 	EncounterEventSeverity = { Low = 0, Medium = 1, High = 2 },
 	PowerType = { Mana = 0, Rage = 1, Focus = 2, Energy = 3, ComboPoints = 4, RunicPower = 6, SoulShards = 7, LunarPower = 8, HolyPower = 9, Maelstrom = 11, Chi = 12, Insanity = 13, ArcaneCharges = 16, Fury = 17, Essence = 19 },
@@ -363,6 +364,7 @@ function UnitHealthMax() return 1000 end
 CurveConstants = { ScaleTo100 = 1 }
 function AbbreviateNumbers(n) return tostring(n) end
 function CreateColor(r, g, b, a) return { r = r, g = g, b = b, a = a, GetRGB = function(self) return self.r, self.g, self.b end, GetRGBA = function(self) return self.r, self.g, self.b, self.a end,
+	SetRGB = function(self, r2, g2, b2) self.r, self.g, self.b = r2, g2, b2 end,
 	SetRGBA = function(self, r2, g2, b2, a2) self.r, self.g, self.b, self.a = r2, g2, b2, a2 end } end
 function UnitIsConnected() return true end
 function UnitIsPlayer(u) return u == "player" end

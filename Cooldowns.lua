@@ -120,7 +120,12 @@ function CD.ApplyUsable(item)
 		if ns.issecret(onCooldown) then
 			icon:SetDesaturated(onCooldown)
 		else
-			icon:SetDesaturated(onCooldown and not item:IsExpired() or false)
+			local exp = item.IsExpired and item:IsExpired()
+			if ns.issecret(exp) then
+				icon:SetDesaturated(onCooldown and true or false)
+			else
+				icon:SetDesaturated(onCooldown and not exp or false)
+			end
 		end
 	end
 end
@@ -225,21 +230,21 @@ local function HookViewer(viewer)
 	if viewer.Layout then
 		hooksecurefunc(viewer, "Layout", function(v) Schedule(v) end)
 	end
+	local function PrepareItem(v, item)
+		SkinItem(item)
+		WatchUsable(item)
+		if not hookedItems[item] then
+			hookedItems[item] = true
+			item:HookScript("OnShow", function() Schedule(v) end)
+			item:HookScript("OnHide", function() Schedule(v) end)
+		end
+	end
 	if viewer.OnAcquireItemFrame then
-		hooksecurefunc(viewer, "OnAcquireItemFrame", function(v, item)
-			SkinItem(item)
-			WatchUsable(item)
-			if not hookedItems[item] then
-				hookedItems[item] = true
-				item:HookScript("OnShow", function() Schedule(v) end)
-				item:HookScript("OnHide", function() Schedule(v) end)
-			end
-		end)
+		hooksecurefunc(viewer, "OnAcquireItemFrame", PrepareItem)
 	end
 	if viewer.itemFramePool then
 		for item in viewer.itemFramePool:EnumerateActive() do
-			SkinItem(item)
-			WatchUsable(item)
+			PrepareItem(viewer, item)
 		end
 	end
 	Schedule(viewer)
@@ -369,9 +374,10 @@ function ButtonMixin:GetAllowRadialWheel()
 	return false
 end
 
+local CurrentSpell
 function ButtonMixin:GetTargetInfo()
-	if self.kind == "spell" then
-		return { spellID = self.id }
+	if self.kind == "spell" or self.kind == "proc" then
+		return { spellID = CurrentSpell(self.id) }
 	elseif self.kind == "item" or self.kind == "slot" then
 		return { itemID = self.itemID }
 	end
@@ -384,8 +390,8 @@ end
 
 local function OnEnter(self)
 	GameTooltip:SetOwner(self, "ANCHOR_TOP")
-	if self.kind == "spell" then
-		GameTooltip:SetSpellByID(self.id)
+	if self.kind == "spell" or self.kind == "proc" then
+		GameTooltip:SetSpellByID(CurrentSpell(self.id))
 	elseif self.kind == "slot" then
 		GameTooltip:SetInventoryItem("player", self.id)
 	elseif self.kind == "item" then
@@ -425,19 +431,26 @@ end
 -- Spells like Command Demon (119898) are stand-ins whose real spell changes (here: with your
 -- demon). Cooldowns live on the current override, and a pet ability's cooldown is reported by
 -- its pet bar slot (PET_BAR_UPDATE_COOLDOWN), not by the player spell cooldown API.
-local function CurrentSpell(id)
+CurrentSpell = function(id)
 	local ok, over = pcall(C_Spell.GetOverrideSpell, id)
 	if ok and not ns.issecret(over) and type(over) == "number" and over ~= 0 then return over end
 	return id
 end
 
-local function PetSlotFor(spellID)
-	if not (PetHasActionBar and PetHasActionBar()) then return nil end
+local petSlotCache, petSlotDirty = {}, true
+local function RefreshPetSlots()
+	wipe(petSlotCache)
+	petSlotDirty = false
+	if not (PetHasActionBar and PetHasActionBar()) then return end
 	for i = 1, NUM_PET_ACTION_SLOTS or 10 do
 		local sid = select(7, GetPetActionInfo(i))
-		if not ns.issecret(sid) and sid == spellID then return i end
+		if sid and not ns.issecret(sid) and not petSlotCache[sid] then petSlotCache[sid] = i end
 	end
-	return nil
+end
+
+local function PetSlotFor(spellID)
+	if petSlotDirty then RefreshPetSlots() end
+	return petSlotCache[spellID]
 end
 
 local function UpdateButton(b)
@@ -453,7 +466,10 @@ local function UpdateButton(b)
 	if kind == "spell" then
 		id = CurrentSpell(id)
 		local tex = C_Spell.GetSpellTexture(id)
-		if tex then b.Icon:SetTexture(tex) end
+		if tex and (ns.issecret(tex) or tex ~= b.lastTex) then
+			b.lastTex = not ns.issecret(tex) and tex or nil
+			b.Icon:SetTexture(tex)
+		end
 		local petSlot = PetSlotFor(id)
 		if petSlot then
 			local start, dur = GetPetActionCooldown(petSlot)
@@ -467,11 +483,30 @@ local function UpdateButton(b)
 			return
 		end
 		local charges = C_Spell.GetSpellCharges(id)
-		local hasCharges = charges and ns.IsUsable(charges.maxCharges) and charges.maxCharges > 1
+		local hasCharges = false
+		if ns.istable(charges) then
+			local maxC = charges.maxCharges
+			if ns.issecret(maxC) then
+				hasCharges = b.isChargeSpell and true or false
+			elseif type(maxC) == "number" and maxC > 1 then
+				hasCharges = true
+				b.isChargeSpell = true
+			else
+				b.isChargeSpell = false
+			end
+		end
 		local duration
 		if hasCharges then
 			duration = C_Spell.GetSpellChargeDuration(id)
-			b.Count:SetText(string.format("%d", charges.currentCharges))
+			local curC = charges.currentCharges
+			if ns.issecret(curC) then
+				local okDisp, disp = C_Spell.GetSpellDisplayCount and pcall(C_Spell.GetSpellDisplayCount, id)
+				if okDisp and disp ~= nil then b.Count:SetText(disp) else b.Count:SetText(curC) end
+			elseif curC ~= nil then
+				b.Count:SetText(string.format("%d", curC))
+			else
+				b.Count:SetText("")
+			end
 		else
 			duration = C_Spell.GetSpellCooldownDuration(id, true)
 			b.Count:SetText("")
@@ -482,39 +517,48 @@ local function UpdateButton(b)
 			b.Cooldown:Clear()
 		end
 		local info = C_Spell.GetSpellCooldown(id)
-		local onCD = info and info.isActive and not info.isOnGCD and not hasCharges
+		local isActive = info and not ns.issecret(info.isActive) and info.isActive
+		local isOnGCD = info and not ns.issecret(info.isOnGCD) and info.isOnGCD
+		local onCD = isActive and not isOnGCD and not hasCharges
 		b.Icon:SetDesaturated((onCD or CD.Unusable(id)) and true or false)
 	elseif kind == "slot" then
 		local start, dur, enable = GetInventoryItemCooldown("player", id)
-		if start and dur and enable and enable ~= 0 then
-			b.Cooldown:SetCooldown(start, dur)
+		local okCD = (ns.issecret(start) or start) and (ns.issecret(dur) or dur)
+			and (ns.issecret(enable) or (enable and enable ~= 0))
+		if okCD then
+			pcall(b.Cooldown.SetCooldown, b.Cooldown, start, dur)
 		else
 			b.Cooldown:Clear()
 		end
 		b.Count:SetText("")
-		b.Icon:SetDesaturated(dur and dur > 1.5 or false)
+		b.Icon:SetDesaturated(not ns.issecret(dur) and type(dur) == "number" and dur > 1.5 or false)
 	elseif kind == "item" then
 		local start, dur, enable = C_Item.GetItemCooldown(id)
-		if start and dur and enable then
-			b.Cooldown:SetCooldown(start, dur)
+		local okCD = (ns.issecret(start) or start) and (ns.issecret(dur) or dur)
+			and (ns.issecret(enable) or (enable and enable ~= 0))
+		if okCD then
+			pcall(b.Cooldown.SetCooldown, b.Cooldown, start, dur)
 		else
 			b.Cooldown:Clear()
 		end
 		local count = C_Item.GetItemCount(id, false, true)
-		b.Count:SetText(b.showCount and count > 1 and count or "")
-		b.Icon:SetDesaturated((dur and dur > 1.5) or false)
+		local showNum = b.showCount and not ns.issecret(count) and type(count) == "number" and count > 1
+		b.Count:SetText(showNum and count or "")
+		b.Icon:SetDesaturated(not ns.issecret(dur) and type(dur) == "number" and dur > 1.5 or false)
 	end
 end
 
 -- Resolves an entry into the button. Returns false if it should not be shown.
 local function SetupButton(b, entry)
 	local kind, id = ParseEntry(entry)
-	b.kind, b.id, b.itemID = nil, nil, nil
+	b.kind, b.id, b.itemID, b.lastTex, b.isChargeSpell = nil, nil, nil, nil, nil
 	b:SetAlpha(1)
 	if (kind == "spell" or kind == "proc") and id then
-		local tex = C_Spell.GetSpellTexture(CurrentSpell(id)) or C_Spell.GetSpellTexture(id)
-		if not tex or not SpellKnown(id) then return false end -- not learned / not this spec
+		local tex = C_Spell.GetSpellTexture(CurrentSpell(id))
+		if not ns.issecret(tex) and not tex then tex = C_Spell.GetSpellTexture(id) end
+		if (not ns.issecret(tex) and not tex) or not SpellKnown(id) then return false end -- not learned / not this spec
 		b.kind, b.id = kind, id
+		b.lastTex = not ns.issecret(tex) and tex or nil
 		b.Icon:SetTexture(tex)
 	elseif kind == "slot" and id then
 		local itemID = GetInventoryItemID("player", id)
@@ -636,6 +680,7 @@ local function SyncBarEvents()
 	if r then
 		if want and not r.listening then
 			r.listening = true
+			petSlotDirty = true
 			for _, e in ipairs(REBUILD_EVENTS) do r:RegisterEvent(e) end
 			r:RegisterUnitEvent("UNIT_PET", "player")
 		elseif not want and r.listening then
@@ -671,7 +716,12 @@ function CD:Init()
 	CD.updateEv = f
 
 	local r = CreateFrame("Frame")
-	r:SetScript("OnEvent", function() RebuildAll() end)
+	r:SetScript("OnEvent", function(_, event)
+		if event == "PET_BAR_UPDATE" or event == "UNIT_PET" or event == "PLAYER_ENTERING_WORLD" then
+			petSlotDirty = true
+		end
+		RebuildAll()
+	end)
 	CD.rebuildEv = r
 
 	-- Blizzard Cooldown Manager may load on demand

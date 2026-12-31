@@ -497,8 +497,9 @@ function NP.TargetPlate()
 	return nil
 end
 
-function NP.IsTargetPlate(f)
-	local plate = NP.TargetPlate()
+function NP.IsTargetPlate(f, knownTargetPlate)
+	local plate
+	if knownTargetPlate ~= nil then plate = knownTargetPlate else plate = NP.TargetPlate() end
 	if plate then return plate == f.nameplate end
 	local ok, is = pcall(UnitIsUnit, f.unit, "target")
 	if ok and not issecret(is) then return is and true or false end
@@ -507,8 +508,10 @@ end
 
 -- How far the target border reaches past the bar. Only the target has it, so only that plate moves
 -- what sits around the bar. If the game won't say which plate is the target, nothing moves.
-function NP.BorderReach(f)
-	if not (f.Highlight:IsShown() and NP.IsTargetPlate(f)) then return 0 end
+function NP.BorderReach(f, knownIsTarget)
+	local isT = knownIsTarget
+	if isT == nil then isT = NP.IsTargetPlate(f) end
+	if not (f.Highlight:IsShown() and isT) then return 0 end
 	return (ns.db.nameplates.highlight.outset or 0) * ns.Pixel(f)
 end
 
@@ -522,8 +525,10 @@ end
 local THREAT_SPOTS = { LEFT = { "BOTTOMLEFT", "TOPLEFT" }, CENTER = { "BOTTOM", "TOP" }, RIGHT = { "BOTTOMRIGHT", "TOPRIGHT" } }
 
 -- Everything just above and below the bar, kept clear of the target border.
-function NP.PlaceAroundBar(f)
-	local reach = NP.BorderReach(f)
+function NP.PlaceAroundBar(f, knownIsTarget, force)
+	local reach = NP.BorderReach(f, knownIsTarget)
+	if not force and f.lastReach == reach then return end
+	f.lastReach = reach
 	local gap = ns.Pixel(f) * 2
 	f.Castbar:ClearAllPoints()
 	f.Castbar:SetPoint("TOPLEFT", f.Health, "BOTTOMLEFT", 0, -gap - reach)
@@ -538,10 +543,10 @@ function NP.PlaceAroundBar(f)
 	PlaceMarker(f)
 end
 
-local function UpdateTarget(f)
+local function UpdateTarget(f, knownTargetPlate)
 	if not f.unit then return end
-	local is = NP.IsTargetPlate(f)
-	NP.PlaceAroundBar(f)
+	local is = NP.IsTargetPlate(f, knownTargetPlate)
+	NP.PlaceAroundBar(f, is)
 	if is ~= nil then
 		f.Highlight:SetAlpha(is and 1 or 0)
 		return
@@ -719,6 +724,7 @@ local function CreatePlateFrame(nameplate)
 
 	-- healer cross: white plus with a thin black outline, tinted green (friendly) or red (enemy)
 	local healer = CreateFrame("Frame", nil, f)
+	healer:SetFrameLevel(textLayer:GetFrameLevel() + 1)
 	healer.tex = healer:CreateTexture(nil, "OVERLAY")
 	healer.tex:SetAllPoints()
 	healer.tex:SetTexture(ns.MEDIA.cross, "CLAMP", "CLAMP", "TRILINEAR")
@@ -731,6 +737,7 @@ local function CreatePlateFrame(nameplate)
 	--  * Groups: Blizzard's role-icon helper for this unit (healers only).
 	--  * Battlegrounds: the scoreboard role number written in the role font.
 	local roles = CreateFrame("Frame", nil, f)
+	roles:SetFrameLevel(textLayer:GetFrameLevel() + 1)
 	roles:SetSize(12, 12)
 	roles.arena = {}
 	for i = 1, 5 do
@@ -811,6 +818,7 @@ local function CreatePlateFrame(nameplate)
 	f.ImpAura = ns.CreateAuraContainer(f, {
 		{ filter = "HELPFUL", max = 1 },
 	}, { size = ns.db.nameplates.important.auraSize or 34, spacing = 0, anchor = "CENTER", growthX = "RIGHT", growthY = "DOWN", disableMouse = true })
+	f.ImpAura:SetFrameLevel(textLayer:GetFrameLevel() + 1)
 	NP.ApplyImportantAuras(f)
 	ns.SetAuraUnit(f.ImpAura, nil)
 
@@ -824,6 +832,7 @@ local function CreatePlateFrame(nameplate)
 	end
 	f.FlagAura = ns.CreateAuraContainer(f, carryGroups,
 		{ size = ns.db.nameplates.carrierSize or 40, spacing = 0, anchor = "CENTER", growthX = "RIGHT", growthY = "DOWN", disableMouse = true })
+	f.FlagAura:SetFrameLevel(textLayer:GetFrameLevel() + 1)
 	for i, carry in ipairs(NP.CARRY_GROUPS) do
 		ns.SetAuraGroupCandidates(f.FlagAura, i * 2 - 1, { includeSpellIDs = carry.ids })
 		ns.SetAuraGroupCandidates(f.FlagAura, i * 2, { includeSpellIDs = carry.ids })
@@ -868,11 +877,17 @@ local function FriendTarget(f)
 	return NP.IsTargetPlate(f) and true or false
 end
 
-local function LayoutPlate(f)
+local layoutVersion = 1
+local function LayoutPlate(f, force)
 	local cfg = ns.db.nameplates
 	local px = ns.Pixel(f)
 	f.friendTarget = FriendTarget(f)
 	local friendly = f.friendly and not f.friendTarget
+	local showLevel = NP.ShouldShowLevel(f, f.unit)
+	local sig = layoutVersion .. ":" .. (friendly and 1 or 0) .. ":" .. (f.friendTarget and 1 or 0)
+		.. ":" .. (f.important and 1 or 0) .. ":" .. (f.minion and 1 or 0) .. ":" .. (showLevel and 1 or 0)
+	if not force and f._layoutSig == sig then return end
+	f._layoutSig = sig
 	local w = friendly and cfg.friendlyWidth or cfg.width
 	local h = friendly and cfg.friendlyHeight or cfg.height
 	if not friendly and f.minion and not f.important then
@@ -915,7 +930,6 @@ local function LayoutPlate(f)
 
 	f.Name:ClearAllPoints()
 	f.Level:ClearAllPoints()
-	local showLevel = NP.ShouldShowLevel(f, f.unit)
 	local nameInBar = not friendly and cfg.nameInBar
 	if friendly then
 		f.Name:SetJustifyH("CENTER")
@@ -1062,7 +1076,7 @@ local function LayoutPlate(f)
 	f.Castbar:ApplyConfig({ height = cfg.castHeight, showText = true, showTime = true, textStyle = cfg.castStyle })
 
 	f.auraY = nameInBar and 4 or (fontSize + 6)
-	NP.PlaceAroundBar(f)
+	NP.PlaceAroundBar(f, nil, true)
 	NP.UpdateThreat(f) -- the style above painted the text plain, and threat may not change again soon
 
 	-- Big Debuffs beside the bar, clear of the target > < arrows. Each row grows away from the bar.
@@ -1161,7 +1175,11 @@ end
 
 NP.RECHECK_AFTER = { 0.1, 0.3, 1 }
 
-local plateUpdates = { UpdateColor, UpdateHealth, UpdateName, UpdateClassification, UpdateRole, UpdateSpecIcon, UpdateTarget, UpdateOOCIcon }
+local plateUpdates = {
+	UpdateColor, UpdateHealth, UpdateName, UpdateClassification, UpdateRole, UpdateSpecIcon,
+	function(f) UpdateTarget(f) end, UpdateOOCIcon, UpdateMarker, UpdateQuestIcon,
+	function(f) NP.UpdateThreat(f) end,
+}
 
 -- re-test "important" (the name or NPC ID may only now be readable) and re-lay the plate if it changed
 function NP.RecheckImportant(f)
@@ -1169,7 +1187,7 @@ function NP.RecheckImportant(f)
 	local imp = IsImportant(f.unit) and true or false
 	if imp == (f.important and true or false) then return end
 	f.important = imp
-	LayoutPlate(f)
+	LayoutPlate(f, true)
 	UpdateColor(f)
 	ApplyHitTest(f)
 end
@@ -1193,7 +1211,7 @@ function NP.RecheckSide(f)
 	end
 end
 
-local function OnPlateAdded(unit, isRecheck)
+local function OnPlateAdded(unit, isRecheck, fromEvent)
 	local nameplate = C_NamePlate.GetNamePlateForUnit(unit)
 	if not nameplate then return end -- forbidden plates are left to Blizzard
 	HideBlizzardPlate(nameplate)
@@ -1215,7 +1233,7 @@ local function OnPlateAdded(unit, isRecheck)
 	f.friendly, sideKnown = NP.Side(unit)
 	f.important = not f.friendly and IsImportant(unit)
 	f.minion = not f.friendly and IsMinion(unit)
-	LayoutPlate(f)
+	LayoutPlate(f, not fromEvent)
 	if not f.friendly then ApplyAuraConfig(f) end
 
 	f:UnregisterAllEvents()
@@ -1518,19 +1536,22 @@ function NP:Init()
 	driver:RegisterEvent("QUEST_LOG_UPDATE")
 	driver:SetScript("OnEvent", ns.Timed("Nameplates (add / remove / target)", function(_, event, unit)
 		if event == "NAME_PLATE_UNIT_ADDED" then
-			OnPlateAdded(unit)
+			OnPlateAdded(unit, false, true)
 		elseif event == "NAME_PLATE_UNIT_REMOVED" then
 			OnPlateRemoved(unit)
 		elseif event == "PLAYER_TARGET_CHANGED" then
+			local targetPlate = NP.TargetPlate() or false
 			for _, plate in ipairs(C_NamePlate.GetNamePlates()) do
 				local f = plate.SUIFrame
 				if f and f.unit then
 					if f.friendly and FriendTarget(f) ~= (f.friendTarget and true or false) then
-						LayoutPlate(f)
+						f.lastReach = nil
+						LayoutPlate(f, true)
 						UpdateName(f)
 						UpdateColor(f)
+						UpdateHealth(f)
 					end
-					UpdateTarget(f)
+					UpdateTarget(f, targetPlate)
 					NP.UpdateThreat(f)
 				end
 			end
@@ -1567,6 +1588,7 @@ function NP:Refresh()
 	NP:ApplyCVars()
 	NP.BuildImportant()
 	NP.auraVersion = NP.auraVersion + 1
+	layoutVersion = layoutVersion + 1
 	for _, plate in ipairs(C_NamePlate.GetNamePlates()) do
 		local f = plate.SUIFrame
 		if f then NP.ApplyImportantAuras(f) end

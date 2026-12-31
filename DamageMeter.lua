@@ -83,6 +83,12 @@ local function Flat(tex, color, alpha)
 	tex:SetColorTexture(color[1], color[2], color[3], alpha or 1)
 end
 
+local function StyleDropdown(win, key, textKey, style)
+	local d = win[key]
+	local fs = d and d[textKey]
+	if fs then ns.ApplyText(fs, style) end
+end
+
 local function StyleWindow(win)
 	local c = cfg()
 	Flat(win.Header, c.headerColor, c.headerColor[4] or 1)
@@ -96,16 +102,9 @@ local function StyleWindow(win)
 		-- keep Blizzard's resize handle usable but quiet
 		mc.ResizeButton:SetAlpha(0)
 	end
-	for _, fs in ipairs({ win.SessionTimer }) do
-		if fs then ns.ApplyText(fs, c.titleStyle) end
-	end
-	local function dd(key, textKey)
-		local d = win[key]
-		local fs = d and d[textKey]
-		if fs then ns.ApplyText(fs, c.titleStyle) end
-	end
-	dd("SessionDropdown", "SessionName")
-	dd("DamageMeterTypeDropdown", "TypeName")
+	if win.SessionTimer then ns.ApplyText(win.SessionTimer, c.titleStyle) end
+	StyleDropdown(win, "SessionDropdown", "SessionName", c.titleStyle)
+	StyleDropdown(win, "DamageMeterTypeDropdown", "TypeName", c.titleStyle)
 	if mc and mc.NotActive then ns.ApplyText(mc.NotActive, c.titleStyle) end
 	if winEdges[win] then winEdges[win]:SetShown(c.windowBorder) end
 
@@ -119,6 +118,7 @@ local function StyleWindow(win)
 			ns.CreateBackdrop(edge, 0)
 			winEdges[src] = edge
 		end
+		winEdges[src]:SetShown(c.windowBorder)
 	end
 
 	if win.ForEachEntryFrame then pcall(win.ForEachEntryFrame, win, SkinEntry) end

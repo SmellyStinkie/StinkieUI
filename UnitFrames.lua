@@ -315,9 +315,7 @@ end
 
 function UF.PortraitEnabled(unit, cfg)
 	if not (cfg and PortraitSupported(unit)) then return false end
-	if cfg.portrait == true then return true end
-	if cfg.portrait == false then return false end
-	return unit == "player" or unit == "target" or unit == "pet" or unit:match("^party%d+$") ~= nil
+	return cfg.portrait == true
 end
 
 function UF.PortraitSide(unit, cfg)
@@ -511,13 +509,7 @@ function UF.UpdatePortrait(f, force)
 		for i = 1, 4 do e[i]:SetColorTexture(col[1], col[2], col[3], 1) end
 	end
 
-	-- Always populate 2D portrait as an instant zero-blank fallback whenever 3D isn't available
 	local unit = f.preview and "player" or f.unit
-	if SetPortraitTexture and unit then
-		pcall(SetPortraitTexture, pf.tex, unit)
-	end
-	if pf.tex.SetDesaturated then pf.tex:SetDesaturated(isDead) end
-
 	local connected = not UnitIsConnected or UnitIsConnected(unit)
 	local vis = unit and UnitExists(unit) and (ns.issecret(connected) or connected) and (not UnitIsVisible or UnitIsVisible(unit))
 	local ready3D = false
@@ -532,8 +524,12 @@ function UF.UpdatePortrait(f, force)
 				m:SetPoint("BOTTOMRIGHT", -mIns, mIns)
 			end
 			local guid = UnitGUID and UnitGUID(unit)
-			if ns.issecret(guid) then guid = nil end
-			local sameUnit = (not force) and pf.lastModelUnit == unit and (guid ~= nil and pf.lastModelGUID == guid) and m:IsShown()
+			local guidSecret = ns.issecret(guid)
+			if guidSecret then guid = nil end
+			-- When GUID is secret (Midnight PvP/combat), keep the loaded model on stable tokens (player/pet/party) instead of reloading GPU meshes on every event.
+			local stableUnit = unit == "player" or unit == "pet" or (type(unit) == "string" and unit:find("^party%d+$") ~= nil)
+			local sameUnit = (not force) and pf.lastModelUnit == unit and m:IsShown()
+				and ((guid ~= nil and pf.lastModelGUID == guid) or (guidSecret and stableUnit))
 			if sameUnit and ModelHas3D(m) then
 				m:SetAlpha(1)
 				ready3D = true
@@ -567,6 +563,10 @@ function UF.UpdatePortrait(f, force)
 		pf.tex:Hide()
 		pf.gloss:Hide()
 	else
+		if SetPortraitTexture and unit then
+			pcall(SetPortraitTexture, pf.tex, unit)
+		end
+		if pf.tex.SetDesaturated then pf.tex:SetDesaturated(isDead) end
 		pf.tex:Show()
 		pf.gloss:SetShown(isCurvedTheme and true or false)
 	end
@@ -824,11 +824,6 @@ function UF.Dress(f, unit)
 	end
 	f.Leader:SetSize(14, 14)
 	f.Leader:Hide()
-	if unit == "target" or unit == "focus" then -- (never a raid button: those have no unit yet)
-		f.Elite = textLayer:CreateTexture(nil, "OVERLAY", nil, 7)
-		f.Elite:SetTexture(ns.MEDIA.star, "CLAMP", "CLAMP", "TRILINEAR")
-		f.Elite:Hide()
-	end
 
 	f:SetScript("OnEnter", OnEnter)
 	f:SetScript("OnLeave", OnLeave)
@@ -991,7 +986,7 @@ end
 ---------------------------------------------------------------------------
 -- Castbars attached to or floating near unit frames
 ---------------------------------------------------------------------------
-function UF.LayoutCastbar(f, ccfg, key, label)
+function UF.LayoutCastbar(f, ccfg, key, label, forceDetached)
 	local bar = f.Castbar
 	if not bar then
 		bar = ns.CreateCastbar(UIParent, nil)
@@ -1006,7 +1001,7 @@ function UF.LayoutCastbar(f, ccfg, key, label)
 	m.setPoint = function(p) ccfg.point = p end
 
 	bar:SetScale(ns.db.scale)
-	if ccfg.attached then
+	if ccfg.attached and not forceDetached then
 		bar:SetParent(f)
 		bar:ClearAllPoints()
 		local gap = ns.Pixel(f) * 2
@@ -1042,6 +1037,7 @@ local function BuildAuras(f, acfg, ucfg)
 		{ filter = F.externalDefensive, max = 2 },
 		{ filter = UF.DebuffFilter(acfg), max = acfg.max },
 	}, { size = acfg.size, spacing = 3, anchor = "BOTTOMLEFT", growthX = "RIGHT", growthY = "UP", maxWidth = (acfg.size + 3) * 10 })
+	f.Auras:SetFrameLevel(f.TextLayer:GetFrameLevel() + 2)
 	-- one big crowd-control icon beside the frame (fear, stun, poly...), with its timer
 	-- (size is fixed when the icon is built, so changing it needs a reload)
 	local frameH = ucfg.height + (ucfg.showPower and ucfg.powerHeight or 0)
@@ -1049,11 +1045,13 @@ local function BuildAuras(f, acfg, ucfg)
 	f.CCIcon = ns.CreateAuraContainer(f, { { filter = F.cc, max = 1 } }, {
 		size = size, spacing = 0, anchor = "TOPLEFT", growthX = "RIGHT", growthY = "DOWN", maxWidth = size,
 	})
+	f.CCIcon:SetFrameLevel(f.TextLayer:GetFrameLevel() + 2)
 	-- buffs on the unit (an option), in a row of their own
 	local bs = acfg.buffSize or 20
 	f.Buffs = ns.CreateAuraContainer(f, { { filter = UF.BuffFilter(acfg), max = acfg.buffMax or 8 } }, {
 		size = bs, spacing = 3, anchor = "BOTTOMLEFT", growthX = "RIGHT", growthY = "UP", maxWidth = (bs + 3) * 10,
 	})
+	f.Buffs:SetFrameLevel(f.TextLayer:GetFrameLevel() + 2)
 end
 
 function UF.DebuffFilter(a)
@@ -1101,13 +1099,15 @@ local function LayoutCCIcon(f, cfg)
 	local icon = f.CCIcon
 	if not icon then return end
 	local a = cfg.auras
+	local ccSide = a.ccIconSide == "LEFT" and "LEFT" or "RIGHT"
+	local pad = (UF.PortraitSide(f.unit, cfg) == ccSide) and UF.PortraitWidth(f, cfg) or 0
 	icon:ClearAllPoints()
-	if a.ccIconSide == "LEFT" then
+	if ccSide == "LEFT" then
 		ns.SetAuraGrowth(icon, "TOPRIGHT", "LEFT", "DOWN")
-		icon:SetPoint("TOPRIGHT", f, "TOPLEFT", -3, 0)
+		icon:SetPoint("TOPRIGHT", f, "TOPLEFT", -(3 + pad), 0)
 	else
 		ns.SetAuraGrowth(icon, "TOPLEFT", "RIGHT", "DOWN")
-		icon:SetPoint("TOPLEFT", f, "TOPRIGHT", 3, 0)
+		icon:SetPoint("TOPLEFT", f, "TOPRIGHT", 3 + pad, 0)
 	end
 	icon:SetShown(a.enabled and a.ccIcon)
 end
@@ -1123,10 +1123,15 @@ function UF:Init()
 			mk:Hide()
 			f.Marker = mk
 			f.OOCIcon = ns.CreateOOCIcon(f.TextLayer, cfg.oocIconSize or 20)
+			if unit == "target" or unit == "focus" then
+				f.Elite = f.TextLayer:CreateTexture(nil, "OVERLAY", nil, 7)
+				f.Elite:SetTexture(ns.MEDIA.star, "CLAMP", "CLAMP", "TRILINEAR")
+				f.Elite:Hide()
+			end
 			UF.frames[unit] = f
 			ns:RegisterMover(unit, f, unitLabels[unit],
-				function() return cfg.point end,
-				function(p) cfg.point = p end)
+				function() return ns.db.units[unit].point end,
+				function(p) ns.db.units[unit].point = p end)
 
 			if cfg.auras and cfg.auras.enabled then
 				BuildAuras(f, cfg.auras, cfg)
@@ -1175,9 +1180,7 @@ function UF:Init()
 		holder:SetSize(1, 1)
 		holder:SetPoint("CENTER")
 		holder.unit = "player"
-		local tmp = { castbar = pc.castbar }
-		tmp.castbar.attached = false
-		UF.LayoutCastbar(holder, tmp.castbar, "playerCastbar", "Player Castbar")
+		UF.LayoutCastbar(holder, pc.castbar, "playerCastbar", "Player Castbar", true)
 		holder.Castbar:SetUnit("player")
 		UF.frames.playerCastbarOnly = holder
 	end
@@ -1277,7 +1280,7 @@ function UF:Refresh()
 	end
 	local holder = UF.frames.playerCastbarOnly
 	if holder then
-		UF.LayoutCastbar(holder, ns.db.units.player.castbar, "playerCastbar", "Player Castbar")
+		UF.LayoutCastbar(holder, ns.db.units.player.castbar, "playerCastbar", "Player Castbar", true)
 	end
 end
 

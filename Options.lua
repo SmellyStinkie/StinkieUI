@@ -532,7 +532,10 @@ function PageMixin:EditModeButton(label)
 	b:SetScript("PreClick", function()
 		if InCombatLockdown() then
 			ns:Print("Leave combat first to open Edit Mode.")
-		elseif O.window and O.window:IsShown() then
+		end
+	end)
+	b:SetScript("PostClick", function()
+		if not InCombatLockdown() and O.window and O.window:IsShown() then
 			O.window:Hide()
 		end
 	end)
@@ -850,6 +853,13 @@ local function BuildCastbarPage(page)
 	page:TextStyle("Swing timer text", function() return swing().textStyle end)
 end
 
+local glowChoices = { { "none", "Off" }, { "static", "On" }, { "pulse", "Pulse" } }
+local function GlowOptions(page, cfg, prefix, label)
+	page:Choice(label or "Glow", glowChoices, Getter(cfg, prefix .. "Glow"), Setter(cfg, prefix .. "Glow"))
+	page:Color("Glow color", Getter(cfg, prefix .. "GlowColor"), Setter(cfg, prefix .. "GlowColor"))
+	page:Slider("Glow thickness", 1, 6, 1, Getter(cfg, prefix .. "GlowThickness"), Setter(cfg, prefix .. "GlowThickness"))
+end
+
 local function BuildPartyPage(page)
 	local function cfg() return ns.db.party end
 	local function ccfg() return ns.db.party.castbar end
@@ -871,11 +881,22 @@ local function BuildPartyPage(page)
 	page:Slider("Power height", 1, 20, 1, Getter(cfg, "powerHeight"), Setter(cfg, "powerHeight"))
 	page:Header("Icons")
 	page:Choice("Trinket side", { { "LEFT", "Left" }, { "RIGHT", "Right" } }, Getter(cfg, "trinketSide"), Setter(cfg, "trinketSide"))
-	page:Note("Defensives sit beyond the trinket; crowd control sits on the other side.", 36)
+	page:Note("Major cooldowns sit beyond the trinket (or right next to the frame outside arena); crowd control sits on the other side.", 36)
 	page:Check("Crowd control icons", Getter(cfg, "ccIcon"), Setter(cfg, "ccIcon"))
 	page:Slider("Crowd control size (0 = frame height)", 0, 80, 1, Getter(cfg, "ccSize"), Setter(cfg, "ccSize"), true)
 	page:Slider("Crowd control icons at once", 1, 3, 1, Getter(cfg, "ccMax"), Setter(cfg, "ccMax"), true)
-	page:Check("Defensive icons", Getter(cfg, "defensiveIcon"), Setter(cfg, "defensiveIcon"))
+	page:Check("Major defensive cooldowns", Getter(cfg, "defensiveIcon"), Setter(cfg, "defensiveIcon"))
+	page:Check("Major offensive cooldowns", Getter(cfg, "offensiveIcon"), Setter(cfg, "offensiveIcon"))
+	page:Choice("Major cooldowns show in", { { "always", "Always" }, { "pvpMplus", "PvP + M+" }, { "pvp", "PvP only" }, { "mplus", "M+ / Dungeons" } },
+		Getter(cfg, "majorCDWhere"), Setter(cfg, "majorCDWhere"))
+	page:Slider("Major cooldown icon size (0 = frame height)", 0, 80, 1, Getter(cfg, "majorCDSize"), Setter(cfg, "majorCDSize"))
+	page:Slider("Major cooldowns per row", 1, 6, 1, Getter(cfg, "majorCDPerRow"), Setter(cfg, "majorCDPerRow"))
+	page:Slider("Defensive icons (each kind)", 1, 3, 1, Getter(cfg, "majorCDDefMax"), Setter(cfg, "majorCDDefMax"))
+	page:Slider("Offensive icons", 1, 4, 1, Getter(cfg, "majorCDOffMax"), Setter(cfg, "majorCDOffMax"))
+	local function aacfg() return ns.db.arenaAssist end
+	GlowOptions(page, aacfg, "partyDef", "Defensive CD glow")
+	GlowOptions(page, aacfg, "partyOff", "Offensive CD glow")
+	page:Note("Shows active major defensives, externals, and offensive cooldowns while running (Blizzard hides teammate remaining cooldowns in Midnight combat).", 46)
 	page:Check("Debuffs (dispellable)", Getter(cfg, "dispelIcons"), Setter(cfg, "dispelIcons"))
 	page:Check("Color health bar when dispellable", Getter(cfg, "dispelColor"), Setter(cfg, "dispelColor"))
 	page:Check("Dispel border when dispellable", Getter(cfg, "dispelBorder"), Setter(cfg, "dispelBorder"))
@@ -917,7 +938,6 @@ local function BuildPartyPage(page)
 	page:Check("Hide in battlegrounds and Blitz", Getter(cfg, "hideInBattlegrounds"), Setter(cfg, "hideInBattlegrounds"))
 	page:Check("Hide in raid groups", Getter(cfg, "hideInRaid"), Setter(cfg, "hideInRaid"))
 	page:Note("Not in arenas: Solo Shuffle counts as a raid group, but the party frames are your team there.", 36)
-	page:Note("Big and external defensives show while they're active.", 22)
 	page:Position(nil, function() return "party" end)
 
 	page:Column(2)
@@ -932,12 +952,6 @@ local function BuildPartyPage(page)
 	PortraitOptions(page, cfg, "party1")
 end
 
-local glowChoices = { { "none", "Off" }, { "static", "On" }, { "pulse", "Pulse" } }
-local function GlowOptions(page, cfg, prefix, label)
-	page:Choice(label or "Glow", glowChoices, Getter(cfg, prefix .. "Glow"), Setter(cfg, prefix .. "Glow"))
-	page:Color("Glow color", Getter(cfg, prefix .. "GlowColor"), Setter(cfg, prefix .. "GlowColor"))
-	page:Slider("Glow thickness", 1, 6, 1, Getter(cfg, prefix .. "GlowThickness"), Setter(cfg, prefix .. "GlowThickness"))
-end
 local whereChoices = { { "arena", "Arena" }, { "pvp", "Arena + BGs" }, { "always", "Always" } }
 
 local function BuildArenaAssistPage(page)
@@ -1015,30 +1029,6 @@ local function BuildArenaAssistPage(page)
 	page:TextStyle("Name text", function() return cfg().kickNameStyle end)
 	GlowOptions(page, cfg, "kick")
 	page:Position(nil, function() return "enemyKicks" end)
-
-	page:Header("Arena Kill alert")
-	page:Check("Show Arena Kill alert (when an enemy dies in arena)", Getter(cfg, "killingBlow"), Setter(cfg, "killingBlow"))
-	page:Note("Arena only (2v2, 3v3, Solo Shuffle and Skirmishes — disabled in Blitz and battlegrounds). Triggers whenever your team kills an enemy player.", 48)
-	page:Button("Test Arena Kill alert", function()
-		if ns.ArenaAssist and ns.ArenaAssist.ShowKillingBlow then ns.ArenaAssist.ShowKillingBlow("Discipline", true, true) end
-	end)
-	page:EditText("Alert text", Getter(cfg, "killingBlowText"), Setter(cfg, "killingBlowText"))
-	page:Check("Show killed enemy's spec (or name when readable)", Getter(cfg, "killingBlowShowVictim"), Setter(cfg, "killingBlowShowVictim"))
-	page:Slider("Duration (seconds)", 0.8, 5, 0.2, Getter(cfg, "killingBlowDuration"), Setter(cfg, "killingBlowDuration"))
-	page:Check("Play a sound", Getter(cfg, "killingBlowSound"), Setter(cfg, "killingBlowSound"))
-	page:Dropdown("Sound", function()
-		local items = {}
-		for _, s in ipairs(ns.SOUNDS or {}) do items[#items + 1] = { s[1], s[2] } end
-		return items
-	end, Getter(cfg, "killingBlowSoundName"), Setter(cfg, "killingBlowSoundName"))
-	page:Slider("Sound volume (% of game volume)", 10, 200, 5, Getter(cfg, "killingBlowVolume"), Setter(cfg, "killingBlowVolume"))
-	page:Button("Preview sound", function()
-		if ns.ArenaAssist and ns.ArenaAssist.PlayKBSound then ns.ArenaAssist.PlayKBSound() end
-	end)
-	page:Note("At 100, plays at your game's volume. Below or above 100 adjusts master volume for two seconds while the sound plays.", 42)
-	page:TextStyle("Arena Kill text", function() return cfg().killingBlowTextStyle end, { maxSize = 100 })
-	page:Position(nil, function() return "killingBlow" end)
-
 end
 
 local function BuildMinimapPage(page)
@@ -1668,6 +1658,16 @@ local function BuildRemindersPage(page)
 	page:Slider("Icon size", 20, 100, 2, Getter(rem, "soulstoneSize"), Setter(rem, "soulstoneSize"))
 	page:TextStyle("Soulstone text", function() return rem().soulstoneTextStyle end, { maxSize = 100 })
 	page:Position(nil, function() return "soulstoneRaid" end)
+	page:Header("Pre-pull consumables & Lust")
+	page:Check("Show missing consumables strip (Mythic+ and Raid only)", Getter(rem, "consumables"), Setter(rem, "consumables"))
+	page:Note("Out of combat only — zero combat CPU. Checks your personal buffs/enchants and Healthstone (when a Warlock is in your group).", 44)
+	page:Check("Food (Well Fed)", Getter(rem, "checkFood"), Setter(rem, "checkFood"))
+	page:Check("Flask / Phial", Getter(rem, "checkFlask"), Setter(rem, "checkFlask"))
+	page:Check("Weapon oil / stone", Getter(rem, "checkWeaponOil"), Setter(rem, "checkWeaponOil"))
+	page:Check("Healthstone (when a Warlock is in group)", Getter(rem, "checkHealthstone"), Setter(rem, "checkHealthstone"))
+	page:Check("Warn when group has no Bloodlust class", Getter(rem, "checkLust"), Setter(rem, "checkLust"))
+	page:Slider("Consumables icon size", 20, 100, 2, Getter(rem, "consumablesSize"), Setter(rem, "consumablesSize"))
+	page:Position(nil, function() return "consumables" end)
 end
 
 local function BuildTalentsPage(page)
@@ -2457,14 +2457,50 @@ local function BuildMythicPlusPage(page)
 	end
 	page:Check("Dungeon teleport popup when joining a group", Getter(tp, "enabled"), Setter(tp, "enabled"))
 	page:Button("Test teleport popup", function() if ns.MPlusTeleport and ns.MPlusTeleport.Test then ns.MPlusTeleport.Test() end end)
-	page:Note("When you join a Group Finder dungeon group for a dungeon whose teleport you have learned, shows a clickable button to cast it (or its remaining cooldown). Press Esc or X to dismiss.", 60)
+	page:Note("When you join or list a Group Finder dungeon group for a dungeon whose teleport you have learned, shows a clickable button to cast it (or its remaining cooldown). Click X to dismiss.", 60)
 	page:Position("Popup position", function() return "mplusTeleport" end)
 
 	page:Column(2)
+	page:Header("Mythic+ Timer & Forces HUD")
+	page:Check("Show flat Mythic+ key timer & enemy forces HUD", Getter(function() return ns.db.misc.mplusTimer end, "enabled"), Setter(function() return ns.db.misc.mplusTimer end, "enabled"))
+	page:Button("Test M+ timer on / off", function()
+		if ns.MPlusTimer then ns.MPlusTimer.SetTestMode(not ns.MPlusTimer.testMode) end
+	end)
+	page:Slider("Timer width", 180, 340, 2, Getter(function() return ns.db.misc.mplusTimer end, "width"), Setter(function() return ns.db.misc.mplusTimer end, "width"))
+	page:Check("Show +3 / +2 / +1 split times", Getter(function() return ns.db.misc.mplusTimer end, "showSplits"), Setter(function() return ns.db.misc.mplusTimer end, "showSplits"))
+	page:Check("Show death counter & time lost", Getter(function() return ns.db.misc.mplusTimer end, "showDeaths"), Setter(function() return ns.db.misc.mplusTimer end, "showDeaths"))
+	page:Check("Show boss checklist", Getter(function() return ns.db.misc.mplusTimer end, "showBosses"), Setter(function() return ns.db.misc.mplusTimer end, "showBosses"))
+	page:Position("Timer position", function() return "mplusTimer" end)
 	page:Header("Keystone")
 	page:Check("Auto-insert Mythic+ keystone at the Font of Power", Getter(auto, "autoKeystone"), Setter(auto, "autoKeystone"))
 	page:Check("Reply to !keys in party and guild chat with my keystone", Getter(auto, "keysResponder"), Setter(auto, "keysResponder"))
 	page:Note("Auto-insert slots your keystone as soon as you open the Font of Power. The !keys responder replies in party or guild chat with a clickable link to your current keystone.", 54)
+end
+
+local function BuildUtilityBarPage(page)
+	local function ub() return ns.db.misc.utilityBar end
+	page:Column(1)
+	page:Header("Pull Timer & Utility Bar")
+	page:Check("Show Raid / Mythic+ Utility Bar", Getter(ub, "enabled"), Setter(ub, "enabled"))
+	page:Button("Test utility bar on / off", function()
+		if ns.UtilityBar then ns.UtilityBar.SetTestMode(not ns.UtilityBar.testMode) end
+	end)
+	page:Note("Compact bar for Ready Check, Pull Countdown (left-click to start, right-click to cancel), Target Markers 1–8, and World Markers 1–8 / Clear.", 56)
+	page:Choice("Show in", {
+		{ "pve", "Dungeons & Raids" },
+		{ "group", "Any group" },
+		{ "always", "Always" },
+	}, Getter(ub, "where"), Setter(ub, "where"))
+	page:Slider("Pull timer seconds", 3, 30, 1, Getter(ub, "pullSeconds"), Setter(ub, "pullSeconds"))
+	page:Slider("Button size", 18, 36, 1, Getter(ub, "buttonSize"), Setter(ub, "buttonSize"))
+
+	page:Column(2)
+	page:Header("Sections & Visibility")
+	page:Check("Show Target Markers (1–8 + clear)", Getter(ub, "showTargets"), Setter(ub, "showTargets"))
+	page:Check("Show World Markers (1–8 + clear)", Getter(ub, "showWorldMarkers"), Setter(ub, "showWorldMarkers"))
+	page:Check("Fade until mouseover", Getter(ub, "mouseover"), Setter(ub, "mouseover"))
+	page:Slider("Faded opacity", 0, 1, 0.05, Getter(ub, "fadeAlpha"), Setter(ub, "fadeAlpha"))
+	page:Position("Bar position", function() return "utilityBar" end)
 end
 
 local function BuildBattleResPage(page)
@@ -2842,6 +2878,16 @@ local function BuildBossPage(page)
 	page:Slider("Power height", 1, 20, 1, Getter(cfg, "powerHeight"), Setter(cfg, "powerHeight"))
 	page:Check("Shields", Getter(cfg, "shields"), Setter(cfg, "shields"))
 	page:Check("Outline your target", Getter(cfg, "highlight"), Setter(cfg, "highlight"))
+	page:Check("Show raid icon (star, skull...)", Getter(cfg, "raidIcon"), Setter(cfg, "raidIcon"))
+	page:Slider("Raid icon size", 10, 32, 1, Getter(cfg, "raidIconSize"), Setter(cfg, "raidIconSize"))
+	page:Choice("Right click", { { "focus", "Focus" }, { "menu", "Menu" }, { "none", "Nothing" } }, Getter(cfg, "rightClick"), Setter(cfg, "rightClick"))
+	page:Header("Auras")
+	page:Check("Show debuffs", Getter(cfg, "debuffs"), Setter(cfg, "debuffs"))
+	page:Check("Only my debuffs", Getter(cfg, "debuffsOnlyMine"), Setter(cfg, "debuffsOnlyMine"))
+	page:Check("Show buffs", Getter(cfg, "buffs"), Setter(cfg, "buffs"))
+	page:Choice("Auras side", { { "LEFT", "Left" }, { "RIGHT", "Right" }, { "ABOVE", "Above" } }, Getter(cfg, "auraSide"), Setter(cfg, "auraSide"))
+	page:Slider("Aura icon size", 12, 36, 1, Getter(cfg, "auraSize"), Setter(cfg, "auraSize"))
+	page:Slider("Max auras", 1, 10, 1, Getter(cfg, "maxAuras"), Setter(cfg, "maxAuras"))
 	page:Position(nil, function() return "bossFrames" end)
 	page:Column(2)
 	page:Header("Castbar")
@@ -2916,8 +2962,10 @@ local function BuildCombatLogPage(page)
 		local instText = instType and instType ~= "none"
 			and (instType .. " (diff " .. tostring(diffID or 0) .. (diffName and diffName ~= "" and (", " .. diffName) or "") .. ")")
 			or "world"
+		local logging = LoggingCombat and LoggingCombat()
+		if ns.issecret(logging) then logging = nil end
 		status:SetText(string.format("Logging: %s\nAdvanced logging: %s\nCurrent match: %s\nInstance: %s",
-			LoggingCombat() and "|cff55ff55on|r" or "|cffaaaaaaoff|r",
+			logging and "|cff55ff55on|r" or "|cffaaaaaaoff|r",
 			GetCVar("advancedCombatLogging") == "1" and "|cff55ff55on|r" or "|cffaaaaaaoff|r",
 			match and ns.CombatLog.labels[match] or "none",
 			instText))
@@ -3147,6 +3195,7 @@ local function BuildGeneralPage(page)
 		C_Timer.After(0.1, function()
 			if O.window then O.window:Hide() end
 			O.window = nil
+			O.searchIndex = nil
 			ns:ToggleOptions()
 		end)
 	end)
@@ -3391,7 +3440,8 @@ function ShowTextPopup(title, text, onImport)
 	p.onImport = onImport
 	p.action:SetShown(onImport ~= nil)
 	p.hint:SetText(onImport and "Paste a Stinkie UI string (Ctrl+V), then Import." or "Ctrl+C to copy, then share it.")
-	p.eb:SetText(text or "")
+	local safe = type(text) == "string" and text:gsub("|K.-|k", "[hidden]"):gsub("|[Kk]", "") or ""
+	p.eb:SetText(safe)
 	p:Show()
 	p.eb:SetFocus()
 	p.eb:HighlightText()
@@ -3747,6 +3797,7 @@ local pages = {
 	{ "PvE", children = {
 		{ "Mythic+", BuildMythicPlusPage },
 		{ "Battle Res", BuildBattleResPage },
+		{ "Utility Bar", BuildUtilityBarPage },
 		{ "Boss Warnings", BuildBossWarningsPage },
 	} },
 	{ "History", BuildMatchHistoryPage },
@@ -3798,7 +3849,9 @@ local function CreateWindow()
 	local hln = (th and th.headerLine) or { BRAND.plum[1], BRAND.plum[2], BRAND.plum[3], 1 }
 	Flat(w, pbg[1], pbg[2], pbg[3], pbg[4] or 0.97)
 	ns.CreateBackdrop(w, 0)
-	table.insert(UISpecialFrames, "StinkieUIOptions")
+	local hasSpec = false
+	for _, nm in ipairs(UISpecialFrames) do if nm == "StinkieUIOptions" then hasSpec = true; break end end
+	if not hasSpec then table.insert(UISpecialFrames, "StinkieUIOptions") end
 
 	-- header band styled by active theme (flat plum in Stinkie Flat)
 	local band = CreateFrame("Frame", nil, w)
@@ -3892,8 +3945,12 @@ local function CreateWindow()
 	reload:SetScript("OnLeave", nil)
 	reload:SetShown(needsReload)
 	O.reloadButton = reload
+	O.SyncPreviewButton = SyncPreviewButton
 	SyncPreviewButton()
-	table.insert(ns.lockCallbacks, SyncPreviewButton)
+	if not O.lockHooked then
+		O.lockHooked = true
+		table.insert(ns.lockCallbacks, function() if O.SyncPreviewButton then O.SyncPreviewButton() end end)
+	end
 	O.previewButton = preview
 
 	local nav = CreateFrame("Frame", nil, w)
@@ -3949,19 +4006,26 @@ local function CreateWindow()
 	track:SetScript("OnMouseUp", function(self) self:SetScript("OnUpdate", nil) end)
 	track:SetScript("OnHide", function(self) self:SetScript("OnUpdate", nil) end)
 	w.scrollTrack = track
-	scroll:SetScript("OnScrollRangeChanged", nil)
-	scroll:SetScript("OnUpdate", function(self)
-		local child = self:GetScrollChild()
+	local lastScroll, lastTotal, lastView
+	local function SyncThumb()
+		local child = scroll:GetScrollChild()
 		local total = child and child:GetHeight() or 1
-		local view = self:GetHeight()
+		local view = scroll:GetHeight() or 0
+		local cur = scroll:GetVerticalScroll() or 0
+		if cur == lastScroll and total == lastTotal and view == lastView then return end
+		lastScroll, lastTotal, lastView = cur, total, view
 		if total <= view + 1 then track:Hide() return end
 		track:Show()
 		local h = math.max(24, view * view / total)
-		local y = (view - h) * (self:GetVerticalScroll() / (total - view))
+		local y = (view - h) * (cur / (total - view))
 		thumb:SetHeight(h)
 		thumb:ClearAllPoints()
 		thumb:SetPoint("TOP", track, "TOP", 0, -y)
-	end)
+	end
+	scroll:SetScript("OnVerticalScroll", SyncThumb)
+	scroll:SetScript("OnScrollRangeChanged", SyncThumb)
+	scroll:SetScript("OnSizeChanged", SyncThumb)
+	scroll:SetScript("OnShow", function() lastScroll = nil; SyncThumb() end)
 
 	-- brief accent flash over a searched option or jumped-to section header
 	local flash = CreateFrame("Frame", nil, w)
@@ -4080,8 +4144,9 @@ local function CreateWindow()
 		["PvP > BG Timers"] = { "bgTimers" },
 		["PvP > Blitz Map"] = { "blitzMap" },
 		["PvP > Queue Time & MMR"] = { "queueInfo" },
-		["PvE > Mythic+"] = { { "misc", "mplusTeleport" }, { "misc", "auto", "autoKeystone" }, { "misc", "auto", "keysResponder" } },
+		["PvE > Mythic+"] = { { "misc", "mplusTeleport" }, { "misc", "mplusTimer" }, { "misc", "auto", "autoKeystone" }, { "misc", "auto", "keysResponder" } },
 		["PvE > Battle Res"] = { { "misc", "battleRes" } },
+		["PvE > Utility Bar"] = { { "misc", "utilityBar" } },
 		["PvE > Boss Warnings"] = { "bossWarnings" },
 		["History"] = { "matchHistory" },
 		["Interface > Action Bars"] = { "actionBars" },
@@ -4097,7 +4162,7 @@ local function CreateWindow()
 		["Interface > Window Skins"] = { "skins" },
 		["Quality of Life > Combat Indicator"] = { "combat" },
 		["Quality of Life > GCD History & APM"] = { { "misc", "gcd" }, { "misc", "apm" } },
-		["Quality of Life > Automation"] = { { "misc", "decor" }, { "misc", "quickBuy" }, { "misc", "autoQuest" }, { "misc", "autoRepair" }, { "misc", "autoSell" }, { "misc", "autoRelease" }, { "misc", "autoAssistBlitz" } },
+		["Quality of Life > Automation"] = { { "misc", "decor" }, { "misc", "quickBuy" }, { "misc", "auto" } },
 		["Quality of Life > Reminders"] = { { "misc", "reminders" } },
 		["Quality of Life > Quest Marker"] = { { "misc", "questArrow" } },
 		["Quality of Life > Cursor"] = { "cursor" },
@@ -4288,6 +4353,7 @@ local function CreateWindow()
 				-- one page failing to build must not stop the search
 				local ok, err = pcall(leaf.build, page)
 				if not ok then ns.Error(err) end
+				AddResetFooter(page, leaf)
 				built[i] = page
 			end
 			local list = {}
@@ -4393,7 +4459,9 @@ function O:Init()
 	if not (Settings and Settings.RegisterCanvasLayoutCategory) then return end
 	local panel = CreateFrame("Frame")
 	O.gamePanel = panel
-	local function leave() if SettingsPanel and SettingsPanel:IsShown() then HideUIPanel(SettingsPanel) end end
+	local function leave()
+		if SettingsPanel and SettingsPanel:IsShown() and not InCombatLockdown() then HideUIPanel(SettingsPanel) end
+	end
 	local logo = panel:CreateTexture(nil, "ARTWORK")
 	logo:SetSize(128, 128)
 	logo:SetPoint("TOPLEFT", 16, -16)

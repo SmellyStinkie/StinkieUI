@@ -113,9 +113,13 @@ function BW.Fit(fs, widest)
 	if not (fs.SetTextScale and fs.SetWidth and fs.SetHeight) then return false end
 	local measure = fs.GetUnboundedStringWidth or fs.GetStringWidth
 	if not measure then return false end
+	local prevScale = fs.GetTextScale and fs:GetTextScale()
 	fs:SetTextScale(1)
 	local width = measure(fs)
-	if issecret(width) or type(width) ~= "number" then return false end
+	if issecret(width) or type(width) ~= "number" then
+		if prevScale and not issecret(prevScale) then fs:SetTextScale(prevScale) end
+		return false
+	end
 	if widest > 0 and width > widest then
 		fs:SetWidth(widest) -- wraps
 	else

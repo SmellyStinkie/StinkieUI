@@ -399,179 +399,12 @@ function AA:UpdateKickEvents()
 	end
 end
 
----------------------------------------------------------------------------
--- Arena Kill Alert (flat Stinkie-styled banner + optional sound; off by default).
--- Arena only (2v2, 3v3, Solo Shuffle, Skirmish — disabled in Blitz and BGs).
--- Fires when an enemy player on arena1-3 dies (ignoring Feign Death and stealth).
----------------------------------------------------------------------------
-local kbLastAt = 0
-local kbFadeUntil = 0
-local kbVolToken = 0
-local kbArenaDead = {}
-local KB_MASTER = "Sound_MasterVolume"
-local KB_SOUND_SECS = 2
-
-function AA.ResetKBState()
-	kbLastAt = 0
-	kbFadeUntil = 0
-	wipe(kbArenaDead)
-end
-
+-- Safety cleanup: restore Sound_MasterVolume if an earlier version left popVolumeWas saved.
 function AA.RestoreKBVolume()
 	local was = StinkieUIDB and StinkieUIDB.popVolumeWas
 	if not was then return end
 	StinkieUIDB.popVolumeWas = nil
-	if C_CVar and C_CVar.SetCVar then pcall(C_CVar.SetCVar, KB_MASTER, was) end
-end
-
-local function AdjustKBVolume()
-	local pct = tonumber(cfg().killingBlowVolume) or 100
-	if pct == 100 or type(StinkieUIDB) ~= "table" or StinkieUIDB.popVolumeWas then return false end
-	if not (C_CVar and C_CVar.GetCVar and C_CVar.SetCVar) then return false end
-	local cur = tonumber(C_CVar.GetCVar(KB_MASTER))
-	if not cur then return false end
-	local target = math.max(0, math.min(1, cur * math.max(pct, 0) / 100))
-	StinkieUIDB.popVolumeWas = tostring(cur)
-	if not pcall(C_CVar.SetCVar, KB_MASTER, tostring(target)) then AA.RestoreKBVolume(); return false end
-	kbVolToken = kbVolToken + 1
-	local token = kbVolToken
-	C_Timer.After(KB_SOUND_SECS, function()
-		if token == kbVolToken then AA.RestoreKBVolume() end
-	end)
-	return true
-end
-
-function AA.PlayKBSound()
-	if not PlaySound then return false end
-	local kit = ns.SoundKit and ns.SoundKit(cfg().killingBlowSoundName or "readyCheck")
-	if not kit then return false end
-	pcall(AdjustKBVolume)
-	pcall(PlaySound, kit, "Master")
-	return true
-end
-
-local function LayoutKB()
-	local f = AA.kbHolder
-	if not f then return end
-	local c = cfg()
-	local style = c.killingBlowTextStyle or { size = 34, outline = "THICKOUTLINE", color = { 0.75, 0.80, 0.16 } }
-	ns.ApplyText(f.text, style)
-	local sz = style.size or 34
-	local label = (c.killingBlowText and c.killingBlowText ~= "") and c.killingBlowText or "ENEMY DOWN!"
-	if not f.text:GetText() or f.text:GetText() == "" then f.text:SetText(label) end
-	local tw = f.text.GetStringWidth and f.text:GetStringWidth() or 0
-	if issecret(tw) or type(tw) ~= "number" or tw <= 0 then
-		tw = sz * math.max(6, #label) * 0.58
-	end
-	local w = math.max(240, math.ceil(tw + 28))
-	local subH = (c.killingBlowShowVictim and 22) or 4
-	f:SetSize(w, math.ceil(sz + subH + 14))
-	if f.line then
-		local col = style.color or ns.ACCENT
-		f.line:SetWidth(math.max(140, math.min(w - 20, math.ceil(tw))))
-		f.line:SetColorTexture(col[1], col[2], col[3], 0.85)
-	end
-	ns:ApplyPoint(f, c.killingBlowPoint)
-	f.SUIActive = c.killingBlow and true or false
-end
-
-function AA.ShowKillingBlow(victim, isTest, playSound)
-	local f = AA.kbHolder
-	if not f then return false end
-	local c = cfg()
-	if not isTest then
-		if not c.killingBlow or InstanceType() ~= "arena" then return false end
-		local now = GetTime()
-		if now - kbLastAt < 0.25 then return false end
-		kbLastAt = now
-	end
-	local label = (c.killingBlowText and c.killingBlowText ~= "") and c.killingBlowText or "ENEMY DOWN!"
-	if c.killingBlowShowVictim and type(victim) == "string" and not issecret(victim) and victim ~= "" then
-		f.text:SetText(label)
-		f.sub:SetText(victim)
-		f.sub:Show()
-	else
-		f.text:SetText(label)
-		f.sub:Hide()
-	end
-	LayoutKB()
-	if c.killingBlowSound and (not isTest or playSound) then
-		AA.PlayKBSound()
-	end
-	f:SetAlpha(1)
-	f:Show()
-	if isTest and AA.testMode then
-		kbFadeUntil = 0
-		f:SetScript("OnUpdate", nil)
-	else
-		local dur = math.max(0.6, tonumber(c.killingBlowDuration) or 2.0)
-		local born = GetTime()
-		kbFadeUntil = born + dur
-		f:SetScript("OnUpdate", function(self)
-			if AA.testMode then self:SetScript("OnUpdate", nil); self:SetAlpha(1); return end
-			local left = kbFadeUntil - GetTime()
-			if left <= 0 then
-				self:SetScript("OnUpdate", nil)
-				self:Hide()
-			elseif left < 0.5 then
-				self:SetAlpha(left / 0.5)
-			else
-				self:SetAlpha(1)
-			end
-		end)
-	end
-	return true
-end
-
-local function ArenaVictimLabel(slot, unit)
-	if UnitName then
-		local ok, name = pcall(UnitName, unit)
-		if ok and readable(name) and type(name) == "string" and name ~= "" then return name end
-	end
-	if slot and GetArenaOpponentSpec and GetSpecializationInfoByID then
-		local ok, specID = pcall(GetArenaOpponentSpec, slot)
-		if ok and readable(specID) and type(specID) == "number" and specID > 0 then
-			local ok2, _, specName = pcall(GetSpecializationInfoByID, specID)
-			if ok2 and readable(specName) and type(specName) == "string" and specName ~= "" then
-				return specName
-			end
-		end
-	end
-	return nil
-end
-
-function AA.CheckArenaKill(unit)
-	if not cfg().killingBlow or InstanceType() ~= "arena" then return false end
-	if type(unit) ~= "string" then return false end
-	local slot = tonumber(unit:match("^arena([123])$"))
-	if not slot then return false end
-	if not UnitExists(unit) then return false end
-	if UnitIsFeignDeath then
-		local okF, feign = pcall(UnitIsFeignDeath, unit)
-		if okF and not issecret(feign) and feign then return false end
-	end
-	if not UnitIsDeadOrGhost then return false end
-	local okD, dead = pcall(UnitIsDeadOrGhost, unit)
-	if not (okD and not issecret(dead)) then return false end
-	if not dead then
-		kbArenaDead[unit] = nil
-		return false
-	end
-	if kbArenaDead[unit] then return false end
-	kbArenaDead[unit] = true
-	return AA.ShowKillingBlow(ArenaVictimLabel(slot, unit))
-end
-
-function AA.UpdateKB()
-	local f = AA.kbHolder
-	if not f then return end
-	LayoutKB()
-	if AA.testMode and cfg().killingBlow then
-		AA.ShowKillingBlow("Discipline", true)
-	elseif kbFadeUntil <= GetTime() then
-		f:SetScript("OnUpdate", nil)
-		f:Hide()
-	end
+	if C_CVar and C_CVar.SetCVar then pcall(C_CVar.SetCVar, "Sound_MasterVolume", was) end
 end
 
 ---------------------------------------------------------------------------
@@ -613,19 +446,6 @@ function AA:Init()
 	AA.healerHolder = Holder("StinkieUI_HealerCC", "healerCC", "Healer in CC", "healerPoint")
 	AA.precogHolder = Holder("StinkieUI_Precog", "precog", "Precognition", "precogPoint")
 	AA.kickHolder = Holder("StinkieUI_EnemyKicks", "enemyKicks", "Enemy Kicks", "kickPoint")
-	local kb = Holder("StinkieUI_KillingBlow", "killingBlow", "Arena Kill", "killingBlowPoint")
-	kb.text = kb:CreateFontString(nil, "OVERLAY")
-	kb.text:SetPoint("TOP", 0, -2)
-	kb.text:SetJustifyH("CENTER")
-	kb.line = kb:CreateTexture(nil, "ARTWORK")
-	kb.line:SetHeight(2)
-	kb.line:SetPoint("TOP", kb.text, "BOTTOM", 0, -3)
-	kb.line:SetWidth(180)
-	kb.sub = ns.CreateText(kb, 14, "CENTER")
-	kb.sub:SetPoint("TOP", kb.line, "BOTTOM", 0, -3)
-	kb.sub:SetTextColor(ns.BRAND.cream[1], ns.BRAND.cream[2], ns.BRAND.cream[3])
-	kb:Hide()
-	AA.kbHolder = kb
 
 	-- test-mode stand-ins
 	local hp = IconFrame(AA.healerHolder)
@@ -643,43 +463,10 @@ function AA:Init()
 	AA.precogPreview = pp
 
 	local ev = CreateFrame("Frame")
-	for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "GROUP_ROSTER_UPDATE", "PLAYER_ROLES_ASSIGNED",
-		"PVP_MATCH_STATE_CHANGED", "ARENA_PREP_OPPONENT_SPECIALIZATIONS" }) do
+	for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "GROUP_ROSTER_UPDATE", "PLAYER_ROLES_ASSIGNED" }) do
 		ev:RegisterEvent(e)
 	end
-	ev:SetScript("OnEvent", function(_, event)
-		if event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" or event == "ARENA_PREP_OPPONENT_SPECIALIZATIONS" then
-			wipe(kbArenaDead)
-		elseif event == "PVP_MATCH_STATE_CHANGED" then
-			local st = C_PvP and C_PvP.GetActiveMatchState and C_PvP.GetActiveMatchState()
-			local MS = Enum and Enum.PvPMatchState
-			if st and MS and (st == MS.Inactive or st == MS.StartUp or st == MS.Waiting) then
-				wipe(kbArenaDead)
-			end
-		end
-		AA:Refresh()
-	end)
-	ns:On("PVP_MATCH_ACTIVE", function() wipe(kbArenaDead) end)
-	-- Only listen to UNIT_HEALTH / UNIT_FLAGS while in an arena with Arena Kill enabled,
-	-- avoiding hundreds of wasted event calls/sec in raids and Mythic+.
-	local kbEv = CreateFrame("Frame")
-	kbEv:SetScript("OnEvent", function(_, _, u)
-		if u then AA.CheckArenaKill(u) end
-	end)
-	AA.kbEv = kbEv
-	function AA.SyncKBEvents()
-		local want = cfg().killingBlow and InstanceType() == "arena"
-		if want and not kbEv.listening then
-			kbEv.listening = true
-			kbEv:RegisterEvent("UNIT_HEALTH")
-			kbEv:RegisterEvent("UNIT_FLAGS")
-			kbEv:RegisterEvent("ARENA_OPPONENT_UPDATE")
-		elseif not want and kbEv.listening then
-			kbEv.listening = nil
-			kbEv:UnregisterAllEvents()
-		end
-	end
-	ns:On("PLAYER_LOGOUT", AA.RestoreKBVolume)
+	ev:SetScript("OnEvent", function() AA:Refresh() end)
 	AA.RestoreKBVolume()
 	-- Dedicated 0.5s ticker frame sleeps whenever neither raid healer gating nor kick expiry is needed.
 	local ticker = CreateFrame("Frame")
@@ -932,11 +719,11 @@ end
 
 function AA:Refresh()
 	if not AA.healerHolder then return end
-	for _, h in ipairs({ AA.healerHolder, AA.precogHolder, AA.kickHolder, AA.kbHolder }) do
+	for _, h in ipairs({ AA.healerHolder, AA.precogHolder, AA.kickHolder }) do
 		if h then h:SetScale(ns.db.scale) end
 	end
 	-- each part on its own, so a failure in one can't switch off the others
-	for _, fn in ipairs({ AA.UpdateHealers, AA.UpdatePrecog, AA.UpdateKickEvents, AA.LayoutKicks, AA.UpdateKB, AA.UpdateConquestProgress, AA.SyncKBEvents, AA.SyncTicker }) do
+	for _, fn in ipairs({ AA.UpdateHealers, AA.UpdatePrecog, AA.UpdateKickEvents, AA.LayoutKicks, AA.UpdateConquestProgress, AA.SyncTicker }) do
 		if fn then
 			local ok, err = pcall(fn, AA)
 			if not ok then ns.Error(err) end

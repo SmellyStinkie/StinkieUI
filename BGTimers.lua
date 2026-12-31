@@ -301,6 +301,10 @@ local function SyncCycleTimer(id, node)
 end
 
 function T:ScanNodes(first)
+	if not mapID and T.inBG then
+		mapID = C_Map.GetBestMapForUnit("player")
+		if mapID then duration = MapDuration() end
+	end
 	local cycle = T.UsesCycle()
 	if not (cfg().nodes and mapID and (cycle or (duration and duration > 0))) then return end
 	local ids = C_AreaPoiInfo.GetAreaPOIForMap(mapID) or {}
@@ -315,11 +319,17 @@ function T:ScanNodes(first)
 			local sig = tostring(atlas) .. "|" .. tostring(tex)
 			local node = nodes[id]
 			if not node then
-				nodes[id] = { sig = sig, name = info.name }
+				node = { sig = sig, name = info.name }
+				nodes[id] = node
 				-- joining mid-match: an icon already showing "contested" gets a timer of unknown length
 				local state, team = L.AtlasState(atlas)
 				if state == "CONTESTED" and not first then
-					nodes[id].timerEnd, nodes[id].team = now + duration, team
+					if cycle then
+						if L.OnCycleChange(node, now, atlas) then SyncCycleTimer(id, node) end
+					elseif duration and duration > 0 then
+						node.timerEnd, node.team = now + duration, team
+						SetTimer("node" .. id, "node", node.name, node.timerEnd, duration, node.team)
+					end
 				end
 			elseif node.sig ~= sig and cycle then
 				node.sig = sig
@@ -373,7 +383,7 @@ local function ReadScore()
 		if w.widgetType == DOUBLE then
 			local info = W.GetDoubleStatusBarWidgetVisualizationInfo(w.widgetID)
 			-- Resource score bars have large point caps (1500+); skip small flag-count bars (e.g. 3)
-			if info and readable(info.leftBarValue) and readable(info.rightBarValue) and readable(info.leftBarMax)
+			if info and readable(info.leftBarValue) and readable(info.rightBarValue) and readable(info.leftBarMax) and readable(info.rightBarMax)
 				and info.leftBarMax >= 100 and info.leftBarMax == info.rightBarMax then
 				return info.leftBarValue, info.rightBarValue, info.leftBarMax
 			end
@@ -437,7 +447,7 @@ local function OnUpdate(_, elapsed)
 		local t = active[i]
 		if t.kind == "node" and t.endTime and t.endTime < now - 1 then table.remove(active, i) end
 	end
-	if not T.testMode then Render(now) end
+	if not (T.testMode or ns.unlocked) then Render(now) end
 end
 
 function T:UpdateActive()

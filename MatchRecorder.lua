@@ -404,8 +404,9 @@ function R.Read(statNames, heroNames)
 		local ok, s = pcall(C_PvP.GetScoreInfoByPlayerGuid, myGUID)
 		if ok and s and readable(s.damageDone) and readable(s.healingDone) then
 			local hits = {}
+			local skb = readable(s.killingBlows) and s.killingBlows or 0
 			for i, p in ipairs(players) do
-				if p.dmg == s.damageDone and p.heal == s.healingDone and p.kb == s.killingBlows
+				if p.dmg == s.damageDone and p.heal == s.healingDone and p.kb == skb
 					and p.class == ClassID(s.classToken) then hits[#hits + 1] = i end
 			end
 			if #hits == 1 then me = hits[1] end
@@ -779,7 +780,13 @@ local function TryShuffleSnapshot()
 		return
 	end
 	if shuffle.snapTries < 6 then
-		C_Timer.After(1, TryShuffleSnapshot)
+		if not shuffle.snapTimerPending then
+			shuffle.snapTimerPending = true
+			C_Timer.After(1, function()
+				shuffle.snapTimerPending = nil
+				TryShuffleSnapshot()
+			end)
+		end
 	else
 		shuffle.pendingSnap = nil
 	end
@@ -1263,7 +1270,7 @@ local function SpecIDFromIcon(classID, iconID)
 end
 R.SpecIDFromIcon = SpecIDFromIcon
 
-local ROLE_STR_BY_BIT = { [2] = "TANK", [4] = "HEALER", [8] = "DAMAGER" }
+local ROLE_STR_BY_BIT = { [1] = "TANK", [4] = "HEALER", [8] = "DAMAGER" }
 local specByClassRole = {}
 local function SpecIDFromClassRole(classID, roleBit)
 	local wantRole = ROLE_STR_BY_BIT[roleBit]
@@ -1296,7 +1303,30 @@ local function PetUnitFor(u)
 	return nil
 end
 
-local function CapturePvERoster(mySpec)
+local function SnapshotGroupSpecs()
+	local out = {}
+	local function add(u)
+		if not UnitExists(u) then return end
+		local name, realm = UnitName(u)
+		if not readable(name) or name == "" then return end
+		local full = (readable(realm) and realm ~= "") and (name .. "-" .. R.Realm(realm)) or (name .. "-" .. MyRealm())
+		local sp = ns.Roles and ns.Roles.GetSpecID and ns.Roles.GetSpecID(u)
+		if not sp and GetInspectSpecialization then
+			local ok, v = pcall(GetInspectSpecialization, u)
+			if ok and readable(v) and v > 0 then sp = v end
+		end
+		if sp and sp > 0 then out[full] = sp end
+	end
+	if IsInRaid and IsInRaid() then
+		local n = GetNumGroupMembers and GetNumGroupMembers() or 0
+		for i = 1, n do add("raid" .. i) end
+	elseif IsInGroup and IsInGroup() then
+		for i = 1, 4 do add("party" .. i) end
+	end
+	return out
+end
+
+local function CapturePvERoster(mySpec, prevSpecs)
 	local players, guidToIdx, petToIdx, seen, meIdx = {}, {}, {}, {}, nil
 	local function addUnit(u)
 		if not UnitExists(u) then return end
@@ -1312,9 +1342,15 @@ local function CapturePvERoster(mySpec)
 		local race = UnitRace and select(1, UnitRace(u))
 		local guid = UnitGUID(u)
 		local spec = (u == "player") and mySpec or nil
+		if not spec and ns.Roles and ns.Roles.GetSpecID then
+			spec = ns.Roles.GetSpecID(u)
+		end
 		if not spec and GetInspectSpecialization then
 			local ok, sp = pcall(GetInspectSpecialization, u)
 			if ok and readable(sp) and sp > 0 then spec = sp end
+		end
+		if not spec and prevSpecs and prevSpecs[full] then
+			spec = prevSpecs[full]
 		end
 		local idx = #players + 1
 		players[idx] = {
@@ -1370,9 +1406,9 @@ function R.AttachPvEDamageMeter(m, guidToIdx, dmBefore, fallbackType, petToIdx)
 		return byFull[full] or byBase[base] or (petToIdx and (petToIdx[name] or petToIdx[base]))
 	end
 	local function collect(sess, field)
-		if type(sess) ~= "table" or type(sess.combatSources) ~= "table" then return end
+		if not ns.istable(sess) or not ns.istable(sess.combatSources) then return end
 		for _, src in ipairs(sess.combatSources) do
-			if src and readable(src.totalAmount) then
+			if ns.istable(src) and readable(src.totalAmount) then
 				local idx = resolve(src)
 				if idx then
 					local p = m.players[idx]
@@ -1382,8 +1418,12 @@ function R.AttachPvEDamageMeter(m, guidToIdx, dmBefore, fallbackType, petToIdx)
 					elseif amt > 0 then
 						p[field] = (p[field] or 0) + amt
 					end
-					if not p.spec and readable(src.specIconID) then
-						p.spec = SpecIDFromIcon(p.class, src.specIconID)
+					-- Prefer live damage meter spec (most authoritative if teammate respecced mid-session)
+					if readable(src.specID) and type(src.specID) == "number" and src.specID > 0 then
+						p.spec = src.specID
+					elseif readable(src.specIconID) then
+						local dmSpec = SpecIDFromIcon(p.class, src.specIconID)
+						if dmSpec then p.spec = dmSpec end
 					end
 				end
 			end
@@ -1458,10 +1498,11 @@ function R.OnMPlusStart()
 		if ok and readable(sc) then scoreBefore = sc end
 	end
 	local dmBefore = DamageMeterSessionSet()
+	if ns.Roles and ns.Roles.RequestGroup then ns.Roles.RequestGroup() end
 	pve.mplus = {
 		active = true, startT = GetTime(), mapID = readable(mapID) and mapID or nil,
 		level = level, affixes = affixes, scoreBefore = scoreBefore, dmBefore = dmBefore,
-		season = CurrentPvESeason(),
+		season = CurrentPvESeason(), startSpecs = SnapshotGroupSpecs(),
 	}
 end
 
@@ -1494,7 +1535,12 @@ function R.RecordMPlus(info)
 	elseif st.startT then
 		dur = math.max(1, math.floor(GetTime() - st.startT + 0.5))
 	end
-	local onTime = info and readable(info.onTime) and info.onTime or (dur and par and dur <= par) or false
+	local onTime
+	if info and readable(info.onTime) then
+		onTime = info.onTime
+	else
+		onTime = (dur and par and dur <= par) and true or false
+	end
 	local upg = (info and readable(info.keystoneUpgradeLevels) and info.keystoneUpgradeLevels) or (onTime and 1 or 0)
 	local scoreAfter
 	if info and readable(info.newOverallDungeonScore) and info.newOverallDungeonScore > 0 then
@@ -1511,7 +1557,7 @@ function R.RecordMPlus(info)
 	local season = CurrentPvESeason() or st.season
 	local box = Inbox()
 	local mySpec, myHero = CurrentHeroAndSpec(box.heroNames)
-	local players, guidToIdx, meIdx, petToIdx = CapturePvERoster(mySpec)
+	local players, guidToIdx, meIdx, petToIdx = CapturePvERoster(mySpec, st and st.startSpecs)
 	local m = {
 		t = time(), char = R.MyChar(), bracket = "mplus", map = mapName, mapID = mapID,
 		dur = dur, result = onTime and "W" or "L",
@@ -1521,7 +1567,7 @@ function R.RecordMPlus(info)
 		pveDeaths = deathCount, affixes = st.affixes, players = players,
 	}
 	local ST = Enum and Enum.DamageMeterSessionType
-	R.AttachPvEDamageMeter(m, guidToIdx, st.dmBefore, ST and ST.Overall, petToIdx)
+	pcall(R.AttachPvEDamageMeter, m, guidToIdx, st.dmBefore, ST and ST.Overall, petToIdx)
 	if not m.pveDeaths then
 		local sumD = 0
 		for _, p in ipairs(players) do sumD = sumD + (p.deaths or 0) end
@@ -1579,7 +1625,7 @@ function R.RecordMPlusAbandoned()
 	local season = CurrentPvESeason() or st.season
 	local box = Inbox()
 	local mySpec, myHero = CurrentHeroAndSpec(box.heroNames)
-	local players, guidToIdx, meIdx, petToIdx = CapturePvERoster(mySpec)
+	local players, guidToIdx, meIdx, petToIdx = CapturePvERoster(mySpec, st and st.startSpecs)
 	local m = {
 		t = time(), char = R.MyChar(), bracket = "mplus", map = mapName, mapID = mapID,
 		dur = dur, result = "A",
@@ -1589,7 +1635,7 @@ function R.RecordMPlusAbandoned()
 		pveDeaths = deathCount, affixes = st.affixes, players = players,
 	}
 	local ST = Enum and Enum.DamageMeterSessionType
-	R.AttachPvEDamageMeter(m, guidToIdx, st.dmBefore, ST and ST.Overall, petToIdx)
+	pcall(R.AttachPvEDamageMeter, m, guidToIdx, st.dmBefore, ST and ST.Overall, petToIdx)
 	if not m.pveDeaths then
 		local sumD = 0
 		for _, p in ipairs(players) do sumD = sumD + (p.deaths or 0) end
@@ -1609,11 +1655,13 @@ function R.OnEncounterStart(encounterID, encounterName, difficultyID, groupSize)
 	if not (cfg().enabled and cfg().raid) then return end
 	local instName, instType, _, _, _, _, _, instID = GetInstanceInfo()
 	if instType ~= "raid" then return end
+	if ns.Roles and ns.Roles.RequestGroup then ns.Roles.RequestGroup() end
 	pve.raid = {
 		id = encounterID, boss = readable(encounterName) and encounterName or nil,
 		diff = difficultyID, size = groupSize,
 		map = readable(instName) and instName or nil, mapID = instID,
 		startT = GetTime(), dmBefore = DamageMeterSessionSet(),
+		startSpecs = SnapshotGroupSpecs(),
 	}
 end
 
@@ -1622,7 +1670,9 @@ function R.RecordRaid(encounterID, encounterName, difficultyID, groupSize, succe
 	pve.raid = nil
 	if not (cfg().enabled and cfg().raid) then return end
 	local instName, instType, _, _, _, _, _, instID = GetInstanceInfo()
-	if instType ~= "raid" and not st then return end
+	if instType ~= "raid" then return end
+	if st and st.mapID and instID and st.mapID ~= instID then st = nil end
+	if st and st.id and encounterID and st.id ~= encounterID then st = nil end
 	local killed = (success == 1 or success == true)
 	if not killed and not cfg().raidWipes then return end
 	local diff = difficultyID or (st and st.diff)
@@ -1632,7 +1682,7 @@ function R.RecordRaid(encounterID, encounterName, difficultyID, groupSize, succe
 	local dur = st and st.startT and math.max(1, math.floor(GetTime() - st.startT + 0.5)) or nil
 	local box = Inbox()
 	local mySpec, myHero = CurrentHeroAndSpec(box.heroNames)
-	local players, guidToIdx, meIdx, petToIdx = CapturePvERoster(mySpec)
+	local players, guidToIdx, meIdx, petToIdx = CapturePvERoster(mySpec, st and st.startSpecs)
 	local m = {
 		t = time(), char = R.MyChar(), bracket = bracket, map = mapName, mapID = (st and st.mapID) or instID,
 		dur = dur, result = killed and "W" or "L",
@@ -1640,7 +1690,7 @@ function R.RecordRaid(encounterID, encounterName, difficultyID, groupSize, succe
 		me = meIdx, team = 0, boss = boss, players = players,
 	}
 	local ST = Enum and Enum.DamageMeterSessionType
-	R.AttachPvEDamageMeter(m, guidToIdx, st and st.dmBefore, ST and ST.Current, petToIdx)
+	pcall(R.AttachPvEDamageMeter, m, guidToIdx, st and st.dmBefore, ST and ST.Current, petToIdx)
 	local sumD = 0
 	for _, p in ipairs(players) do sumD = sumD + (p.deaths or 0) end
 	m.pveDeaths = sumD
@@ -1661,10 +1711,12 @@ local state = { done = false, tries = 0 }
 R.state = state
 R.MAX_TRIES = 45
 
-local function Reset() state.done, state.pending, state.tries, state.candidate = false, false, 0, nil end
+local function Reset()
+	state.done, state.pending, state.tries, state.candidate, state.startedAt, state.timerPending = false, false, 0, nil, nil, nil
+end
 
 local function Finish(m)
-	state.done, state.pending, state.candidate, state.matchDmBefore = true, false, nil, nil
+	state.done, state.pending, state.candidate, state.matchDmBefore, state.startedAt, state.timerPending = true, false, nil, nil, nil, nil
 	R.ResetShuffle()
 	local key = R.BRACKET_SETTING[m.bracket]
 	-- queue time (waiting outside other matches only), taken even if this bracket isn't saved
@@ -1676,7 +1728,17 @@ local function Finish(m)
 end
 R.Finish = Finish
 
-local function TryRecord()
+local TryRecord
+local function ScheduleTryRecord()
+	if state.timerPending then return end
+	state.timerPending = true
+	C_Timer.After(1, function()
+		state.timerPending = nil
+		TryRecord()
+	end)
+end
+
+TryRecord = function()
 	if state.done or not state.pending then return end
 	state.tries = state.tries + 1
 	local box = Inbox()
@@ -1684,11 +1746,17 @@ local function TryRecord()
 	-- rated: the game fills in rating and MMR changes a moment after the scoreboard appears.
 	-- Saved too early, a win or loss looked like +0. Wait for them (up to ~8 s), then save anyway.
 	-- What was read so far is kept, so leaving the match during the wait still saves it.
-	local waitOk, waiting = pcall(function() return m and R.RATED[m.bracket] and state.tries < 8 and not R.HasChanges(m) end)
+	local waitOk, waiting = pcall(function()
+		if not (m and R.RATED[m.bracket] and not R.HasChanges(m)) then return false end
+		if state.startedAt then
+			return (GetTime() - state.startedAt) < 8 and state.tries < 20
+		end
+		return state.tries < 8
+	end)
 	if ok and m and waitOk and waiting then
 		state.candidate = m
 		RequestBattlefieldScoreData()
-		C_Timer.After(1, TryRecord)
+		ScheduleTryRecord()
 		return
 	end
 	if ok and m then return Finish(m) end
@@ -1697,7 +1765,7 @@ local function TryRecord()
 	-- written each time, so a match that went missing says why in the saved variables
 	R.Note("retrying", nil, why)
 	if state.tries < R.MAX_TRIES then
-		C_Timer.After(1, TryRecord)
+		ScheduleTryRecord()
 	else
 		state.pending = false
 		R.Note("unreadable", nil, why)
@@ -1714,8 +1782,15 @@ function R:Init()
 		if IsShuffleMatch() then R.OnShuffleState() end
 	end)
 	ns:On("PVP_MATCH_STATE_CHANGED", function() R.OnShuffleState() end)
+	local function MaybeInspectPvEGroup()
+		if not (cfg().enabled and (cfg().mplus or cfg().raid)) then return end
+		if not (ns.Roles and ns.Roles.RequestGroup) then return end
+		local _, instType = IsInInstance()
+		if instType == "party" or instType == "raid" then ns.Roles.RequestGroup() end
+	end
 	ns:On("GROUP_ROSTER_UPDATE", function()
 		if shuffle.active and shuffle.current then CaptureRoundRoster() end
+		MaybeInspectPvEGroup()
 	end)
 	ns:On("ARENA_OPPONENT_UPDATE", function()
 		if shuffle.active and shuffle.current then CaptureRoundRoster() end
@@ -1736,11 +1811,13 @@ function R:Init()
 		Reset()
 		state.matchDmBefore = R.Bracket() and DamageMeterSessionSet() or nil
 		if not IsShuffleMatch() then R.ResetShuffle() else R.OnShuffleState() end
+		pve.raid = nil
 		if C_ChallengeMode and C_ChallengeMode.IsChallengeModeActive and C_ChallengeMode.IsChallengeModeActive() then
 			R.OnMPlusStart()
 		else
 			pve.mplus = nil
 		end
+		MaybeInspectPvEGroup()
 	end)
 	ns:On("CHALLENGE_MODE_START", function() R.OnMPlusStart() end)
 	ns:On("CHALLENGE_MODE_COMPLETED", function()
@@ -1769,10 +1846,10 @@ function R:Init()
 		if not cfg().enabled or state.done or state.pending then return end
 		if C_Commentator and C_Commentator.IsSpectating and C_Commentator.IsSpectating() then return end
 		if shuffle.active then EndShuffleRound(true) end
-		state.pending, state.tries = true, 0
+		state.pending, state.tries, state.startedAt = true, 0, GetTime()
 		R.Note("match ended")
 		RequestBattlefieldScoreData()
-		C_Timer.After(1, TryRecord)
+		ScheduleTryRecord()
 	end)
 	ns:On("UPDATE_BATTLEFIELD_SCORE", function()
 		if shuffle.pendingSnap then TryShuffleSnapshot() end

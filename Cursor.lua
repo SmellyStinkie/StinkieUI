@@ -15,21 +15,35 @@ CU.SIZES = {
 }
 
 local function OnUpdate(self)
-	local cfg = ns.db.cursor
-	local hidden = (IsMouselooking and IsMouselooking()) or (cfg.ringCombatOnly and not InCombatLockdown())
-	if hidden then
-		if self.tex:IsShown() then self.tex:Hide() end
+	if IsMouselooking and IsMouselooking() then
+		if self.texShown then self.texShown = false; self.tex:Hide() end
 		self.lastX = nil
 		return
 	end
-	self.tex:Show()
+	if not self.texShown then self.texShown = true; self.tex:Show() end
 	local x, y = GetCursorPosition()
 	-- only re-place the ring when the mouse actually moved
 	if x == self.lastX and y == self.lastY then return end
 	self.lastX, self.lastY = x, y
-	local scale = self:GetEffectiveScale()
+	local scale = self.cachedScale or self:GetEffectiveScale()
+	self.cachedScale = scale
 	self.tex:ClearAllPoints()
 	self.tex:SetPoint("CENTER", UIParent, "BOTTOMLEFT", x / scale, y / scale)
+end
+
+local function SyncRingVisibility(inCombat)
+	local f = CU.frame
+	if not f then return end
+	local cfg = ns.db.cursor
+	if inCombat == nil then
+		inCombat = (InCombatLockdown and InCombatLockdown()) or (UnitAffectingCombat and UnitAffectingCombat("player"))
+	end
+	local show = cfg.ring and (not cfg.ringCombatOnly or inCombat)
+	f:SetShown(show and true or false)
+	if not show then
+		f.lastX = nil
+		if f.texShown then f.texShown = false; f.tex:Hide() end
+	end
 end
 
 function CU:Apply()
@@ -51,6 +65,7 @@ function CU:Apply()
 		f:SetFrameLevel(9999)
 		f:EnableMouse(false)
 		f.tex = f:CreateTexture(nil, "OVERLAY")
+		f.texShown = true
 		f:SetScript("OnUpdate", ns.Timed("Cursor ring", OnUpdate))
 		CU.frame = f
 	end
@@ -59,12 +74,13 @@ function CU:Apply()
 	f.tex:SetVertexColor(c[1], c[2], c[3], 1)
 	f.tex:SetAlpha(cfg.ringAlpha)
 	f.tex:SetSize(cfg.ringSize, cfg.ringSize)
+	f.cachedScale = nil
 	-- by default a texture jumps to whole pixels, which makes a moving ring stutter
 	if f.tex.SetSnapToPixelGrid then
 		f.tex:SetSnapToPixelGrid(false)
 		f.tex:SetTexelSnappingBias(0)
 	end
-	f:Show()
+	SyncRingVisibility()
 end
 
 function CU:Init()
@@ -72,6 +88,9 @@ function CU:Init()
 	if ns.db.cursor.size == nil then
 		ns.db.cursor.size = tonumber(C_CVar.GetCVar("cursorSizePreferred")) or -1
 	end
+	ns:On("PLAYER_REGEN_DISABLED", function() SyncRingVisibility(true) end)
+	ns:On("PLAYER_REGEN_ENABLED", function() SyncRingVisibility(false) end)
+	ns:On("UI_SCALE_CHANGED", function() if CU.frame then CU.frame.cachedScale = nil end end)
 	CU:Apply()
 end
 

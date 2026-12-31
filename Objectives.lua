@@ -101,23 +101,42 @@ end
 ---------------------------------------------------------------------------
 local function Hide(r) if r and r.SetAlpha then r:SetAlpha(0) end end
 
+-- Weak-keyed state so we never write custom fields onto Blizzard ObjectiveTracker frames or secure quest item buttons.
+local flatLines = setmetatable({}, { __mode = "k" })
+local flatBars = setmetatable({}, { __mode = "k" })
+local flatButtons = setmetatable({}, { __mode = "k" })
+
+local function AddFlatEdges(frame)
+	local px = ns.Pixel(frame)
+	for i = 1, 4 do
+		local t = frame:CreateTexture(nil, "BORDER", nil, 7)
+		t:SetColorTexture(0, 0, 0, 1)
+		if i == 1 then t:SetPoint("TOPLEFT"); t:SetPoint("TOPRIGHT"); t:SetHeight(px)
+		elseif i == 2 then t:SetPoint("BOTTOMLEFT"); t:SetPoint("BOTTOMRIGHT"); t:SetHeight(px)
+		elseif i == 3 then t:SetPoint("TOPLEFT"); t:SetPoint("BOTTOMLEFT"); t:SetWidth(px)
+		else t:SetPoint("TOPRIGHT"); t:SetPoint("BOTTOMRIGHT"); t:SetWidth(px) end
+	end
+end
+
 local function FlatHeader(header)
 	if not header then return end
 	Hide(header.Background)
-	if not header.SUILine then
-		header.SUILine = header:CreateTexture(nil, "ARTWORK")
-		header.SUILine:SetHeight(1)
-		header.SUILine:SetPoint("BOTTOMLEFT", 0, 1)
-		header.SUILine:SetPoint("BOTTOMRIGHT", -24, 1)
+	local line = flatLines[header]
+	if not line then
+		line = header:CreateTexture(nil, "ARTWORK")
+		line:SetHeight(1)
+		line:SetPoint("BOTTOMLEFT", 0, 1)
+		line:SetPoint("BOTTOMRIGHT", -24, 1)
+		flatLines[header] = line
 	end
-	header.SUILine:SetColorTexture(ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3], 0.7)
-	header.SUILine:Show()
+	line:SetColorTexture(ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3], 0.7)
+	line:Show()
 end
 
 local function FlatBar(pb)
 	local bar = pb and pb.Bar
-	if not bar or bar.SUIFlat then return end
-	bar.SUIFlat = true
+	if not bar or flatBars[bar] then return end
+	flatBars[bar] = true
 	for _, k in ipairs({ "BorderLeft", "BorderRight", "BorderMid", "BarFrame", "BarFrame2", "BarFrame3", "BarGlow", "Sheen", "Starburst", "IconBG", "BarBG" }) do Hide(bar[k]) end
 	if bar.SetStatusBarTexture then bar:SetStatusBarTexture(ns.TEXTURE) end
 	local tex = bar.GetStatusBarTexture and bar:GetStatusBarTexture()
@@ -125,13 +144,13 @@ local function FlatBar(pb)
 	local bg = bar:CreateTexture(nil, "BACKGROUND", nil, -8)
 	bg:SetAllPoints()
 	bg:SetColorTexture(0, 0, 0, 0.5)
-	ns.CreateBackdrop(bar, 0)
+	AddFlatEdges(bar)
 	if bar.Icon then bar.Icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
 end
 
 local function FlatItemButton(b)
-	if not b or b.SUIFlat then return end
-	b.SUIFlat = true
+	if not b or flatButtons[b] then return end
+	flatButtons[b] = true
 	Hide(b.NormalTexture or (b.GetNormalTexture and b:GetNormalTexture()))
 	local icon = b.icon or b.Icon
 	if icon then
@@ -139,7 +158,7 @@ local function FlatItemButton(b)
 		icon:ClearAllPoints()
 		icon:SetAllPoints()
 	end
-	ns.CreateBackdrop(b, 0)
+	AddFlatEdges(b)
 end
 
 function OB.ApplyFlat()
@@ -178,6 +197,9 @@ function OB.ApplyAlpha()
 	elseif OB.hidden then
 		t:SetAlpha(1)
 		OB.hidden = false
+	end
+	if ns.QuestList and ns.QuestList.Active and ns.QuestList.Active() then
+		ns.QuestList.PlaceItems()
 	end
 end
 

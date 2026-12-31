@@ -226,17 +226,6 @@ local AUTO = { [6603] = true, [75] = true } -- Auto Attack, Auto Shot
 APM.SAMPLE = "42"
 APM.SAMPLE_FIGHT = "38"
 
-function APM.Add(spellID, now)
-	if spellID ~= nil and not issecret(spellID) and AUTO[spellID] then return end
-	APM.times[#APM.times + 1] = now
-	if APM.fightStart then APM.fightCount = APM.fightCount + 1 end
-end
-
--- Key presses. The game only hands keys to an addon frame by routing them through it, and a key
--- bind run from there runs as the addon: protected actions then fail (the world map in combat)
--- and Blizzard code it touches is tainted. So no keyboard frame: each frame we ask whether the
--- keys people bind are down, and count a key when it goes down. A held key counts once; Shift,
--- Ctrl and Alt alone aren't in the list. While you type in a chat box nothing is counted.
 local function KeyList()
 	local keys = {}
 	for c = string.byte("A"), string.byte("Z") do keys[#keys + 1] = string.char(c) end
@@ -246,7 +235,6 @@ local function KeyList()
 		"INSERT", "DELETE", "HOME", "END", "PAGEUP", "PAGEDOWN", "NUMPADPLUS", "NUMPADMINUS",
 		"NUMPADMULTIPLY", "NUMPADDIVIDE", "NUMPADDECIMAL", "-", "=", "[", "]", ";", "'", ",", ".", "/",
 		"`", "\\", "BUTTON3", "BUTTON4", "BUTTON5" }) do keys[#keys + 1] = k end
-	-- a name this client doesn't know is dropped once, here
 	local ok = {}
 	for _, k in ipairs(keys) do
 		local fine, down = pcall(IsKeyDown, k)
@@ -256,21 +244,47 @@ local function KeyList()
 end
 
 APM.down = {}
+APM.head = 1
+APM.tail = 0
+APM._timesRef = APM.times
+
+local function SyncAPMBounds()
+	if APM.times ~= APM._timesRef then
+		APM._timesRef = APM.times
+		APM.head = 1
+		APM.tail = #APM.times
+	end
+end
+
+function APM.Add(spellID, now)
+	if spellID ~= nil and not issecret(spellID) and AUTO[spellID] then return end
+	SyncAPMBounds()
+	APM.tail = APM.tail + 1
+	APM.times[APM.tail] = now
+	if APM.fightStart then APM.fightCount = APM.fightCount + 1 end
+end
 
 function APM.PollKeys(now)
 	if not APM.keyList then APM.keyList = KeyList() end
-	local typing = GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus()
 	local down = APM.down
-	for _, k in ipairs(APM.keyList) do
+	if GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus() then
+		if next(down) ~= nil then wipe(down) end
+		return
+	end
+	for i = 1, #APM.keyList do
+		local k = APM.keyList[i]
 		local d = IsKeyDown(k) and true or false
-		if d and not down[k] and not typing then APM.Add(nil, now) end
+		if d and not down[k] then APM.Add(nil, now) end
 		down[k] = d or nil
 	end
 end
 
-local function WantKeys() return apcfg().enabled and apcfg().count == "keys" end
+local function WantKeys()
+	local c = apcfg()
+	return c.enabled and c.count == "keys" and (ShouldShow(c.where, ns.unlocked) or APM.fightStart ~= nil)
+end
 
--- its own frame, so polling stops whenever key presses are off (no combat rules involved)
+-- its own frame, so polling stops whenever key presses are off or APM is hidden (no combat rules involved)
 function APM.ApplyKeys()
 	local want = WantKeys() and true or false
 	if not APM.keys then
@@ -285,16 +299,39 @@ function APM.ApplyKeys()
 			APM.PollKeys(GetTime())
 		end)
 	end
-	if want and not APM.keysOn then APM.down = {} end
+	if want and not APM.keysOn then wipe(APM.down) end
 	APM.keys:SetShown(want)
 	APM.keysOn = want
 end
 
 function APM.Current(now)
+	SyncAPMBounds()
 	local t, window = APM.times, apcfg().window
 	local cutoff = now - window
-	while t[1] and t[1] < cutoff do table.remove(t, 1) end
-	return math.floor(#t * 60 / window + 0.5)
+	local head = APM.head or 1
+	local tail = APM.tail or 0
+	while head <= tail and (t[head] == nil or t[head] < cutoff) do
+		t[head] = nil
+		head = head + 1
+	end
+	if head > tail then
+		if next(t) ~= nil then wipe(t) end
+		head = 1
+		tail = 0
+	elseif head > 256 then
+		-- Compact occasionally instead of O(N) table.remove(t, 1) on every drop
+		local j = 0
+		for i = head, tail do
+			if t[i] ~= nil then j = j + 1; t[j] = t[i] end
+			t[i] = nil
+		end
+		head = 1
+		tail = j
+	end
+	APM.head = head
+	APM.tail = tail
+	local count = tail >= head and (tail - head + 1) or 0
+	return math.floor(count * 60 / window + 0.5)
 end
 
 -- nil for the first few seconds of a fight, when one cast would read as a huge number
@@ -314,9 +351,10 @@ function APM.EndFight(now)
 end
 
 function APM.Text(now)
+	SyncAPMBounds()
 	local c = apcfg()
 	local cur, fight
-	if ns.unlocked and #APM.times == 0 then
+	if ns.unlocked and APM.tail < APM.head then
 		cur, fight = APM.SAMPLE, APM.SAMPLE_FIGHT -- something to place it by
 	else
 		cur, fight = APM.Current(now), APM.FightAverage(now)
@@ -346,6 +384,7 @@ function APM.UpdateShown()
 	local on = apcfg().enabled
 	APM.frame.SUIActive = on
 	APM.frame:SetShown(on and ShouldShow(apcfg().where, ns.unlocked) or false)
+	APM.ApplyKeys()
 	APM.Paint()
 end
 
@@ -369,7 +408,9 @@ local function InitAPM()
 	local events = CreateFrame("Frame")
 	events:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
 	events:SetScript("OnEvent", function(_, _, unit, _, spellID)
-		if unit == "player" and apcfg().enabled and apcfg().count ~= "keys" then APM.Add(spellID, GetTime()) end
+		if unit == "player" and apcfg().enabled and apcfg().count ~= "keys" and (APM.frame:IsShown() or APM.fightStart ~= nil) then
+			APM.Add(spellID, GetTime())
+		end
 	end)
 	ns:On("PLAYER_REGEN_DISABLED", function() APM.StartFight(GetTime()); APM.UpdateShown() end)
 	ns:On("PLAYER_REGEN_ENABLED", function() APM.EndFight(GetTime()); APM.UpdateShown() end)
@@ -730,7 +771,7 @@ function QB.OnClick(button, mouse)
 	if not qcfg().enabled or mouse ~= "RightButton" or not IsShiftKeyDown() then return end
 	if not MerchantFrame or MerchantFrame.selectedTab ~= 1 then return end -- not the buyback tab
 	-- typing somewhere (Shift + click put a link in chat): leave it
-	local focus = GetCurrentKeyboardFocus and GetCurrentKeyboardFocus()
+	local focus = GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus()
 	if focus and focus ~= (QB.frame and QB.frame.edit) then return end
 	if StackSplitFrame and StackSplitFrame:IsShown() then StackSplitFrame:Hide() end
 	QB.Open(button:GetID(), button)
@@ -1491,14 +1532,22 @@ end
 -- M+ Dungeon Teleporter
 -- When you join a Group Finder dungeon group for a dungeon whose teleport spell you have learned,
 -- shows a clickable secure button to cast the teleport (or displays the remaining cooldown).
--- Dismissable via X or Esc. Uses a tiny non-secure proxy frame in UISpecialFrames so pressing Esc
--- during combat never calls Hide() on a protected frame (zero ADDON_ACTION_BLOCKED / zero taint).
+-- Dismissable via X, casting the teleport, entering the dungeon, or leaving the group. Intentionally
+-- NOT registered in UISpecialFrames so pressing Esc to close Group Finder never kills the popup.
 ---------------------------------------------------------------------------
 local TP = {}
 ns.MPlusTeleport = TP
 
 -- Instance mapID -> candidate Keystone Hero teleport spell IDs (checked in order; first learned wins).
 TP.MAP_TELEPORT = {
+	-- Midnight Season 2
+	[2859] = { 1286801 },         -- The Blinding Vale (Path of the Blooming Verdure)
+	[2923] = { 1286804 },         -- Voidscar Arena (Path of the Brutal Combatant)
+	[2825] = { 1286807 },         -- Den of Nalorakk (Path of the Worthy Aspirant)
+	[2813] = { 1286809 },         -- Murder Row (Path of the Devious Smuggler)
+	[2993] = { 1286812 },         -- Altar of Fangs (Path of Venomous Evolution)
+	[1877] = { 1286828 },         -- Temple of Sethraliss (Path of the Sacred Temple)
+	[1762] = { 1286831 },         -- Kings' Rest (Path of the Slumbering Conqueror)
 	-- Midnight Season 1
 	[2805] = { 1254400 },         -- Windrunner Spire
 	[2811] = { 1254572 },         -- Magisters' Terrace
@@ -1619,6 +1668,46 @@ local function NormDungeonName(name)
 	return s
 end
 
+-- Normalized dungeon name -> candidate teleport spell IDs (fallback when activity mapID is missing/different).
+TP.NAME_TELEPORT = {
+	-- Midnight Season 2
+	["blinding vale"]       = { 1286801 },
+	["voidscar arena"]      = { 1286804 },
+	["den of nalorakk"]     = { 1286807 },
+	["murder row"]          = { 1286809 },
+	["altar of fangs"]      = { 1286812 },
+	["temple of sethraliss"]= { 1286828 },
+	["kings rest"]          = { 1286831 },
+	["ruby life pools"]     = { 393256 },
+	-- Midnight Season 1
+	["windrunner spire"]    = { 1254400 },
+	["magisters terrace"]   = { 1254572 },
+	["maisara caverns"]     = { 1254559 },
+	["nexus point xenas"]   = { 1254563 },
+	["algeth ar academy"]   = { 393273 },
+	["seat of the triumvirate"] = { 1254551 },
+	["skyreach"]            = { 1254555, 159898 },
+	["pit of saron"]        = { 1254557 },
+}
+
+local function ReadFlyoutInfo(getFlyoutInfo, fid)
+	local ok, a, b, c, d = pcall(getFlyoutInfo, fid)
+	if not ok or a == nil then return nil end
+	if ns.istable(a) then
+		return a.name, a.description, a.numSlots, a.isKnown
+	end
+	return a, b, c, d
+end
+
+local function ReadFlyoutSlot(getSlotInfo, fid, j)
+	local ok, a, b, c, d = pcall(getSlotInfo, fid, j)
+	if not ok or a == nil then return nil end
+	if ns.istable(a) then
+		return a.spellID or a.baseSpellID, a.overrideSpellID, a.isKnown, a.spellName or a.name
+	end
+	return a, b, c, d
+end
+
 -- Enumerates every spell inside every known flyout (both C_Flyout global list and the
 -- player's spellbook skill lines) so Warband / Hero's Path portals are always found.
 function TP.ForEachFlyoutSpell(fn)
@@ -1627,24 +1716,25 @@ function TP.ForEachFlyoutSpell(fn)
 	if not (getFlyoutInfo and getSlotInfo) then return end
 	local seenFlyouts, seenSpells = {}, {}
 	local function scanFlyout(fid)
-		if not fid or seenFlyouts[fid] then return end
+		if not fid or issecret(fid) or seenFlyouts[fid] then return end
 		seenFlyouts[fid] = true
-		local okF, fname, _, numSlots, isKnown = pcall(getFlyoutInfo, fid)
-		if not (okF and isKnown and type(numSlots) == "number" and numSlots > 0) then return end
+		local fname, _, numSlots = ReadFlyoutInfo(getFlyoutInfo, fid)
+		if type(numSlots) ~= "number" or issecret(numSlots) or numSlots <= 0 then return end
 		for j = 1, numSlots do
-			local okS, sid, overrideID, slotKnown, slotName = pcall(getSlotInfo, fid, j)
-			if okS and sid then
-				local useID = (overrideID and overrideID ~= 0) and overrideID or sid
+			local sid, overrideID, slotKnown, slotName = ReadFlyoutSlot(getSlotInfo, fid, j)
+			if sid and not issecret(sid) then
+				local useID = (overrideID and not issecret(overrideID) and overrideID ~= 0) and overrideID or sid
 				if not seenSpells[useID] then
 					seenSpells[useID] = true
-					if fn(useID, slotKnown and true or false, slotName, fname) then return true end
+					local known = (not issecret(slotKnown) and slotKnown) and true or false
+					if fn(useID, known, slotName, fname) then return true end
 				end
 			end
 		end
 	end
 	if C_Flyout and C_Flyout.GetNumFlyouts and C_Flyout.GetFlyoutID then
 		local okN, n = pcall(C_Flyout.GetNumFlyouts)
-		if okN and type(n) == "number" then
+		if okN and type(n) == "number" and not issecret(n) then
 			for i = 1, n do
 				local okID, fid = pcall(C_Flyout.GetFlyoutID, i)
 				if okID and fid and scanFlyout(fid) then return end
@@ -1719,6 +1809,23 @@ function TP.FindTeleport(mapID, dungeonName)
 		end
 	end
 	if dungeonName and dungeonName ~= "" then
+		local norm = NormDungeonName(dungeonName)
+		local byName = TP.NAME_TELEPORT[norm]
+		if byName then
+			for _, sid in ipairs(byName) do
+				if TP.IsLearned(sid) then return sid, false end
+			end
+		end
+		-- Also match when a freeform group title contains a known dungeon name.
+		if not byName and #norm >= 4 then
+			for key, sids in pairs(TP.NAME_TELEPORT) do
+				if norm:find(key, 1, true) then
+					for _, sid in ipairs(sids) do
+						if TP.IsLearned(sid) then return sid, false end
+					end
+				end
+			end
+		end
 		return FindInFlyouts(dungeonName)
 	end
 	return nil, false
@@ -1794,14 +1901,14 @@ local function BuildTeleportFrame()
 	close.text:SetTextColor(0.75, 0.72, 0.68)
 	close:SetScript("OnEnter", function(self) self.text:SetTextColor(1, 1, 1) end)
 	close:SetScript("OnLeave", function(self) self.text:SetTextColor(0.75, 0.72, 0.68) end)
-	close:SetScript("OnClick", function() TP.Hide() end)
+	close:SetScript("OnClick", function() TP.Hide("close") end)
 	f.close = close
 
 	-- Secure button covers the icon + dungeon label so clicking anywhere on the row casts the teleport.
 	local btn = CreateFrame("Button", "StinkieUI_MPlusTeleportBtn", f, "SecureActionButtonTemplate")
 	btn:SetPoint("TOPLEFT", 8, -24)
 	btn:SetPoint("BOTTOMRIGHT", -8, 16)
-	btn:RegisterForClicks("AnyUp")
+	btn:RegisterForClicks("AnyUp", "AnyDown")
 	local btnBg = btn:CreateTexture(nil, "BACKGROUND")
 	btnBg:SetAllPoints()
 	btnBg:SetColorTexture(0.14, 0.12, 0.10, 0.9)
@@ -1840,17 +1947,7 @@ local function BuildTeleportFrame()
 	f.hint = ns.CreateText(f, 10, "CENTER")
 	f.hint:SetPoint("BOTTOM", 0, 3)
 	f.hint:SetTextColor(0.58, 0.56, 0.52)
-	f.hint:SetText("Esc or X to dismiss")
-
-	-- Non-secure proxy in UISpecialFrames handles Esc safely without touching protected frames in combat.
-	local esc = CreateFrame("Frame", "StinkieUI_MPlusTeleportEsc", UIParent)
-	esc:SetSize(1, 1)
-	esc:Hide()
-	esc:SetScript("OnHide", function()
-		if TP.frame and TP.frame:IsShown() then TP.Hide() end
-	end)
-	if type(UISpecialFrames) == "table" then table.insert(UISpecialFrames, "StinkieUI_MPlusTeleportEsc") end
-	TP.esc = esc
+	f.hint:SetText("Drag to move · X to dismiss")
 
 	local accum = 0
 	f:SetScript("OnUpdate", function(_, dt)
@@ -1905,36 +2002,53 @@ end
 
 function TP.Show(spellID, dungeonName, mapID, isTest)
 	if not spellID then return false end
-	ns:RunOOC(function()
+	ns:RunOOC("mplusTeleport", function()
 		local f = BuildTeleportFrame()
 		TP.spellID = spellID
 		TP.mapID = mapID
 		TP.isTest = isTest or nil
+		TP.shownAt = GetTime()
+		TP.sawInGroup = (IsInGroup and IsInGroup()) and true or false
+		TP.lastHideReason = "none (shown)"
 		f.btn:SetAttribute("type", "spell")
 		f.btn:SetAttribute("spell", spellID)
 		local tex = C_Spell and C_Spell.GetSpellTexture and C_Spell.GetSpellTexture(spellID)
 		f.btn.icon:SetTexture(tex or [[Interface\Icons\Spell_Arcane_PortalDalaran]])
 		ns.ZoomIcon(f.btn.icon)
-		f.btn.dungeon:SetText(CleanDungeonName(dungeonName) ~= "" and CleanDungeonName(dungeonName) or "Dungeon")
+		local dLabel = CleanDungeonName(dungeonName)
+		if dLabel == "" then dLabel = "Dungeon" end
+		f.btn.dungeon:SetText(dLabel)
 		f.title:SetText(isTest and "M+ TELEPORT (PREVIEW)" or "M+ TELEPORT")
 		ns:ApplyPoint(f, tpcfg().point)
 		f:Show()
-		if TP.esc then TP.esc:Show() end
+		if f.Raise then f:Raise() end
 		SyncTPActiveEvents(true)
 		TP.UpdateCooldown()
+		if not isTest then
+			local rem = TP.GetCooldown(spellID)
+			local cdKey = TP.activeKey or spellID
+			if rem > 0 and TP.lastCDNoticeKey ~= cdKey then
+				TP.lastCDNoticeKey = cdKey
+				ns:Print(string.format("%s teleport is on cooldown (%s remaining).", dLabel, TP.FormatCooldown(rem)))
+			end
+		end
 	end)
 	return true
 end
 
-function TP.Hide()
-	TP.spellID, TP.mapID, TP.isTest = nil, nil, nil
-	SyncTPActiveEvents(false)
-	if TP.esc and TP.esc:IsShown() then TP.esc:Hide() end
-	if TP.frame then
-		ns:RunOOC(function()
-			if TP.frame then TP.frame:Hide() end
-		end)
+function TP.Hide(reason)
+	if reason == "close" then
+		TP.userDismissedKey = TP.activeKey
+	elseif reason == "leftGroup" then
+		TP.lastCDNoticeKey = nil
 	end
+	if reason then TP.lastHideReason = reason end
+	TP.spellID, TP.mapID, TP.isTest, TP.sawInGroup = nil, nil, nil, nil
+	SyncTPActiveEvents(false)
+	-- Same OOC key as TP.Show so a hide during combat cancels any queued show
+	ns:RunOOC("mplusTeleport", function()
+		if TP.frame then TP.frame:Hide() end
+	end)
 end
 
 function TP.Test()
@@ -1953,22 +2067,46 @@ function TP.Test()
 end
 
 local lastHandledID, lastHandledAt = nil, 0
-local appliedCache = {} -- searchResultID -> { mapID, name, isDungeon }
+local lastActiveActID = nil
+local appliedCache = {} -- searchResultID -> { actID, mapID, name, isDungeon }
+TP.lastDiag = "none yet"
 
-local function ReadResultDungeon(searchResultID)
-	if not (searchResultID and C_LFGList and C_LFGList.GetSearchResultInfo and C_LFGList.GetActivityInfoTable) then
+local function ReadActivityDungeon(actID)
+	if not (actID and not issecret(actID) and C_LFGList and C_LFGList.GetActivityInfoTable) then
 		return nil
 	end
-	local okR, info = pcall(C_LFGList.GetSearchResultInfo, searchResultID)
-	if not (okR and ns.istable(info)) then return nil end
-	local actID = (ns.istable(info.activityIDs) and info.activityIDs[1]) or info.activityID
-	if not (actID and not issecret(actID)) then return nil end
 	local okA, act = pcall(C_LFGList.GetActivityInfoTable, actID)
 	if not (okA and ns.istable(act)) then return nil end
 	local mapID = not issecret(act.mapID) and act.mapID or nil
-	local isDungeon = (act.categoryID == 2 or act.isMythicPlusActivity or act.isMythicActivity or (mapID and TP.MAP_TELEPORT[mapID])) and true or false
-	local name = (not issecret(act.fullName) and act.fullName) or (not issecret(act.shortName) and act.shortName) or ""
-	return { mapID = mapID, name = name, isDungeon = isDungeon }
+	local catID = not issecret(act.categoryID) and act.categoryID or nil
+	local isMP = not issecret(act.isMythicPlusActivity) and act.isMythicPlusActivity or false
+	local isM = not issecret(act.isMythicActivity) and act.isMythicActivity or false
+	local name = (not issecret(act.fullName) and type(act.fullName) == "string" and act.fullName ~= "" and act.fullName)
+		or (not issecret(act.shortName) and type(act.shortName) == "string" and act.shortName) or ""
+	local isDungeon = (catID == 2 or isMP or isM or (mapID and TP.MAP_TELEPORT[mapID]) or TP.NAME_TELEPORT[NormDungeonName(name)]) and true or false
+	return { actID = actID, mapID = mapID, name = name, isDungeon = isDungeon }
+end
+
+local function ExtractActivityID(info)
+	if not ns.istable(info) then return nil end
+	local ids = info.activityIDs
+	local actID = (ns.istable(ids) and ids[1]) or info.activityID
+	if actID and not issecret(actID) then return actID end
+	return nil
+end
+
+local function ReadResultDungeon(searchResultID)
+	if not (searchResultID and C_LFGList and C_LFGList.GetSearchResultInfo) then return nil end
+	local okR, info = pcall(C_LFGList.GetSearchResultInfo, searchResultID)
+	if not (okR and ns.istable(info)) then return nil end
+	return ReadActivityDungeon(ExtractActivityID(info))
+end
+
+local function ReadActiveEntryDungeon()
+	if not (C_LFGList and C_LFGList.GetActiveEntryInfo) then return nil end
+	local ok, info = pcall(C_LFGList.GetActiveEntryInfo)
+	if not (ok and ns.istable(info)) then return nil end
+	return ReadActivityDungeon(ExtractActivityID(info))
 end
 
 function TP.CacheApplication(searchResultID)
@@ -1977,64 +2115,141 @@ function TP.CacheApplication(searchResultID)
 	if rec then appliedCache[searchResultID] = rec end
 end
 
-function TP.OnJoinedGroup(searchResultID, isRetry)
-	if ns.IS_FOREVER or not tpcfg().enabled then return end
-	if not searchResultID or issecret(searchResultID) then return end
-	local now = GetTime()
-	if not isRetry and searchResultID == lastHandledID and (now - lastHandledAt) < 10 then return end
-	local rec = ReadResultDungeon(searchResultID) or appliedCache[searchResultID]
-	if not (rec and rec.isDungeon) then return end
-	appliedCache[searchResultID] = rec
+local function ShowForRecord(rec, key, retryFn, retryCount, source)
+	if not (rec and rec.isDungeon) then
+		TP.lastDiag = string.format("%s: skipped (not a dungeon, name=%s, map=%s)", source, tostring(rec and rec.name or "nil"), tostring(rec and rec.mapID or "nil"))
+		return false
+	end
 	local mapID = rec.mapID
 	local _, _, _, _, _, _, _, curInst = GetInstanceInfo()
-	if mapID and not issecret(curInst) and curInst == mapID then return end
+	if mapID and not issecret(curInst) and curInst == mapID then
+		TP.lastDiag = string.format("%s: skipped (already inside map %s)", source, tostring(mapID))
+		return false
+	end
 	local dName = rec.name or ""
 	local spellID, needRetry = TP.FindTeleport(mapID, dName)
 	if not spellID then
-		if needRetry and not isRetry and C_Timer and C_Timer.After then
-			C_Timer.After(0.5, function() pcall(TP.OnJoinedGroup, searchResultID, true) end)
+		TP.lastDiag = string.format("%s: no learned teleport for '%s' (map=%s, retry=%s)", source, dName, tostring(mapID), tostring(needRetry))
+		if needRetry and (retryCount or 0) < 2 and retryFn and C_Timer and C_Timer.After then
+			C_Timer.After(0.5, retryFn)
 		end
+		return false
+	end
+	lastHandledID, lastHandledAt = key, GetTime()
+	TP.activeKey = key
+	if rec.actID then lastActiveActID = rec.actID end
+	TP.lastDiag = string.format("%s: shown spell %d for '%s' (map=%s)", source, spellID, dName, tostring(mapID))
+	TP.Show(spellID, dName, mapID, false)
+	return true
+end
+
+function TP.OnJoinedGroup(searchResultID, retryCount, groupName)
+	if ns.IS_FOREVER or not tpcfg().enabled then return end
+	local retries = type(retryCount) == "number" and retryCount or (retryCount and 1 or 0)
+	local now = GetTime()
+	local hasID = searchResultID and not issecret(searchResultID)
+	local showing = TP.frame and TP.frame:IsShown() and not TP.isTest
+	-- Only skip duplicate triggers for the same searchResultID if the popup is still visible or the user dismissed it.
+	if retries == 0 and hasID and searchResultID == lastHandledID and (now - lastHandledAt) < 10
+		and (showing or TP.userDismissedKey == searchResultID) then
 		return
 	end
-	lastHandledID, lastHandledAt = searchResultID, now
-	TP.Show(spellID, dName, mapID, false)
+	local rec = (hasID and (ReadResultDungeon(searchResultID) or appliedCache[searchResultID])) or ReadActiveEntryDungeon()
+	if not rec and type(groupName) == "string" and not issecret(groupName) and groupName ~= "" then
+		rec = { name = groupName, isDungeon = true }
+	end
+	if hasID and rec then appliedCache[searchResultID] = rec end
+	local key = hasID and searchResultID or ("group:" .. tostring(rec and rec.name or ""))
+	ShowForRecord(rec, key, function()
+		pcall(TP.OnJoinedGroup, searchResultID, retries + 1, groupName)
+	end, retries, "joined")
+end
+
+function TP.OnActiveEntryUpdate(retryCount)
+	if ns.IS_FOREVER or not tpcfg().enabled then return end
+	local retries = type(retryCount) == "number" and retryCount or 0
+	local rec = ReadActiveEntryDungeon()
+	if not rec then
+		lastActiveActID = nil
+		return
+	end
+	if retries == 0 and rec.actID and rec.actID == lastActiveActID then return end
+	if retries == 0 and TP.frame and TP.frame:IsShown() and not TP.isTest and rec.mapID and TP.mapID == rec.mapID then
+		if rec.actID then lastActiveActID = rec.actID end
+		return
+	end
+	local shown = ShowForRecord(rec, "active:" .. tostring(rec.actID or rec.mapID or ""), function()
+		pcall(TP.OnActiveEntryUpdate, retries + 1)
+	end, retries, "activeEntry")
+	if not shown and rec.actID and retries == 0 and not TP.lastDiag:find("retry=true", 1, true) then
+		lastActiveActID = rec.actID
+	end
 end
 
 function TP.Debug()
-	ns:Print("M+ Teleporter enabled: " .. tostring(tpcfg().enabled))
-	local n = 0
+	local pt = tpcfg().point
+	local ptStr = type(pt) == "table" and string.format("%s (%.0f, %.0f)", tostring(pt[1]), tonumber(pt[2]) or 0, tonumber(pt[3]) or 0) or "none"
+	ns:Print("M+ Teleporter enabled: " .. tostring(tpcfg().enabled) .. " | shown: " .. tostring(TP.frame and TP.frame:IsShown() or false) .. " | pos: " .. ptStr)
+	ns:Print("Last event: " .. tostring(TP.lastDiag))
+	ns:Print("Last hide: " .. tostring(TP.lastHideReason or "none") .. " | inGroup: " .. tostring(IsInGroup and IsInGroup() or false))
+	local active = ReadActiveEntryDungeon()
+	if active then
+		ns:Print(string.format("Active LFG entry: act=%s map=%s dungeon=%s name=%s",
+			tostring(active.actID), tostring(active.mapID), tostring(active.isDungeon), tostring(active.name)))
+	else
+		ns:Print("Active LFG entry: none")
+	end
+	local s2 = {
+		{ "The Blinding Vale", 2859, 1286801 },
+		{ "Voidscar Arena", 2923, 1286804 },
+		{ "Den of Nalorakk", 2825, 1286807 },
+		{ "Murder Row", 2813, 1286809 },
+		{ "Altar of Fangs", 2993, 1286812 },
+		{ "Temple of Sethraliss", 1877, 1286828 },
+		{ "Kings' Rest", 1762, 1286831 },
+		{ "Ruby Life Pools", 2521, 393256 },
+	}
+	local learnedS2 = {}
+	for _, d in ipairs(s2) do
+		if TP.IsLearned(d[3]) then learnedS2[#learnedS2 + 1] = d[1] .. " (" .. d[3] .. ")" end
+	end
+	ns:Print("S2 teleports learned: " .. (#learnedS2 > 0 and table.concat(learnedS2, ", ") or "none"))
+	local n, total = 0, 0
 	TP.ForEachFlyoutSpell(function(sid, slotKnown, slotName, fname)
 		if slotKnown or TP.IsLearned(sid) then
-			n = n + 1
-			local desc = C_Spell and C_Spell.GetSpellDescription and C_Spell.GetSpellDescription(sid) or ""
-			if issecret(desc) then desc = "<secret>" end
-			if #desc > 70 then desc = desc:sub(1, 70) .. "..." end
-			ns:Print(string.format("  [%d] %s (%s): %s", sid, tostring(slotName or "?"), tostring(fname or ""), desc))
+			total = total + 1
+			local fn = type(fname) == "string" and fname:lower() or ""
+			if fn:find("hero", 1, true) or fn:find("teleport", 1, true) or fn:find("portal", 1, true) then
+				n = n + 1
+			end
 		end
 	end)
-	ns:Print("Learned flyout spells found: " .. n)
+	ns:Print(string.format("Learned flyout spells: %d Hero/Portal (%d total)", n, total))
 end
 
 local function InitMPlusTeleport()
 	if ns.IS_FOREVER then return end
 	local warmed = false
-	ns:On("LFG_LIST_JOINED_GROUP", function(_, searchResultID)
-		pcall(TP.OnJoinedGroup, searchResultID)
+	ns:On("LFG_LIST_JOINED_GROUP", function(_, searchResultID, groupName)
+		pcall(TP.OnJoinedGroup, searchResultID, 0, groupName)
 	end)
 	ns:On("LFG_LIST_APPLICATION_STATUS_UPDATED", function(_, searchResultID, newStatus)
 		if newStatus == "applied" or newStatus == "invited" then
 			pcall(TP.CacheApplication, searchResultID)
 		elseif newStatus == "inviteaccepted" then
 			pcall(TP.CacheApplication, searchResultID)
-			pcall(TP.OnJoinedGroup, searchResultID)
+			pcall(TP.OnJoinedGroup, searchResultID, 0)
 		end
+	end)
+	ns:On("LFG_LIST_ACTIVE_ENTRY_UPDATE", function()
+		pcall(TP.OnActiveEntryUpdate, 0)
 	end)
 	-- Only listen to player spellcasts and cooldowns while the teleport popup is actually open.
 	tpActiveEv = CreateFrame("Frame")
 	tpActiveEv:SetScript("OnEvent", function(_, event, unit, _, spellID)
 		if event == "UNIT_SPELLCAST_SUCCEEDED" then
 			if unit == "player" and TP.spellID and not issecret(spellID) and spellID == TP.spellID then
-				TP.Hide()
+				TP.Hide("castSucceeded")
 			end
 		elseif event == "SPELL_UPDATE_COOLDOWN" then
 			if TP.frame and TP.frame:IsShown() then TP.UpdateCooldown() end
@@ -2047,10 +2262,20 @@ local function InitMPlusTeleport()
 		end
 		if not (TP.frame and TP.frame:IsShown() and not TP.isTest) then return end
 		local _, _, _, _, _, _, _, curInst = GetInstanceInfo()
-		if TP.mapID and not issecret(curInst) and curInst == TP.mapID then TP.Hide() end
+		if TP.mapID and not issecret(curInst) and curInst == TP.mapID then TP.Hide("enteredInstance") end
 	end)
 	ns:On("GROUP_ROSTER_UPDATE", function()
-		if TP.frame and TP.frame:IsShown() and not TP.isTest and not IsInGroup() then TP.Hide() end
+		if IsInGroup() then
+			TP.sawInGroup = true
+			return
+		end
+		lastActiveActID = nil
+		-- Never auto-hide during the brief inviteaccepted -> IsInGroup() handshake before joining finishes.
+		if TP.frame and TP.frame:IsShown() and not TP.isTest then
+			if TP.sawInGroup or (TP.shownAt and (GetTime() - TP.shownAt) > 5) then
+				TP.Hide("leftGroup")
+			end
+		end
 	end)
 end
 
@@ -2175,6 +2400,10 @@ local GROUP_BUFFS = {
 }
 REM.GROUP_BUFFS = GROUP_BUFFS
 
+local function AurasHidden()
+	return ns.AurasLocked and ns.AurasLocked() and true or false
+end
+
 local function HasAnyAura(unit, spellIDs)
 	local getAura = C_UnitAuras and C_UnitAuras.GetUnitAuraBySpellID
 	if not getAura then return false end
@@ -2201,7 +2430,7 @@ function REM.BeforePvPGates()
 	if HasAnyAura("player", PREP_BUFFS) then return true end
 	local state = C_PvP and C_PvP.GetActiveMatchState and C_PvP.GetActiveMatchState()
 	local MS = Enum and Enum.PvPMatchState
-	if state and MS and (state == MS.Inactive or state == MS.StartUp or state == MS.Waiting) then
+	if not issecret(state) and state and MS and (state == MS.Inactive or state == MS.StartUp or state == MS.Waiting) then
 		return true
 	end
 	return false
@@ -2268,6 +2497,7 @@ function REM.MissingPetMode()
 	local validPlace = (kind == "party" or kind == "raid") or REM.BeforePvPGates()
 	if not validPlace then return nil end
 	if REM.HasGrimoireOfSacrifice() then
+		if AurasHidden() then return nil end
 		if HasAnyAura("player", { GRIMOIRE_SACRIFICE_BUFF }) then return nil end
 		return "sac"
 	end
@@ -2296,12 +2526,15 @@ end
 function REM.MissingGroupBuffs()
 	if not rcfg().missingBuffs then return {} end
 	if UnitAffectingCombat("player") or (UnitIsDeadOrGhost and UnitIsDeadOrGhost("player")) then return {} end
+	if AurasHidden() then return {} end
 	if not REM.InMPlusOrRaid() then return {} end
 	local units = GroupUnits()
 	local classesPresent = {}
 	local aliveUnits = {}
 	for _, u in ipairs(units) do
-		if UnitExists(u) and (not UnitIsConnected or UnitIsConnected(u)) and not (UnitIsDeadOrGhost and UnitIsDeadOrGhost(u)) then
+		local conn = (not UnitIsConnected) or UnitIsConnected(u)
+		local dead = UnitIsDeadOrGhost and UnitIsDeadOrGhost(u)
+		if UnitExists(u) and (issecret(conn) or conn) and (issecret(dead) or not dead) then
 			local _, cls = UnitClass(u)
 			if not issecret(cls) and cls then classesPresent[cls] = true end
 			aliveUnits[#aliveUnits + 1] = u
@@ -2325,6 +2558,7 @@ end
 function REM.ShouldShowSoulstone()
 	if not rcfg().soulstoneRaid then return false end
 	if UnitAffectingCombat("player") or (UnitIsDeadOrGhost and UnitIsDeadOrGhost("player")) then return false end
+	if AurasHidden() then return false end
 	local _, kind = IsInInstance()
 	if kind ~= "raid" then return false end
 	local _, cls = UnitClass("player")
@@ -2333,6 +2567,89 @@ function REM.ShouldShowSoulstone()
 		if UnitExists(u) and HasAnyAura(u, { SOULSTONE_BUFF }) then return false end
 	end
 	return true
+end
+
+local LUST_CLASSES = { MAGE = true, SHAMAN = true, EVOKER = true, HUNTER = true }
+local CONSUMABLE_ICONS = {
+	food = 136000,       -- Well Fed
+	flask = 134830,      -- Flask / Phial
+	weapon = 135225,     -- Weapon Oil / Stone
+	healthstone = 538745,-- Healthstone
+	lust = 136012,       -- Bloodlust / Heroism
+}
+
+local function PlayerHasBuffMatching(patterns)
+	if AurasHidden() then return true end
+	if not (C_UnitAuras and C_UnitAuras.GetAuraDataByIndex) then return false end
+	for i = 1, 60 do
+		local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, "player", i, "HELPFUL")
+		if not ok or not ns.istable(aura) then break end
+		local name = aura.name
+		if type(name) == "string" and not issecret(name) then
+			local low = name:lower()
+			for _, pat in ipairs(patterns) do
+				if low:find(pat, 1, true) then return true end
+			end
+		end
+	end
+	return false
+end
+
+function REM.MissingConsumables()
+	local c = rcfg()
+	if not c.consumables then return {} end
+	if UnitAffectingCombat("player") or (UnitIsDeadOrGhost and UnitIsDeadOrGhost("player")) then return {} end
+	if not REM.InMPlusOrRaid() then return {} end
+	local missing = {}
+	if c.checkFood and not PlayerHasBuffMatching({ "well fed" }) then
+		missing[#missing + 1] = { name = "Food (Well Fed)", icon = CONSUMABLE_ICONS.food, detail = "Eat food for a Well Fed buff before pulling." }
+	end
+	if c.checkFlask and not PlayerHasBuffMatching({ "flask", "phial" }) then
+		missing[#missing + 1] = { name = "Flask / Phial", icon = CONSUMABLE_ICONS.flask, detail = "No active flask or phial buff detected." }
+	end
+	if c.checkWeaponOil then
+		local hasMH, hasOH = false, false
+		if C_Item and C_Item.GetWeaponEnchantInfo then
+			local ok, mh, _, _, _, oh = pcall(C_Item.GetWeaponEnchantInfo)
+			if ok then
+				hasMH = not issecret(mh) and mh and true or false
+				hasOH = not issecret(oh) and oh and true or false
+			end
+		end
+		if not hasMH and not hasOH then
+			missing[#missing + 1] = { name = "Weapon Oil / Stone", icon = CONSUMABLE_ICONS.weapon, detail = "No temporary weapon enchant on your weapons." }
+		end
+	end
+	if c.checkHealthstone then
+		local hasWarlock = false
+		for _, u in ipairs(GroupUnits()) do
+			if UnitExists(u) then
+				local _, cls = UnitClass(u)
+				if not issecret(cls) and cls == "WARLOCK" then hasWarlock = true; break end
+			end
+		end
+		if hasWarlock and C_Item and C_Item.GetItemCount then
+			local ok1, c1 = pcall(C_Item.GetItemCount, 5512)
+			local ok2, c2 = pcall(C_Item.GetItemCount, 224464)
+			local total = ((ok1 and not issecret(c1) and tonumber(c1)) or 0) + ((ok2 and not issecret(c2) and tonumber(c2)) or 0)
+			if total <= 0 then
+				missing[#missing + 1] = { name = "Healthstone", icon = CONSUMABLE_ICONS.healthstone, detail = "There is a Warlock in your group — grab a Healthstone!" }
+			end
+		end
+	end
+	if c.checkLust then
+		local hasLust = false
+		for _, u in ipairs(GroupUnits()) do
+			if UnitExists(u) then
+				local _, cls = UnitClass(u)
+				if not issecret(cls) and LUST_CLASSES[cls] then hasLust = true; break end
+			end
+		end
+		if not hasLust then
+			missing[#missing + 1] = { name = "No Bloodlust", icon = CONSUMABLE_ICONS.lust, detail = "No Mage, Shaman, Evoker, or Hunter in the group (bring Drums)." }
+		end
+	end
+	return missing
 end
 
 local function CreateAlertBox(name, moverKey, moverLabel, pointKey, iconTex, borderCol)
@@ -2451,6 +2768,55 @@ function REM.Update()
 		local show = (REM.testing and c.soulstoneRaid) or REM.ShouldShowSoulstone()
 		f:SetShown(show and true or false)
 	end
+	if REM.consFrame then
+		local f = REM.consFrame
+		local sz = c.consumablesSize or 36
+		local list
+		if REM.testing and c.consumables then
+			list = {
+				{ name = "Food (Well Fed)", icon = CONSUMABLE_ICONS.food, detail = "Preview: missing food buff." },
+				{ name = "Flask / Phial", icon = CONSUMABLE_ICONS.flask, detail = "Preview: missing flask." },
+				{ name = "Weapon Oil / Stone", icon = CONSUMABLE_ICONS.weapon, detail = "Preview: missing weapon enchant." },
+			}
+		else
+			list = REM.MissingConsumables()
+		end
+		f.icons = f.icons or {}
+		local gap = 4
+		for i, item in ipairs(list) do
+			local b = f.icons[i]
+			if not b then
+				b = CreateFrame("Frame", nil, f)
+				b.tex = b:CreateTexture(nil, "ARTWORK")
+				b.tex:SetAllPoints()
+				ns.CreateBackdrop(b, 0)
+				ns.SetBorderColor(b, 0.95, 0.60, 0.15, 1)
+				b:EnableMouse(true)
+				b:SetScript("OnEnter", function(self)
+					if not self.consInfo then return end
+					GameTooltip:SetOwner(self, "ANCHOR_TOP")
+					GameTooltip:SetText("Missing: " .. self.consInfo.name, 1, 0.65, 0.20)
+					if self.consInfo.detail then GameTooltip:AddLine(self.consInfo.detail, 0.9, 0.9, 0.9) end
+					GameTooltip:Show()
+				end)
+				b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+				f.icons[i] = b
+			end
+			b:SetSize(sz, sz)
+			b.tex:SetTexture(item.icon)
+			ns.ZoomIcon(b.tex)
+			b.consInfo = item
+			b:ClearAllPoints()
+			b:SetPoint("LEFT", f, "LEFT", (i - 1) * (sz + gap), 0)
+			b:Show()
+		end
+		for i = #list + 1, #f.icons do f.icons[i]:Hide() end
+		local n = math.max(1, #list)
+		f:SetSize(n * sz + (n - 1) * gap, sz)
+		ns:ApplyPoint(f, c.consumablesPoint)
+		f.SUIActive = c.consumables and true or false
+		f:SetShown(#list > 0)
+	end
 end
 
 function REM.SetTestMode(on)
@@ -2478,21 +2844,32 @@ local function InitReminders()
 		function(p) rcfg().missingBuffsPoint = p end)
 	REM.buffFrame:Hide()
 	REM.ssFrame = CreateAlertBox("StinkieUI_SoulstoneRaid", "soulstoneRaid", "Raid Soulstone", "soulstonePoint", 136210, { 0.72, 0.45, 1.00 })
+	REM.consFrame = CreateFrame("Frame", "StinkieUI_Consumables", UIParent)
+	REM.consFrame:SetFrameStrata("HIGH")
+	REM.consFrame:SetSize(120, 36)
+	ns:RegisterMover("consumables", REM.consFrame, "Consumables Reminder",
+		function() return rcfg().consumablesPoint end,
+		function(p) rcfg().consumablesPoint = p end)
+	REM.consFrame:Hide()
 
 	-- Dedicated UNIT_AURA listener: only active out of combat when at least one reminder is on,
 	-- avoiding hundreds of wasted aura events per second during raids and M+ pulls.
 	local remAuraEv = CreateFrame("Frame")
-	remAuraEv:SetScript("OnEvent", function(_, _, unit)
-		if unit == "player" or (type(unit) == "string" and (unit:find("^party") or unit:find("^raid"))) then
+	remAuraEv:SetScript("OnEvent", function(_, event, unit)
+		if event == "BAG_UPDATE_DELAYED" or event == "UNIT_INVENTORY_CHANGED" then
+			if rcfg().consumables then QueueReminders() end
+		elseif unit == "player" or (type(unit) == "string" and (unit:find("^party") or unit:find("^raid"))) then
 			QueueReminders()
 		end
 	end)
 	local function SyncRemAuraEvent(inCombat)
 		local c = rcfg()
-		local want = (not inCombat) and (c.missingPet or c.missingBuffs or c.soulstoneRaid) and true or false
+		local want = (not inCombat) and (c.missingPet or c.missingBuffs or c.soulstoneRaid or c.consumables) and true or false
 		if want and not remAuraEv.listening then
 			remAuraEv.listening = true
 			remAuraEv:RegisterEvent("UNIT_AURA")
+			remAuraEv:RegisterEvent("BAG_UPDATE_DELAYED")
+			remAuraEv:RegisterUnitEvent("UNIT_INVENTORY_CHANGED", "player")
 		elseif not want and remAuraEv.listening then
 			remAuraEv.listening = nil
 			remAuraEv:UnregisterAllEvents()
@@ -2807,7 +3184,7 @@ function BR.Refresh()
 		BR.UpdateCooldown()
 	end
 
-	ns:RunOOC(function()
+	ns:RunOOC("battleResRefresh", function()
 		btn:SetScale(ns.db.scale)
 		btn:SetSize(size, size)
 		ns:ApplyPoint(btn, c.point)
@@ -2884,7 +3261,7 @@ local function InitBattleRes()
 	end)
 	deadEv:SetScript("OnEvent", function(_, event, unit)
 		if event == "UNIT_HEALTH" or event == "UNIT_FLAGS" then
-			if type(unit) ~= "string" or not (unit:match("^party%d+$") or unit:match("^raid%d+$")) then
+			if issecret(unit) or type(unit) ~= "string" or not (unit:match("^party%d+$") or unit:match("^raid%d+$")) then
 				return
 			end
 			-- Fast O(1) short-circuit during heavy raid AoE: skip full roster scans unless a
@@ -2915,10 +3292,647 @@ local function InitBattleRes()
 		"CHALLENGE_MODE_START", "CHALLENGE_MODE_COMPLETED", "CHALLENGE_MODE_RESET",
 		"ENCOUNTER_START", "ENCOUNTER_END",
 	}) do
-		ns:On(ev, function() BR.Refresh() end)
+		ns:On(ev, function(event, unit)
+			if event == "PLAYER_SPECIALIZATION_CHANGED" and unit ~= nil and not issecret(unit) and unit ~= "player" then return end
+			BR.Refresh()
+		end)
 	end
 	table.insert(ns.lockCallbacks, function() BR.Refresh() end)
 	BR.Refresh()
+end
+
+---------------------------------------------------------------------------
+-- Flat Mythic+ Timer & Enemy Forces HUD (off until enabled)
+---------------------------------------------------------------------------
+local MT = {}
+ns.MPlusTimer = MT
+local function mtcfg() return ns.db.misc.mplusTimer end
+
+function MT.FormatClock(sec)
+	sec = math.max(0, math.floor((sec or 0) + 0.5))
+	local m = math.floor(sec / 60)
+	local s = sec % 60
+	return string.format("%d:%02d", m, s)
+end
+
+local function ReadElapsedMPlusTime()
+	if not (GetWorldElapsedTimers and GetWorldElapsedTime) then return 0 end
+	local timers = { GetWorldElapsedTimers() }
+	for i = 1, #timers do
+		local ok, _, elapsed, timerType = pcall(GetWorldElapsedTime, timers[i])
+		if ok and not issecret(elapsed) and type(elapsed) == "number" then
+			-- timerType == 2 is LE_WORLD_ELAPSED_TIMER_TYPE_CHALLENGE_MODE
+			if issecret(timerType) or timerType == 2 or #timers == 1 then return elapsed end
+		end
+	end
+	return 0
+end
+
+function MT.ReadState()
+	local active = C_ChallengeMode and C_ChallengeMode.IsChallengeModeActive and C_ChallengeMode.IsChallengeModeActive()
+	if issecret(active) or not active then return nil end
+	local mapID = C_ChallengeMode.GetActiveChallengeMapID and C_ChallengeMode.GetActiveChallengeMapID()
+	if issecret(mapID) then mapID = nil end
+	local level = 0
+	if C_ChallengeMode.GetActiveKeystoneInfo then
+		local ok, lvl = pcall(C_ChallengeMode.GetActiveKeystoneInfo)
+		if ok and not issecret(lvl) and type(lvl) == "number" then level = lvl end
+	end
+	local name, par = "Mythic+", 1800
+	if mapID and C_ChallengeMode.GetMapUIInfo then
+		local ok, n, _, tl = pcall(C_ChallengeMode.GetMapUIInfo, mapID)
+		if ok then
+			if type(n) == "string" and not issecret(n) and n ~= "" then name = n end
+			if type(tl) == "number" and not issecret(tl) and tl > 0 then par = tl end
+		end
+	end
+	local deaths, timeLost = 0, 0
+	if C_ChallengeMode.GetDeathCount then
+		local ok, d, lost = pcall(C_ChallengeMode.GetDeathCount)
+		if ok then
+			if type(d) == "number" and not issecret(d) then deaths = d end
+			if type(lost) == "number" and not issecret(lost) then timeLost = lost end
+		end
+	end
+	local elapsed = ReadElapsedMPlusTime()
+	local bosses, forcesCur, forcesMax, forcesPct = {}, 0, 100, 0
+	if C_ScenarioInfo and C_ScenarioInfo.GetScenarioStepInfo and C_ScenarioInfo.GetCriteriaInfo then
+		local okS, step = pcall(C_ScenarioInfo.GetScenarioStepInfo)
+		local num = okS and ns.istable(step) and not issecret(step.numCriteria) and tonumber(step.numCriteria) or 0
+		for i = 1, num do
+			local okC, ci = pcall(C_ScenarioInfo.GetCriteriaInfo, i)
+			if okC and ns.istable(ci) then
+				local isWeighted = not issecret(ci.isWeightedProgress) and ci.isWeightedProgress
+				if isWeighted then
+					local q = not issecret(ci.quantityString) and tonumber((tostring(ci.quantityString):gsub("%%", ""))) or nil
+					local total = not issecret(ci.totalQuantity) and tonumber(ci.totalQuantity) or 100
+					if total <= 0 then total = 100 end
+					if q then
+						forcesCur = q
+						forcesMax = total
+						forcesPct = math.min(100, (q / total) * 100)
+					elseif not issecret(ci.quantity) and type(ci.quantity) == "number" then
+						-- For weighted M+ progress, ci.quantity is already 0..100 percentage.
+						forcesCur = ci.quantity
+						forcesMax = 100
+						forcesPct = math.min(100, ci.quantity)
+					end
+				else
+					local desc = not issecret(ci.description) and type(ci.description) == "string" and ci.description or nil
+					local done = not issecret(ci.completed) and ci.completed and true or false
+					if desc and desc ~= "" then
+						bosses[#bosses + 1] = { name = desc, done = done }
+					end
+				end
+			end
+		end
+	end
+	return {
+		level = level, name = name, par = par, elapsed = elapsed,
+		deaths = deaths, timeLost = timeLost,
+		forcesCur = forcesCur, forcesMax = forcesMax, forcesPct = forcesPct,
+		bosses = bosses,
+	}
+end
+
+local MT_SAMPLE = {
+	level = 18, name = "Den of Nalorakk", par = 1920, elapsed = 1122,
+	deaths = 3, timeLost = 15,
+	forcesCur = 284, forcesMax = 415, forcesPct = 68.4,
+	bosses = {
+		{ name = "Hoarder's Guard", done = true },
+		{ name = "Sentinel of the Grove", done = true },
+		{ name = "Nalorakk's Champion", done = false },
+		{ name = "Spirit of Nalorakk", done = false },
+	},
+}
+
+local function BuildMPlusTimer()
+	if MT.frame then return MT.frame end
+	local B = ns.BRAND
+	local f = CreateFrame("Frame", "StinkieUI_MPlusTimer", UIParent)
+	f:SetFrameStrata("MEDIUM")
+	f:SetSize(236, 120)
+	local bg = f:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints()
+	bg:SetColorTexture(B.bg[1], B.bg[2], B.bg[3], 0.92)
+	ns.CreateBackdrop(f, 0)
+	local bar = f:CreateTexture(nil, "ARTWORK")
+	bar:SetPoint("TOPLEFT"); bar:SetPoint("TOPRIGHT"); bar:SetHeight(2)
+	bar:SetColorTexture(ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3], 1)
+
+	f.keyText = ns.CreateText(f, 13, "LEFT")
+	f.keyText:SetPoint("TOPLEFT", 8, -7)
+	f.keyText:SetTextColor(ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3])
+
+	f.deathText = ns.CreateText(f, 11, "RIGHT")
+	f.deathText:SetPoint("TOPRIGHT", -8, -8)
+
+	f.clockText = ns.CreateText(f, 16, "LEFT")
+	f.clockText:SetPoint("TOPLEFT", 8, -25)
+
+	f.deltaText = ns.CreateText(f, 12, "RIGHT")
+	f.deltaText:SetPoint("TOPRIGHT", -8, -28)
+
+	local tbar = ns.CreateBar(f)
+	tbar:SetPoint("TOPLEFT", 8, -46)
+	tbar:SetPoint("TOPRIGHT", -8, -46)
+	tbar:SetHeight(10)
+	ns.CreateBackdrop(tbar, 0, true)
+	tbar.tick3 = tbar:CreateTexture(nil, "OVERLAY")
+	tbar.tick3:SetColorTexture(0, 0, 0, 0.85)
+	tbar.tick3:SetWidth(1)
+	tbar.tick2 = tbar:CreateTexture(nil, "OVERLAY")
+	tbar.tick2:SetColorTexture(0, 0, 0, 0.85)
+	tbar.tick2:SetWidth(1)
+	f.timerBar = tbar
+
+	f.splitsText = ns.CreateText(f, 10, "CENTER")
+	f.splitsText:SetPoint("TOPLEFT", 8, -59)
+	f.splitsText:SetPoint("TOPRIGHT", -8, -59)
+
+	local fbar = ns.CreateBar(f)
+	fbar:SetHeight(14)
+	ns.CreateBackdrop(fbar, 0, true)
+	fbar.text = ns.CreateText(fbar, 10, "CENTER")
+	fbar.text:SetPoint("CENTER")
+	f.forcesBar = fbar
+
+	f.bossLines = {}
+	local acc = 0
+	f:SetScript("OnUpdate", ns.Timed("M+ timer HUD", function(_, dt)
+		if MT.testMode then return end
+		acc = acc + dt
+		if acc < 0.25 then return end
+		acc = 0
+		MT.Render()
+	end))
+	ns:RegisterMover("mplusTimer", f, "M+ Timer",
+		function() return mtcfg().point end,
+		function(p) mtcfg().point = p end)
+	f:Hide()
+	MT.frame = f
+	return f
+end
+
+function MT.Render()
+	local c = mtcfg()
+	if ns.IS_FOREVER or not c.enabled then
+		if MT.frame then MT.frame.SUIActive = false; MT.frame:Hide() end
+		return
+	end
+	local f = BuildMPlusTimer()
+	f.SUIActive = true
+	ns:ApplyPoint(f, c.point)
+	local st = MT.testMode and MT_SAMPLE or MT.ReadState()
+	if not st then
+		f:Hide()
+		return
+	end
+	local w = c.width or 236
+	f:SetWidth(w)
+
+	local lvlStr = st.level and st.level > 0 and ("+" .. st.level .. " ") or ""
+	f.keyText:SetText(lvlStr .. (st.name or "Mythic+"))
+	if c.showDeaths then
+		if (st.deaths or 0) > 0 then
+			f.deathText:SetText(string.format("%d %s (-%ds)", st.deaths, st.deaths == 1 and "death" or "deaths", st.timeLost or (st.deaths * 5)))
+			f.deathText:SetTextColor(1.00, 0.42, 0.35)
+		else
+			f.deathText:SetText("0 deaths")
+			f.deathText:SetTextColor(0.55, 0.55, 0.55)
+		end
+		f.deathText:Show()
+	else
+		f.deathText:Hide()
+	end
+
+	local par = math.max(1, st.par or 1800)
+	local el = math.max(0, st.elapsed or 0)
+	local t3, t2 = par * 0.60, par * 0.80
+	local rem = par - el
+	f.clockText:SetText(MT.FormatClock(el) .. " |cff888888/ " .. MT.FormatClock(par) .. "|r")
+	if rem >= 0 then
+		f.deltaText:SetText("-" .. MT.FormatClock(rem))
+		if el <= t3 then
+			f.clockText:SetTextColor(0.35, 0.95, 0.45)
+			f.deltaText:SetTextColor(0.35, 0.95, 0.45)
+			f.timerBar:SetStatusBarColor(0.25, 0.78, 0.35)
+		elseif el <= t2 then
+			f.clockText:SetTextColor(0.75, 0.90, 0.25)
+			f.deltaText:SetTextColor(0.75, 0.90, 0.25)
+			f.timerBar:SetStatusBarColor(0.68, 0.82, 0.20)
+		else
+			f.clockText:SetTextColor(1.00, 0.82, 0.25)
+			f.deltaText:SetTextColor(1.00, 0.82, 0.25)
+			f.timerBar:SetStatusBarColor(0.92, 0.72, 0.20)
+		end
+	else
+		f.deltaText:SetText("+" .. MT.FormatClock(-rem))
+		f.clockText:SetTextColor(1.00, 0.32, 0.32)
+		f.deltaText:SetTextColor(1.00, 0.32, 0.32)
+		f.timerBar:SetStatusBarColor(0.85, 0.22, 0.22)
+	end
+	f.timerBar:SetMinMaxValues(0, par)
+	f.timerBar:SetValue(math.min(par, el))
+	local bw = w - 16
+	f.timerBar.tick3:ClearAllPoints()
+	f.timerBar.tick3:SetPoint("TOP", f.timerBar, "TOPLEFT", bw * 0.60, 0)
+	f.timerBar.tick3:SetPoint("BOTTOM", f.timerBar, "BOTTOMLEFT", bw * 0.60, 0)
+	f.timerBar.tick2:ClearAllPoints()
+	f.timerBar.tick2:SetPoint("TOP", f.timerBar, "TOPLEFT", bw * 0.80, 0)
+	f.timerBar.tick2:SetPoint("BOTTOM", f.timerBar, "BOTTOMLEFT", bw * 0.80, 0)
+
+	local y = 60
+	if c.showSplits then
+		local function splitFmt(tag, target)
+			local hit = el <= target
+			local col = hit and ns.ACCENT_HEX or "666666"
+			return string.format("|cff%s%s %s|r", col, tag, MT.FormatClock(target))
+		end
+		f.splitsText:SetText(splitFmt("+3", t3) .. "   " .. splitFmt("+2", t2) .. "   " .. splitFmt("+1", par))
+		f.splitsText:Show()
+		y = 74
+	else
+		f.splitsText:Hide()
+	end
+
+	f.forcesBar:ClearAllPoints()
+	f.forcesBar:SetPoint("TOPLEFT", 8, -y)
+	f.forcesBar:SetPoint("TOPRIGHT", -8, -y)
+	local pct = math.max(0, math.min(100, st.forcesPct or 0))
+	f.forcesBar:SetMinMaxValues(0, 100)
+	f.forcesBar:SetValue(pct)
+	if pct >= 100 then
+		f.forcesBar:SetStatusBarColor(0.22, 0.72, 0.32)
+	else
+		f.forcesBar:SetStatusBarColor(0.24, 0.56, 0.88)
+	end
+	if st.forcesMax and st.forcesMax > 0 and st.forcesMax ~= 100 then
+		f.forcesBar.text:SetText(string.format("Forces: %.1f%%  (%d / %d)", pct, st.forcesCur or 0, st.forcesMax))
+	else
+		f.forcesBar.text:SetText(string.format("Forces: %.1f%%", pct))
+	end
+	y = y + 20
+
+	local bosses = (c.showBosses and st.bosses) or {}
+	for i, b in ipairs(bosses) do
+		local line = f.bossLines[i]
+		if not line then
+			line = ns.CreateText(f, 11, "LEFT")
+			f.bossLines[i] = line
+		end
+		line:ClearAllPoints()
+		line:SetPoint("TOPLEFT", 10, -y)
+		line:SetPoint("TOPRIGHT", -8, -y)
+		if b.done then
+			line:SetText("|cff55dd66✓|r |cff888888" .. b.name .. "|r")
+		else
+			line:SetText("|cff" .. ns.ACCENT_HEX .. "•|r " .. b.name)
+		end
+		line:Show()
+		y = y + 15
+	end
+	for i = #bosses + 1, #f.bossLines do f.bossLines[i]:Hide() end
+	f:SetHeight(y + 6)
+	f:Show()
+end
+
+function MT.SetTestMode(on)
+	MT.testMode = on and true or nil
+	MT.Render()
+end
+
+function MT.Refresh()
+	MT.Render()
+end
+
+local function InitMPlusTimer()
+	if ns.IS_FOREVER then return end
+	for _, ev in ipairs({
+		"PLAYER_ENTERING_WORLD", "CHALLENGE_MODE_START", "CHALLENGE_MODE_COMPLETED",
+		"CHALLENGE_MODE_RESET", "CHALLENGE_MODE_DEATH_COUNT_UPDATED",
+		"SCENARIO_UPDATE", "SCENARIO_CRITERIA_UPDATE", "WORLD_STATE_TIMER_START", "WORLD_STATE_TIMER_STOP",
+	}) do
+		ns:On(ev, function() pcall(MT.Render) end)
+	end
+	table.insert(ns.lockCallbacks, function(unlocked)
+		if unlocked and mtcfg().enabled then
+			MT.testFromUnlock = not MT.testMode
+			MT.SetTestMode(true)
+		elseif MT.testFromUnlock then
+			MT.testFromUnlock = nil
+			MT.SetTestMode(false)
+		end
+	end)
+	MT.Render()
+end
+
+---------------------------------------------------------------------------
+-- Pull Timer & Raid / M+ Utility Bar (Ready Check, Pull, Target & World Markers)
+-- Off until enabled (preset rule). World markers use SecureActionButtonTemplate
+-- (/wm 1..8 and /cwm 0) configured out of combat (zero taint).
+---------------------------------------------------------------------------
+local UB = {}
+ns.UtilityBar = UB
+local function ubcfg() return ns.db.misc.utilityBar end
+
+local WORLD_MARKERS = {
+	{ 1, "Blue (Square)",     { 0.20, 0.65, 1.00 }, 6 },
+	{ 2, "Green (Triangle)",  { 0.22, 0.85, 0.30 }, 4 },
+	{ 3, "Purple (Diamond)",  { 0.78, 0.35, 1.00 }, 3 },
+	{ 4, "Red (Cross)",       { 0.95, 0.25, 0.25 }, 7 },
+	{ 5, "Yellow (Star)",     { 1.00, 0.88, 0.20 }, 1 },
+	{ 6, "Orange (Circle)",   { 1.00, 0.55, 0.15 }, 2 },
+	{ 7, "Silver (Moon)",     { 0.78, 0.84, 0.92 }, 5 },
+	{ 8, "White (Skull)",     { 0.96, 0.96, 0.96 }, 8 },
+}
+
+function UB.InWhere(where)
+	if where == "always" then return true end
+	if where == "group" then return (IsInGroup and IsInGroup()) and true or false end
+	local _, inst = IsInInstance()
+	return inst == "party" or inst == "raid"
+end
+
+local function ApplyBarAlpha()
+	local f = UB.frame
+	if not f then return end
+	local c = ubcfg()
+	if not c.mouseover or UB.testMode or ns.unlocked or UB.hovered then
+		f:SetAlpha(1)
+	else
+		f:SetAlpha(c.fadeAlpha or 0.2)
+	end
+end
+
+local function HookHover(widget)
+	widget:HookScript("OnEnter", function() UB.hovered = true; ApplyBarAlpha() end)
+	widget:HookScript("OnLeave", function()
+		C_Timer.After(0.05, function()
+			if UB.frame and not UB.frame:IsMouseOver() then
+				UB.hovered = false
+				ApplyBarAlpha()
+			end
+		end)
+	end)
+end
+
+local function StyleBarBtn(btn)
+	local bg = btn:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints()
+	bg:SetColorTexture(0.14, 0.12, 0.10, 0.92)
+	btn.bg = bg
+	ns.CreateBackdrop(btn, 0, true)
+	btn:HookScript("OnEnter", function(self)
+		self.bg:SetColorTexture(ns.BRAND.plum[1] * 0.8, ns.BRAND.plum[2] * 0.8, ns.BRAND.plum[3] * 0.8, 0.95)
+	end)
+	btn:HookScript("OnLeave", function(self)
+		self.bg:SetColorTexture(0.14, 0.12, 0.10, 0.92)
+	end)
+	HookHover(btn)
+end
+
+local function BuildUtilityBar()
+	if UB.frame then return UB.frame end
+	local B = ns.BRAND
+	local f = CreateFrame("Frame", "StinkieUI_UtilityBar", UIParent)
+	f:SetFrameStrata("MEDIUM")
+	f:EnableMouse(true)
+	local bg = f:CreateTexture(nil, "BACKGROUND")
+	bg:SetAllPoints()
+	bg:SetColorTexture(B.bg[1], B.bg[2], B.bg[3], 0.92)
+	ns.CreateBackdrop(f, 0)
+	HookHover(f)
+
+	local ready = CreateFrame("Button", nil, f)
+	StyleBarBtn(ready)
+	ready.text = ns.CreateText(ready, 11, "CENTER")
+	ready.text:SetPoint("CENTER")
+	ready.text:SetText("Ready")
+	ready.text:SetTextColor(0.35, 0.95, 0.45)
+	ready:SetScript("OnClick", function()
+		if C_PartyInfo and C_PartyInfo.DoReadyCheck then pcall(C_PartyInfo.DoReadyCheck) end
+	end)
+	ready:HookScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+		GameTooltip:SetText("Ready Check", 1, 1, 1)
+		GameTooltip:Show()
+	end)
+	ready:HookScript("OnLeave", function() GameTooltip:Hide() end)
+	f.readyBtn = ready
+
+	local pull = CreateFrame("Button", nil, f)
+	StyleBarBtn(pull)
+	pull:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	pull.text = ns.CreateText(pull, 11, "CENTER")
+	pull.text:SetPoint("CENTER")
+	pull.text:SetTextColor(ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3])
+	pull:SetScript("OnClick", function(_, mouse)
+		if not (C_PartyInfo and C_PartyInfo.DoCountdown) then return end
+		local secs = mouse == "RightButton" and 0 or (ubcfg().pullSeconds or 10)
+		pcall(C_PartyInfo.DoCountdown, secs)
+	end)
+	pull:HookScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+		GameTooltip:SetText("Pull Timer", 1, 1, 1)
+		GameTooltip:AddLine("Left-click: start " .. (ubcfg().pullSeconds or 10) .. "s pull countdown", 0.85, 0.85, 0.85)
+		GameTooltip:AddLine("Right-click: cancel countdown", 0.85, 0.85, 0.85)
+		GameTooltip:Show()
+	end)
+	pull:HookScript("OnLeave", function() GameTooltip:Hide() end)
+	f.pullBtn = pull
+
+	f.targetBtns = {}
+	for i = 1, 8 do
+		local b = CreateFrame("Button", nil, f)
+		StyleBarBtn(b)
+		local tex = b:CreateTexture(nil, "ARTWORK")
+		tex:SetPoint("TOPLEFT", 2, -2)
+		tex:SetPoint("BOTTOMRIGHT", -2, 2)
+		tex:SetTexture([[Interface\TargetingFrame\UI-RaidTargetingIcons]])
+		if SetRaidTargetIconTexture then SetRaidTargetIconTexture(tex, i) end
+		b:SetScript("OnClick", function()
+			if SetRaidTarget and UnitExists("target") then
+				local cur = GetRaidTargetIndex and GetRaidTargetIndex("target")
+				local nextIdx = (not issecret(cur) and cur == i) and 0 or i
+				pcall(SetRaidTarget, "target", nextIdx)
+			end
+		end)
+		b:HookScript("OnEnter", function(self)
+			GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+			GameTooltip:SetText("Mark target", 1, 1, 1)
+			GameTooltip:Show()
+		end)
+		b:HookScript("OnLeave", function() GameTooltip:Hide() end)
+		f.targetBtns[i] = b
+	end
+	local clearT = CreateFrame("Button", nil, f)
+	StyleBarBtn(clearT)
+	clearT.text = ns.CreateText(clearT, 11, "CENTER")
+	clearT.text:SetPoint("CENTER")
+	clearT.text:SetText("x")
+	clearT.text:SetTextColor(0.85, 0.40, 0.35)
+	clearT:SetScript("OnClick", function()
+		if SetRaidTarget and UnitExists("target") then pcall(SetRaidTarget, "target", 0) end
+	end)
+	clearT:HookScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+		GameTooltip:SetText("Clear target marker", 1, 1, 1)
+		GameTooltip:Show()
+	end)
+	clearT:HookScript("OnLeave", function() GameTooltip:Hide() end)
+	f.clearTargetBtn = clearT
+
+	f.worldBtns = {}
+	for i, wm in ipairs(WORLD_MARKERS) do
+		local b = CreateFrame("Button", "StinkieUI_WM" .. i, f, "SecureActionButtonTemplate")
+		StyleBarBtn(b)
+		b:RegisterForClicks("AnyUp", "AnyDown")
+		b:SetAttribute("type", "macro")
+		b:SetAttribute("macrotext", "/wm " .. wm[1])
+		local barCol = b:CreateTexture(nil, "ARTWORK")
+		barCol:SetPoint("BOTTOMLEFT", 2, 2)
+		barCol:SetPoint("BOTTOMRIGHT", -2, 2)
+		barCol:SetHeight(3)
+		barCol:SetColorTexture(wm[3][1], wm[3][2], wm[3][3], 1)
+		local tex = b:CreateTexture(nil, "OVERLAY")
+		tex:SetPoint("TOPLEFT", 3, -2)
+		tex:SetPoint("BOTTOMRIGHT", -3, 5)
+		tex:SetTexture([[Interface\TargetingFrame\UI-RaidTargetingIcons]])
+		if SetRaidTargetIconTexture then SetRaidTargetIconTexture(tex, wm[4]) end
+		b:HookScript("OnEnter", function(self)
+			GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+			GameTooltip:SetText("World Marker: " .. wm[2], wm[3][1], wm[3][2], wm[3][3])
+			GameTooltip:Show()
+		end)
+		b:HookScript("OnLeave", function() GameTooltip:Hide() end)
+		f.worldBtns[i] = b
+	end
+	local clearW = CreateFrame("Button", "StinkieUI_WMClear", f, "SecureActionButtonTemplate")
+	StyleBarBtn(clearW)
+	clearW:RegisterForClicks("AnyUp", "AnyDown")
+	clearW:SetAttribute("type", "macro")
+	clearW:SetAttribute("macrotext", "/cwm 0")
+	clearW.text = ns.CreateText(clearW, 11, "CENTER")
+	clearW.text:SetPoint("CENTER")
+	clearW.text:SetText("x")
+	clearW.text:SetTextColor(0.85, 0.40, 0.35)
+	clearW:HookScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+		GameTooltip:SetText("Clear all world markers", 1, 1, 1)
+		GameTooltip:Show()
+	end)
+	clearW:HookScript("OnLeave", function() GameTooltip:Hide() end)
+	f.clearWorldBtn = clearW
+
+	ns:RegisterMover("utilityBar", f, "PvE Utility Bar",
+		function() return ubcfg().point end,
+		function(p) ubcfg().point = p end)
+	f:Hide()
+	UB.frame = f
+	return f
+end
+
+function UB.Refresh()
+	local c = ubcfg()
+	local show = c.enabled and (UB.testMode or ns.unlocked or UB.InWhere(c.where))
+	if not c.enabled and not UB.frame then return end
+	ns:RunOOC("utilityBarRefresh", function()
+		local f = BuildUtilityBar()
+		local sz = c.buttonSize or 22
+		local gap, pad = 3, 5
+		local ctrlW = math.max(46, sz * 2 + 4)
+		f.pullBtn.text:SetText("Pull " .. (c.pullSeconds or 10) .. "s")
+
+		local x = pad
+		local y = -pad
+		f.readyBtn:SetSize(ctrlW, sz)
+		f.readyBtn:ClearAllPoints()
+		f.readyBtn:SetPoint("TOPLEFT", x, y)
+		x = x + ctrlW + gap
+
+		f.pullBtn:SetSize(ctrlW + 6, sz)
+		f.pullBtn:ClearAllPoints()
+		f.pullBtn:SetPoint("TOPLEFT", x, y)
+		x = x + ctrlW + 6 + gap
+
+		local row1W = x - gap + pad
+		if c.showTargets then
+			x = x + 3
+			for i = 1, 8 do
+				local b = f.targetBtns[i]
+				b:SetSize(sz, sz)
+				b:ClearAllPoints()
+				b:SetPoint("TOPLEFT", x, y)
+				b:Show()
+				x = x + sz + gap
+			end
+			f.clearTargetBtn:SetSize(sz, sz)
+			f.clearTargetBtn:ClearAllPoints()
+			f.clearTargetBtn:SetPoint("TOPLEFT", x, y)
+			f.clearTargetBtn:Show()
+			x = x + sz + gap
+			row1W = x - gap + pad
+		else
+			for i = 1, 8 do f.targetBtns[i]:Hide() end
+			f.clearTargetBtn:Hide()
+		end
+
+		local totalH = pad + sz + pad
+		local totalW = row1W
+		if c.showWorldMarkers then
+			local wx = pad
+			local wy = -(pad + sz + gap)
+			for i = 1, 8 do
+				local b = f.worldBtns[i]
+				b:SetSize(sz, sz)
+				b:ClearAllPoints()
+				b:SetPoint("TOPLEFT", wx, wy)
+				b:Show()
+				wx = wx + sz + gap
+			end
+			f.clearWorldBtn:SetSize(sz, sz)
+			f.clearWorldBtn:ClearAllPoints()
+			f.clearWorldBtn:SetPoint("TOPLEFT", wx, wy)
+			f.clearWorldBtn:Show()
+			wx = wx + sz + gap
+			totalW = math.max(totalW, wx - gap + pad)
+			totalH = pad + sz + gap + sz + pad
+		else
+			for i = 1, 8 do f.worldBtns[i]:Hide() end
+			f.clearWorldBtn:Hide()
+		end
+
+		f:SetSize(totalW, totalH)
+		ns:ApplyPoint(f, c.point)
+		f.SUIActive = c.enabled and true or false
+		f:SetShown(show and true or false)
+		ApplyBarAlpha()
+	end)
+end
+
+function UB.SetTestMode(on)
+	UB.testMode = on and true or nil
+	UB.Refresh()
+end
+
+local function InitUtilityBar()
+	for _, ev in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "GROUP_ROSTER_UPDATE" }) do
+		ns:On(ev, function() UB.Refresh() end)
+	end
+	table.insert(ns.lockCallbacks, function(unlocked)
+		if unlocked and ubcfg().enabled then
+			UB.testFromUnlock = not UB.testMode
+			UB.SetTestMode(true)
+		elseif UB.testFromUnlock then
+			UB.testFromUnlock = nil
+			UB.SetTestMode(false)
+		else
+			UB.Refresh()
+		end
+	end)
+	UB.Refresh()
 end
 
 ---------------------------------------------------------------------------
@@ -2933,6 +3947,8 @@ function MISC:Init()
 	InitMPlusQoL()
 	InitReminders()
 	InitBattleRes()
+	InitMPlusTimer()
+	InitUtilityBar()
 end
 
 function MISC:Refresh()
@@ -2943,6 +3959,8 @@ function MISC:Refresh()
 	if REM.SyncAuraEvent then REM.SyncAuraEvent(UnitAffectingCombat("player") and true or false) end
 	REM.Update()
 	BR.Refresh()
+	MT.Refresh()
+	UB.Refresh()
 	if not holder then return end
 	LayoutHolder()
 	for _, e in ipairs(icons) do

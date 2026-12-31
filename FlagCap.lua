@@ -431,7 +431,7 @@ function FC:Layout()
 	local total = c.width * ((c.layout == "SIDE") and 2 or 1) + ((c.layout == "SIDE") and c.spacing or 0)
 	if c.attach then
 		local w = h:GetWidth()
-		if w and w > 20 then total = w end
+		if readable(w) and w > 20 then total = w end
 	end
 	local bw = (c.layout == "SIDE") and math.floor((total - c.spacing) / 2) or total
 	FC.layoutWidth = total
@@ -457,7 +457,7 @@ function FC.CheckAnchor()
 	if not c.attach then return end
 	local left = ScoreBars()
 	local w = FC.holder:GetWidth()
-	if left ~= FC.anchoredTo or (w and FC.layoutWidth and math.abs(w - FC.layoutWidth) > 1) then FC:Layout() end
+	if left ~= FC.anchoredTo or (readable(w) and FC.layoutWidth and math.abs(w - FC.layoutWidth) > 1) then FC:Layout() end
 end
 
 local PREVIEW = {
@@ -519,7 +519,7 @@ function FC:Poll()
 	end
 	local n = GetNumBattlefieldFlagPositions() or 0
 	local bases = Bases(mapID)
-	local shown, seenFaction, usedFaction = {}, {}, {}
+	local shown, seenFaction, usedFaction, seenKeys = {}, {}, {}, {}
 	for i = 1, math.min(n, 4) do
 		local x, y, tex = C_PvP.GetBattlefieldFlagPosition(i, mapID)
 		if not readable(x) then x, y = nil, nil end
@@ -531,6 +531,7 @@ function FC:Poll()
 		end
 		if faction then usedFaction[faction] = true end
 		local key = faction or ("flag" .. i)
+		seenKeys[key] = true
 		local f = flags[key]
 		if not f then f = L.NewFlag(key); flags[key] = f end
 		f.index, f.faction = i, faction
@@ -567,6 +568,20 @@ function FC:Poll()
 			if status ~= "DROPPED" then
 				table.insert(shown, { faction = faction, carrier = carrier, dist = dist, status = status, eta = eta })
 				if faction then seenFaction[faction] = true end
+			end
+		end
+	end
+	-- Flags that returned to base or capped disappear from GetNumBattlefieldFlagPositions: step them to absent
+	-- so seenHome sets, speed doesn't spike on the next pickup, and unmapped cap spots can still be learned.
+	local knownMap = FC.BASE_SPOTS[mapID]
+	for key, f in pairs(flags) do
+		if not seenKeys[key] and (f.present or not f.seenHome) then
+			local ev = L.Step(f, now, nil, nil, mapW, mapH, false)
+			if not knownMap and ev == "GONE" and f.wasCarried and f.lastX then
+				local other = OtherKey(key)
+				local spot = other and bases[other]
+				local yards = spot and spot.x and L.Yards(f.lastX, f.lastY, spot.x, spot.y, mapW, mapH)
+				if yards and yards < 25 then L.Learn(spot, f.lastX, f.lastY) end
 			end
 		end
 	end

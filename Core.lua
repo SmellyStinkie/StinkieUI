@@ -346,7 +346,7 @@ local function RetryFonts(final, force)
 	for obj, args in pairs(fontRegistry) do
 		if not (args[3] and locked) then
 			if force or fontFailed[obj] then
-				pcall(ns.SetFont, obj, args[1], args[2])
+				pcall(ns.SetFont, obj, args[1], args[2], force)
 			else
 				local curPath, curSize, curFlags = obj:GetFont()
 				local wantSize, wantFlags = args[1] or 12, args[2] or ""
@@ -373,11 +373,18 @@ end
 
 -- Sets the chosen font on any font-bearing object. Falls back to the game font for that one
 -- object only if the chosen file is refused, so a bad font can never blank or freeze the UI.
-function ns.SetFont(obj, size, flags)
+function ns.SetFont(obj, size, flags, force)
 	local path = ns.GetFontPath()
 	if flags == nil and not obj:IsObjectType("FontString") then flags = "" end -- EditBox/Font need a flags string
 	local args = fontRegistry[obj]
 	if args then args[1], args[2] = size, flags else fontRegistry[obj] = { size, flags, ns.inAuraInit or nil } end
+	-- Skip redundant SetFont calls when the object already uses this exact font, size, and flags
+	if not force and not fontFailed[obj] and obj.GetFont then
+		local curPath, curSize, curFlags = obj:GetFont()
+		if curPath == path and curSize and math.abs(curSize - size) < 0.01 and (curFlags or "") == (flags or "") then
+			return true
+		end
+	end
 	local ok = obj:SetFont(path, size, flags)
 	if ok == false or obj:GetFont() == nil then
 		obj:SetFont(ns.GAME_FONT, size, flags or "")
@@ -601,8 +608,13 @@ ns.defaults = {
 		spacing = 10,
 		growth = "DOWN", -- DOWN | UP
 		showPlayer = false,
-		trinketSide = "LEFT", -- trinket + defensives side; crowd control sits on the other side
-		ccIcon = true, defensiveIcon = true, dispelIcons = true,
+		trinketSide = "LEFT", -- trinket + major cooldowns side; crowd control sits on the other side
+		ccIcon = true, defensiveIcon = true, offensiveIcon = false, dispelIcons = true,
+		majorCDWhere = "always", -- always | pvpMplus (PvP + M+/Dungeons) | pvp (Arena + BGs) | mplus (M+/Dungeons)
+		majorCDSize = 0, -- 0 = frame height
+		majorCDPerRow = 4, -- icons before wrapping to a second row
+		majorCDDefMax = 2, -- max big / external defensive icons per kind
+		majorCDOffMax = 2, -- max major offensive icons
 		dispelColor = false, dispelBorder = false, -- highlight the frame in the dispel color when a dispellable debuff is on them
 		dispelAlpha = 0.55, dispelBorderThickness = 2, dispelGlow = "none",
 		ccSize = 0, -- 0 = frame height
@@ -663,6 +675,8 @@ ns.defaults = {
 		ccGlow = "pulse", ccGlowColor = { 1.00, 0.25, 0.25 }, ccGlowThickness = 2,
 		magicGlow = true, -- party CC and healer-in-CC icons glow blue when the CC is Magic (Singe Magic can remove it)
 		trinketGlow = "none", trinketGlowColor = { 0.75, 0.80, 0.16 }, trinketGlowThickness = 2,
+		partyDefGlow = "none", partyDefGlowColor = { 0.25, 0.75, 1.00 }, partyDefGlowThickness = 2,
+		partyOffGlow = "static", partyOffGlowColor = { 1.00, 0.45, 0.15 }, partyOffGlowThickness = 2,
 		-- "Healer in CC" warning
 		healerCC = true,
 		healerWhere = "pvp", -- arena | pvp (arena + battlegrounds) | always
@@ -696,17 +710,6 @@ ns.defaults = {
 		bigCCSide = "RIGHT", bigBuffSide = "LEFT", -- which side of the nameplate each row sits on
 		bigHideSmall = true, -- don't repeat CC / defensives in the small row above the plate
 		bigGlow = "pulse", bigGlowColor = { 1.00, 0.25, 0.25 }, bigGlowThickness = 2,
-		-- Arena Kill alert (Arena only — disabled in Blitz/BGs; off until enabled)
-		killingBlow = false,
-		killingBlowWhere = "arena",
-		killingBlowText = "ENEMY DOWN!",
-		killingBlowShowVictim = true, -- show killed enemy's spec (or name when readable)
-		killingBlowDuration = 2.0,
-		killingBlowSound = false,
-		killingBlowSoundName = "coins",
-		killingBlowVolume = 100, -- % of game's master volume (10..200)
-		killingBlowTextStyle = { size = 34, outline = "THICKOUTLINE", color = { 0.75, 0.80, 0.16 } },
-		killingBlowPoint = { "CENTER", 0, 175 },
 	},
 	nameplates = {
 		enabled = true,
@@ -1051,6 +1054,27 @@ ns.defaults = {
 			enabled = false,
 			point = { "CENTER", 0, 140 },
 		},
+		-- Flat Mythic+ key timer & enemy forces HUD (off until enabled)
+		mplusTimer = {
+			enabled = false,
+			width = 236,
+			showSplits = true,
+			showDeaths = true,
+			showBosses = true,
+			point = { "RIGHT", -24, 140 },
+		},
+		-- Pull Timer, Ready Check, Target Markers & World Markers bar (off until enabled)
+		utilityBar = {
+			enabled = false,
+			where = "pve", -- pve (Dungeons & Raids) | group (Any party or raid) | always
+			mouseover = false,
+			fadeAlpha = 0.2,
+			pullSeconds = 10,
+			buttonSize = 22,
+			showTargets = true,
+			showWorldMarkers = true,
+			point = { "TOP", 0, -48 },
+		},
 		-- Standalone Battle Res icon/button (off until enabled)
 		battleRes = {
 			enabled = false,
@@ -1081,6 +1105,14 @@ ns.defaults = {
 			soulstoneSize = 36,
 			soulstoneTextStyle = { size = 16, outline = "THICKOUTLINE", color = { 0.72, 0.45, 1.00 } },
 			soulstonePoint = { "CENTER", 0, 70 },
+			consumables = false, -- Pre-pull personal consumables & lust check (M+ and Raid only, OOC)
+			checkFood = true,
+			checkFlask = true,
+			checkWeaponOil = true,
+			checkHealthstone = true,
+			checkLust = false,
+			consumablesSize = 36,
+			consumablesPoint = { "CENTER", 0, 130 },
 		},
 	},
 	cursor = {
@@ -1181,6 +1213,10 @@ ns.defaults = {
 		healthStyle = text(12),
 		castbar = { enabled = true, height = 12, textStyle = text(10) },
 		highlight = true, -- outline on your current target
+		raidIcon = true, raidIconSize = 16,
+		rightClick = "focus", -- focus | menu | none
+		debuffs = true, debuffsOnlyMine = true, buffs = false,
+		auraSize = 18, maxAuras = 6, auraSide = "LEFT", -- LEFT | RIGHT | ABOVE
 		point = { "RIGHT", -240, 120 },
 	},
 	partyTargets = {
@@ -1764,7 +1800,7 @@ function ns.ApplyHealerStarter()
 	local db = ns.db
 	if not db then return false end
 	db.modules = db.modules or {}
-	local needReload = not (ns.Modules and ns.Modules.Loaded and ns.Modules.Loaded("raid"))
+	local needReload = not (ns.Modules and ns.Modules.Loaded and ns.Modules.Loaded("raid") and ns.Modules.Loaded("party"))
 	db.modules.raid = true
 	db.modules.party = true
 	if db.raid then
@@ -1779,7 +1815,7 @@ function ns.ApplyHealerStarter()
 	if db.party then
 		db.party.enabled = true
 		db.party.power = "all"
-		db.party.dispelHighlight = true
+		db.party.dispelIcons = true
 		db.party.dispelColor = true
 		db.party.dispelBorder = true
 		db.party.dispelSize = 24
@@ -2126,17 +2162,34 @@ function ns.StopProfile()
 end
 
 -- Run protected work now, or as soon as combat ends.
-local combatQueue = {}
-function ns:RunOOC(fn)
+-- Optional key coalesces repeated calls in combat so combat-end runs each job once.
+local combatQueue, combatKeyed = {}, {}
+function ns:RunOOC(a, b)
+	local key, fn
+	if type(a) == "function" then fn = a else key, fn = a, b end
+	if not fn then return end
 	if InCombatLockdown() then
-		table.insert(combatQueue, fn)
+		if key ~= nil then
+			if not combatKeyed[key] then combatQueue[#combatQueue + 1] = key end
+			combatKeyed[key] = fn
+		else
+			combatQueue[#combatQueue + 1] = fn
+		end
 	else
 		fn()
 	end
 end
 ns:On("PLAYER_REGEN_ENABLED", function()
-	while #combatQueue > 0 do
-		table.remove(combatQueue, 1)()
+	if #combatQueue == 0 then return end
+	local q, k = combatQueue, combatKeyed
+	combatQueue, combatKeyed = {}, {}
+	for i = 1, #q do
+		local entry = q[i]
+		local fn = type(entry) == "function" and entry or k[entry]
+		if fn then
+			local ok, err = pcall(fn)
+			if not ok then ns.Error(err) end
+		end
 	end
 end)
 
@@ -2387,7 +2440,6 @@ ns.MOVER_PAGE = {
 	healerCC = "PvP > PvP Assist",
 	precog = "PvP > PvP Assist",
 	enemyKicks = "PvP > PvP Assist",
-	killingBlow = "PvP > PvP Assist",
 	bgEnemies = "PvP > Battleground Frames",
 	bgAllies = "PvP > Battleground Frames",
 	bgScore = "PvP > BG Score",
@@ -2408,10 +2460,13 @@ ns.MOVER_PAGE = {
 	gcdHistory = "Quality of Life > GCD History & APM",
 	apm = "Quality of Life > GCD History & APM",
 	mplusTeleport = "PvE > Mythic+",
+	mplusTimer = "PvE > Mythic+",
+	utilityBar = "PvE > Utility Bar",
 	battleRes = "PvE > Battle Res",
 	missingPet = "Quality of Life > Reminders",
 	missingBuffs = "Quality of Life > Reminders",
 	soulstoneRaid = "Quality of Life > Reminders",
+	consumables = "Quality of Life > Reminders",
 }
 
 local function MoverDefaultPoint(key)
@@ -2426,7 +2481,6 @@ local function MoverDefaultPoint(key)
 		combatIcon = d.combat.point, combatText = d.combat.textPoint,
 		arena = d.arena.point, healerCC = d.arenaAssist.healerPoint,
 		precog = d.arenaAssist.precogPoint, enemyKicks = d.arenaAssist.kickPoint,
-		killingBlow = d.arenaAssist.killingBlowPoint,
 		bgEnemies = d.bgEnemies.point, bgAllies = d.bgAllies.point,
 		bgScore = d.bgWidgets.scorePoint, bgCapture = d.bgWidgets.capturePoint,
 		bgGhost = d.bgWidgets.ghostPoint, arenaInfo = d.bgWidgets.arenaPoint,
@@ -2435,12 +2489,16 @@ local function MoverDefaultPoint(key)
 		pvpRatings = d.queueInfo.ratings.point,
 		cdbar1 = d.cooldowns.bars[1].point, cdbar2 = d.cooldowns.bars[2].point,
 		tooltip = d.tooltip.point, questText = d.objectives.questText.point,
+		toasts = d.skins.toastPoint,
 		gcdHistory = d.misc.gcd.point, apm = d.misc.apm.point,
 		mplusTeleport = d.misc.mplusTeleport.point,
+		mplusTimer = d.misc.mplusTimer.point,
+		utilityBar = d.misc.utilityBar.point,
 		battleRes = d.misc.battleRes.point,
 		missingPet = d.misc.reminders.missingPetPoint,
 		missingBuffs = d.misc.reminders.missingBuffsPoint,
 		soulstoneRaid = d.misc.reminders.soulstonePoint,
+		consumables = d.misc.reminders.consumablesPoint,
 	}
 	return direct[key]
 end
@@ -2452,8 +2510,11 @@ function ns:CenterMover(key, axis)
 	local pt = m.getPoint()
 	local cx, cy = m.frame:GetCenter()
 	local ux, uy = UIParent:GetCenter()
-	local curX = (cx and ux) and math.floor(cx - ux + 0.5) or (pt and pt[2] or 0)
-	local curY = (cy and uy) and math.floor(cy - uy + 0.5) or (pt and pt[3] or 0)
+	local uScale = (UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()) or 1
+	local fScale = (m.frame.GetEffectiveScale and m.frame:GetEffectiveScale()) or uScale
+	local ratio = (uScale > 0 and fScale > 0) and (fScale / uScale) or 1
+	local curX = (cx and ux) and math.floor(cx - ux / ratio + 0.5) or (pt and pt[2] or 0)
+	local curY = (cy and uy) and math.floor(cy - uy / ratio + 0.5) or (pt and pt[3] or 0)
 	if axis == "X" then
 		ns:SetMoverPoint(key, { "CENTER", 0, curY })
 	else
@@ -2671,9 +2732,16 @@ local function CreateOverlay(m)
 		m.frame:StartMoving()
 	end)
 	o:SetScript("OnDragStop", function()
-		m.frame:StopMovingOrSizing()
-		local p = ns.CalculatePoint(m.frame)
-		if p then ns:SetMoverPoint(m.key, p) end
+		local function finish()
+			m.frame:StopMovingOrSizing()
+			local p = ns.CalculatePoint(m.frame)
+			if p then ns:SetMoverPoint(m.key, p) end
+		end
+		if InCombatLockdown() and m.frame.IsProtected and m.frame:IsProtected() then
+			ns:RunOOC("dragStop_" .. m.key, finish)
+		else
+			finish()
+		end
 	end)
 	o:SetScript("OnMouseDown", function(_, button)
 		if button == "LeftButton" then ns:SelectMover(m) end
@@ -2831,7 +2899,12 @@ function ns:HideBlizzardCastbar(which)
 		or which == "focus" and FocusFrameSpellBar
 	if bar then
 		bar:UnregisterAllEvents()
-		bar:Hide()
+		if which == "player" then
+			-- PlayerCastingBarFrame is an Edit Mode system frame: never Hide() it directly.
+			bar:SetAlpha(0)
+		else
+			bar:Hide()
+		end
 	end
 	if which == "player" and PetCastingBarFrame then
 		PetCastingBarFrame:UnregisterAllEvents()

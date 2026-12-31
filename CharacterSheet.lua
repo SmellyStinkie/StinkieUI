@@ -438,7 +438,15 @@ end
 
 local function UpdateAll(prefix, unit)
 	if not cfg().enabled then
-		EachSlot(prefix, function(b) if b.SUISheet then b.SUISheet:Hide() end end)
+		EachSlot(prefix, function(b)
+			local o = b.SUISheet
+			if o then
+				o:Hide()
+				if o.dura then o.dura:Hide() end
+				if o.duraText then o.duraText:Hide() end
+				if o.highlight then o.highlight:Hide() end
+			end
+		end)
 		return
 	end
 	EachSlot(prefix, function(b, slot, side) CS.UpdateButton(b, unit, slot, side) end)
@@ -640,7 +648,8 @@ function CS.UpdateInspectItemLevel()
 		local o = b.SUISheet
 		if o and o.info and o.info.ilvl and not CS.NO_INFO[slot] then
 			local count = 1
-			if slot == 16 and not GetInventoryItemLink(unit, 17) then count = 2 end -- two-hander counts twice
+			local offLink = GetInventoryItemLink(unit, 17)
+			if slot == 16 and not issecret(offLink) and not offLink then count = 2 end -- two-hander counts twice
 			sum, n = sum + o.info.ilvl * count, n + count
 			sumPvP = sumPvP + (o.info.pvp or o.info.ilvl) * count
 		end
@@ -900,6 +909,8 @@ local function StripRegions(frame, keep)
 end
 
 local PaintTab -- defined below so SkinPanel can style & center tabs immediately
+local csTabBgs = setmetatable({}, { __mode = "k" })
+local csTabHooksDone = false
 
 -- a panel built from ButtonFrameTemplate (CharacterFrame, InspectFrame)
 local function SkinPanel(frame, inset)
@@ -937,6 +948,7 @@ local function SkinPanel(frame, inset)
 			local hl = tab.GetHighlightTexture and tab:GetHighlightTexture()
 			if hl then hl:SetAlpha(0) end
 			local f = FlatBackdrop(tab, "tabAlpha")
+			csTabBgs[tab] = f
 			f:ClearAllPoints()
 			f:SetPoint("TOPLEFT", 3, -2)
 			f:SetPoint("BOTTOMRIGHT", -3, 4)
@@ -944,6 +956,7 @@ local function SkinPanel(frame, inset)
 		end
 	end
 end
+function CS.IsTab(tab) return tab ~= nil and csTabBgs[tab] ~= nil end
 
 local hookedIcons = setmetatable({}, { __mode = "k" })
 local zoomingIcon = setmetatable({}, { __mode = "k" })
@@ -1061,9 +1074,10 @@ end
 
 -- selected tab: plum fill, and label locked to the center of the flat box so it never jumps on click
 PaintTab = function(tab, selected)
-	local f = tab and tab.SUIFlat
+	local f = tab and csTabBgs[tab]
 	if not f then return end
 	local c = cfg()
+	if not (c and c.enabled and c.flat) then return end
 	if selected then
 		local p = ns.BRAND.plum
 		f.tex:SetColorTexture(p[1], p[2], p[3], 1)
@@ -1078,8 +1092,6 @@ PaintTab = function(tab, selected)
 	end
 	if tab.SetPushedTextOffset then tab:SetPushedTextOffset(0, 0) end
 end
-if _G.PanelTemplates_SelectTab then hooksecurefunc("PanelTemplates_SelectTab", function(tab) PaintTab(tab, true) end) end
-if _G.PanelTemplates_DeselectTab then hooksecurefunc("PanelTemplates_DeselectTab", function(tab) PaintTab(tab, false) end) end
 
 -- Blizzard panel button (Equip, Save): flat fill, 1px border, plum on hover. Blizzard swaps the
 -- Left/Middle/Right textures on press and disable; they stay at alpha 0, so only our look shows.
@@ -1158,12 +1170,6 @@ function CS.SkinSidebarTabs()
 		end
 	end
 end
-if _G.PaperDollFrame_UpdateSidebarTabs then
-	hooksecurefunc("PaperDollFrame_UpdateSidebarTabs", function()
-		local c = cfg()
-		if c.enabled and c.flat then for i = 1, 3 do local t = _G["PaperDollSidebarTab" .. i]; if t then PaintSidebarTab(t) end end end
-	end)
-end
 
 function CS.ApplySkin(which)
 	local c = cfg()
@@ -1201,10 +1207,12 @@ local function AddResizer(frame, key)
 	end
 	g:SetScript("OnMouseDown", function(self)
 		if InCombatLockdown() then return end
-		local x, y = GetCursorPosition()
+		local x = GetCursorPosition()
 		self.startX, self.startScale = x, frame:GetScale()
-		self.startW = frame:GetWidth() * frame:GetEffectiveScale()
+		self.startW = (frame:GetWidth() or 0) * (frame:GetEffectiveScale() or 1)
+		if not self.startW or self.startW <= 0 then return end
 		self:SetScript("OnUpdate", function()
+			if InCombatLockdown() then self:SetScript("OnUpdate", nil); return end
 			local cx = GetCursorPosition()
 			local scale = self.startScale * (self.startW + (cx - self.startX)) / self.startW
 			scale = math.max(0.7, math.min(2, scale))
@@ -1214,8 +1222,9 @@ local function AddResizer(frame, key)
 	end)
 	g:SetScript("OnMouseUp", function(self)
 		self:SetScript("OnUpdate", nil)
-		frame:SetScale(cfg()[key]) -- saved in your profile; applied every time the window opens
+		if not InCombatLockdown() then frame:SetScale(cfg()[key]) end -- saved in your profile; applied every time the window opens
 	end)
+	g:SetScript("OnHide", function(self) self:SetScript("OnUpdate", nil) end)
 	g:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:SetText("Drag to resize")
@@ -1380,7 +1389,8 @@ function CS.ApplyTitleStyle(frame, unit)
 	local style = c.titleStyle or { size = 15, outline = "OUTLINE", color = { 1, 1, 1 }, classColor = false }
 	ns.SetFont(title, style.size or 15, ns.OutlineFlags(style.outline or "OUTLINE"))
 	if style.classColor and unit then
-		local r, g, b = ns.UnitClassColor(unit)
+		local col = ns.GetUnitClassColor(unit)
+		local r, g, b = col:GetRGB()
 		title:SetTextColor(r, g, b)
 	else
 		local col = style.color or { 1, 1, 1 }
@@ -1576,6 +1586,19 @@ function CS:Init()
 				Queue("Character", "player")
 			end
 		end)
+	end
+	if not csTabHooksDone then
+		csTabHooksDone = true
+		if _G.PanelTemplates_SelectTab then hooksecurefunc("PanelTemplates_SelectTab", function(tab) PaintTab(tab, true) end) end
+		if _G.PanelTemplates_DeselectTab then hooksecurefunc("PanelTemplates_DeselectTab", function(tab) PaintTab(tab, false) end) end
+		if _G.PaperDollFrame_UpdateSidebarTabs then
+			hooksecurefunc("PaperDollFrame_UpdateSidebarTabs", function()
+				local cc = cfg()
+				if cc and cc.enabled and cc.flat then
+					for i = 1, 3 do local t = _G["PaperDollSidebarTab" .. i]; if t then PaintSidebarTab(t) end end
+				end
+			end)
+		end
 	end
 	if _G.PaperDollFrame_UpdateStats then
 		hooksecurefunc("PaperDollFrame_UpdateStats", function()
