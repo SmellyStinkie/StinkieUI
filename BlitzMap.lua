@@ -95,10 +95,51 @@ function L.TileGrid(layer)
 	return math.ceil(layer.layerWidth / layer.tileWidth), math.ceil(layer.layerHeight / layer.tileHeight)
 end
 
+-- Test-mode Blitz team with realistic Arathi Basin road/node routes (brief pauses at bases, smooth rotations)
 local TEAMMATES = {
-	{ "Stinkie", "DRUID" }, { "Vile", "WARLOCK" }, { "Phankrit", "PALADIN" }, { "Shaakorak", "SHAMAN" },
-	{ "Garrick", "WARRIOR" }, { "Crenna", "HUNTER" }, { "Meredy", "PRIEST" }, { "Huxworth", "MAGE" },
+	{ "Stinkie", "WARLOCK", false, 0.07, 0.0, {
+		{ 0.38, 0.31 }, { 0.43, 0.38 }, { 0.47, 0.46 }, { 0.52, 0.53 }, { 0.56, 0.59 },
+	} },
+	{ "Dinkie",  "DRUID",   false, 0.08, 1.4, {
+		{ 0.40, 0.56 }, { 0.42, 0.51 }, { 0.46, 0.47 }, { 0.41, 0.54 },
+	} },
+	{ "Pinkie",  "PRIEST",  true,  0.07, 0.5, {
+		{ 0.45, 0.44 }, { 0.48, 0.47 }, { 0.46, 0.50 }, { 0.44, 0.46 },
+	} },
+	{ "Pack",    "WARLOCK", false, 0.06, 2.2, {
+		{ 0.39, 0.55 }, { 0.41, 0.57 }, { 0.43, 0.54 }, { 0.40, 0.56 },
+	} },
+	{ "Caste",   "ROGUE",   false, 0.09, 0.8, {
+		{ 0.38, 0.30 }, { 0.49, 0.28 }, { 0.58, 0.31 }, { 0.60, 0.45 }, { 0.56, 0.60 },
+	} },
+	{ "Vilden",  "MAGE",    false, 0.07, 1.9, {
+		{ 0.58, 0.31 }, { 0.53, 0.38 }, { 0.48, 0.45 }, { 0.54, 0.36 },
+	} },
+	{ "Thunda",  "SHAMAN",  false, 0.07, 3.1, {
+		{ 0.56, 0.60 }, { 0.51, 0.52 }, { 0.47, 0.46 }, { 0.53, 0.37 }, { 0.57, 0.32 },
+	} },
+	{ "Neo",     "ROGUE",   false, 0.09, 2.5, {
+		{ 0.37, 0.31 }, { 0.34, 0.43 }, { 0.39, 0.55 }, { 0.35, 0.44 },
+	} },
 }
+
+-- Smoothly walks back and forth along a list of { x, y } map waypoints, easing to a brief stop at each waypoint
+local function SamplePath(path, now, speed, phase)
+	local n = #path
+	if n <= 1 then return path[1][1], path[1][2] end
+	local segs = n - 1
+	local cycle = segs * 2
+	local pos = (now * speed + phase) % cycle
+	if pos > segs then pos = cycle - pos end
+	local idx = math.floor(pos)
+	if idx >= segs then return path[n][1], path[n][2] end
+	local t = pos - idx
+	-- Brief pause at each waypoint, then smoothstep glide along the road to the next
+	local u = t < 0.15 and 0 or (t > 0.85 and 1 or (t - 0.15) / 0.70)
+	local s = u * u * (3 - 2 * u)
+	local a, b = path[idx + 1], path[idx + 2]
+	return a[1] + (b[1] - a[1]) * s, a[2] + (b[2] - a[2]) * s
+end
 
 -- rough spots on Arathi Basin, with one of the game's icons for each
 local TEST_BASES = {
@@ -106,24 +147,24 @@ local TEST_BASES = {
 	{ "Lumber Mill", 0.40, 0.56, 21 }, { "Farm", 0.56, 0.60, 31 },
 }
 
--- Made-up team and markers wandering around the map, and the bases if they're wanted
+-- Made-up team and markers moving along Arathi Basin roads/nodes, and the bases if they're wanted
 function L.TestPins(now, withBases)
 	local pins = {}
 	for i, mate in ipairs(TEAMMATES) do
-		local a = now * 0.25 + i * 0.8
-		pins[i] = { kind = "unit", me = i == 1, name = mate[1], class = mate[2], healer = mate[2] == "PRIEST",
-			x = 0.5 + math.cos(a) * (0.1 + i * 0.03), y = 0.5 + math.sin(a * 1.3) * (0.08 + i * 0.03) }
+		local x, y = SamplePath(mate[6], now, mate[4], mate[5])
+		pins[i] = { kind = "unit", me = i == 1, name = mate[1], class = mate[2], healer = mate[3], x = x, y = y }
 	end
 	local function marker(texture, x, y)
 		local icon = L.Icon(texture)
 		pins[#pins + 1] = { kind = icon.kind, color = icon.color, x = x, y = y }
 	end
-	marker(137200, 0.3 + math.sin(now * 0.4) * 0.05, 0.3)
-	marker(137218, 0.7, 0.68 + math.cos(now * 0.4) * 0.05)
-	marker(625754, 0.2, 0.7)
-	marker(625757, 0.8, 0.25)
-	pins[#pins + 1] = { kind = "cart", atlas = "vehicle-silvershardmines-minecartblue", x = 0.6 + math.cos(now * 0.3) * 0.08,
-		y = 0.42, facing = now * 0.3 }
+	-- Flags, orbs, and cart sit cleanly off to the sides so they don't overlap players along the roads/bases
+	marker(137200, 0.24 + math.sin(now * 0.25) * 0.03, 0.32)
+	marker(137218, 0.74, 0.64 + math.cos(now * 0.25) * 0.03)
+	marker(625754, 0.21, 0.63)
+	marker(625757, 0.77, 0.28)
+	pins[#pins + 1] = { kind = "cart", atlas = "vehicle-silvershardmines-minecartblue", x = 0.71 + math.cos(now * 0.22) * 0.04,
+		y = 0.47, facing = now * 0.22 }
 	if withBases then
 		for _, base in ipairs(TEST_BASES) do
 			pins[#pins + 1] = { kind = "node", name = base[1], x = base[2], y = base[3], poiIndex = base[4] }

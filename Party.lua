@@ -386,6 +386,9 @@ local function LayoutPartyFrame(f, index)
 		nameFormat = cfg.nameFormat, showLevel = cfg.showLevel, leaderIcon = cfg.leaderIcon,
 		healthText = cfg.healthText,
 		nameStyle = cfg.nameStyle, healthStyle = cfg.healthStyle,
+		portrait = cfg.portrait, portraitShape = cfg.portraitShape,
+		portraitBorder = cfg.portraitBorder, portraitStyle = cfg.portraitStyle,
+		portraitSide = cfg.portraitSide,
 	})
 	-- power bar is always laid out at the bottom; PostUpdate decides if it is visible
 	local px = ns.Pixel(f)
@@ -427,12 +430,15 @@ local function LayoutPartyFrame(f, index)
 	local AA = ns.db.arenaAssist
 	local side = cfg.trinketSide == "RIGHT" and "RIGHT" or "LEFT"
 	local gap = 3
+	local portraitPad = UF.PortraitWidth and UF.PortraitWidth(f, cfg) or 0
+	local portraitSide = UF.PortraitSide and UF.PortraitSide(f.unit, cfg) or "LEFT"
 	local function Beside(frame, s, offset)
 		frame:ClearAllPoints()
+		local pad = (s == portraitSide) and portraitPad or 0
 		if s == "LEFT" then
-			frame:SetPoint("TOPRIGHT", f, "TOPLEFT", -offset, 0)
+			frame:SetPoint("TOPRIGHT", f, "TOPLEFT", -(offset + pad), 0)
 		else
-			frame:SetPoint("TOPLEFT", f, "TOPRIGHT", offset, 0)
+			frame:SetPoint("TOPLEFT", f, "TOPRIGHT", offset + pad, 0)
 		end
 	end
 	local other = side == "LEFT" and "RIGHT" or "LEFT"

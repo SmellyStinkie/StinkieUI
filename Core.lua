@@ -15,7 +15,8 @@ ns.TEXTURE = [[Interface\Buttons\WHITE8X8]]
 ns.MEDIA = {
 	cross = [[Interface\AddOns\StinkieUI\Media\cross]],
 	logo = [[Interface\AddOns\StinkieUI\Media\logo]],
-	logoIcon = [[Interface\AddOns\StinkieUI\Media\logo_icon]], -- plus sign, same shape as the nameplate healer cross
+	logoIcon = [[Interface\AddOns\StinkieUI\Media\logo_icon]], -- addon list and compartment icon
+	ringThin = [[Interface\AddOns\StinkieUI\Media\ring_thin]], -- circular border ring
 	arrow = [[Interface\AddOns\StinkieUI\Media\arrow]], -- white arrowhead pointing up with a black outline (tinted)
 	star = [[Interface\AddOns\StinkieUI\Media\star]],   -- white star with a black outline (tinted gold/silver)
 	edge = [[Interface\AddOns\StinkieUI\Media\edge]],   -- square outline
@@ -118,6 +119,69 @@ ns.ACCENT = ns.BRAND.green
 ns.ACCENT_HEX = "bfcc29"
 
 ---------------------------------------------------------------------------
+-- Visual themes (extensible registry; add a table here to ship a new look)
+---------------------------------------------------------------------------
+-- borderStyle: "flat" (1px edges) | "curved" (polished obsidian-gold curved borders)
+-- windowSkins: "flat" (Stinkie flat dark) | "curved" (obsidian-gold rounded)
+-- closeButtons: "flat" | "curved"
+ns.THEMES = {
+	{
+		id = "flat",
+		name = "Stinkie Flat",
+		desc = "Flat bars, crisp 1px borders, zoomed icons, and flat dark Blizzard windows.",
+		borderStyle = "flat",
+		barTexture = nil, -- nil = solid flat bar (ns.TEXTURE)
+		barGloss = false,
+		zoomIcons = true,
+		portraits = false,
+		windowSkins = "flat",
+		closeButtons = "flat",
+		defaultFont = nil,
+		panelBg = { 0.055, 0.050, 0.035, 0.97 },
+		headerBg = { 0.17, 0.08, 0.11, 1 },
+		headerLine = { 0.43, 0.20, 0.26, 1 },
+		borderColor = { 0, 0, 0, 1 },
+		accent = { 0.75, 0.80, 0.16 },
+	},
+	{
+		id = "wowPlus",
+		name = "WoW Plus",
+		desc = "Elevated WoW style: curved metallic gold borders, glossy shaded bars, circular unit portraits, and refined obsidian-gold windows.",
+		borderStyle = "curved",
+		edgeFile = [[Interface\Tooltips\UI-Tooltip-Border]],
+		edgeSize = 14,
+		barTexture = [[Interface\TargetingFrame\UI-StatusBar]],
+		barGloss = true,
+		zoomIcons = true,
+		portraits = true,
+		windowSkins = "curved",
+		closeButtons = "curved",
+		defaultFont = nil,
+		panelBg = { 0.06, 0.055, 0.075, 0.96 },
+		headerBg = { 0.15, 0.10, 0.15, 1 },
+		headerLine = { 0.82, 0.65, 0.26, 1 },
+		borderColor = { 0.82, 0.66, 0.30, 0.98 },
+		accent = { 0.94, 0.78, 0.32 },
+	},
+}
+ns.THEMES_BY_ID = {}
+for _, t in ipairs(ns.THEMES) do ns.THEMES_BY_ID[t.id] = t end
+
+function ns.ThemeId()
+	local id = ns.db and ns.db.theme
+	return (id and ns.THEMES_BY_ID[id]) and id or "flat"
+end
+
+function ns.Theme(id)
+	return ns.THEMES_BY_ID[id or ns.ThemeId()] or ns.THEMES[1]
+end
+
+function ns.GetBarTexture()
+	local t = ns.Theme()
+	return (t and t.barTexture) or ns.TEXTURE
+end
+
+---------------------------------------------------------------------------
 -- Fonts
 ---------------------------------------------------------------------------
 ns.FONTS = {
@@ -163,6 +227,10 @@ function ns.GetFontPath(wanted)
 	end
 	if not fontPathCache then
 		local name = ns.db and ns.db.font or ns.DEFAULT_FONT
+		if name == ns.DEFAULT_FONT then
+			local th = ns.Theme()
+			if th and th.defaultFont then name = th.defaultFont end
+		end
 		for _, f in ipairs(ns.FONTS) do
 			if f[1] == name then fontPathCache = f[2] end
 		end
@@ -428,6 +496,11 @@ local function unit(t)
 	t.oocIconAnchor = "TOPRIGHT" -- TOPLEFT | TOPRIGHT | BOTTOMLEFT | BOTTOMRIGHT | TOP | BOTTOM | LEFT | RIGHT | CENTER
 	t.oocIconX = 0
 	t.oocIconY = 0
+	if t.portrait == nil then t.portrait = false end
+	t.portraitShape = t.portraitShape or "square" -- "round" | "square"
+	if t.portraitBorder == nil then t.portraitBorder = true end
+	t.portraitStyle = t.portraitStyle or "flat"   -- "flat" (2D) | "animated" (3D PlayerModel)
+	t.portraitSide = t.portraitSide or "LEFT"     -- "LEFT" | "RIGHT"
 	t.nameAbove = false
 	t.healthText = "percent"
 	t.healthPrecision = "short" -- short (1M) | decimal (1.2M) | exact (1,245,678)
@@ -441,6 +514,7 @@ end
 ns.DB_VERSION = 19
 ns.defaults = {
 	version = ns.DB_VERSION,
+	theme = "flat", -- flat (Stinkie Flat) | wowPlus (WoW Plus)
 	scale = 1,
 	font = ns.DEFAULT_FONT,
 	globalFont = true,      -- also apply the font to Blizzard's UI (tooltips, buffs, meters, settings, ...)
@@ -462,6 +536,7 @@ ns.defaults = {
 	units = {
 		player = unit({
 			width = 150, height = 24, showPower = true, powerHeight = 6,
+			portrait = true,
 			powerOnlyMana = false, -- only show the power bar when your current resource is Mana (e.g. hide on Shadow, show on Holy)
 			healPrediction = true, -- incoming heals and heal absorbs on the health bar
 			druidMana = false, druidManaHeight = 5, -- Druids: show a mana bar under the frame while shifted (or always if power bar is off)
@@ -477,6 +552,7 @@ ns.defaults = {
 		}),
 		target = unit({
 			width = 150, height = 24, showPower = true, powerHeight = 6,
+			portrait = true, portraitSide = "RIGHT",
 			point = { "BOTTOM", 230, 240 },
 			dispelColor = false, dispelBorder = false, -- highlight when target has a dispellable debuff or purgeable buff
 			dispelAlpha = 0.55, dispelBorderThickness = 2, dispelGlow = "none",
@@ -507,6 +583,7 @@ ns.defaults = {
 		}),
 		pet = unit({
 			width = 80, height = 12, showPower = false, powerHeight = 3, textSize = 9,
+			portrait = true,
 			showName = false,
 			auras = { enabled = false, size = 16, max = 6, position = "ABOVE", showSmall = true,
 				debuffs = true, debuffFilter = "all", debuffX = 0, debuffY = 0,
@@ -540,6 +617,7 @@ ns.defaults = {
 		nameFormat = "full", showLevel = false,
 		marker = false, markerSize = 16, -- raid icon (target marker): on the frame's top edge unless moved
 		markerAnchor = "TOP", markerX = 0, markerY = 0, -- TOP | BOTTOM | LEFT | RIGHT | CENTER, then moved by X / Y
+		portrait = true, portraitShape = "square", portraitBorder = true, portraitStyle = "flat", portraitSide = "LEFT",
 		leaderIcon = false, -- crown on the group leader
 		rangeFade = true,
 		healerIcon = true, healerSize = 12,
@@ -3115,19 +3193,30 @@ function MB.Create()
 	btn:RegisterForClicks("LeftButtonUp", "RightButtonUp", "MiddleButtonUp")
 	btn:RegisterForDrag("LeftButton")
 
+	local mask = btn:CreateMaskTexture()
+	mask:SetAllPoints()
+	mask:SetTexture([[Interface\CharacterFrame\TempPortraitAlphaMask]], "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+	btn.mask = mask
+
 	btn.bg = btn:CreateTexture(nil, "BACKGROUND")
 	btn.bg:SetAllPoints()
 	btn.bg:SetColorTexture(ns.BRAND.plumDark[1], ns.BRAND.plumDark[2], ns.BRAND.plumDark[3], 0.96)
-	if ns.CreateBackdrop then ns.CreateBackdrop(btn, 0) end
+	btn.bg:AddMaskTexture(mask)
 
 	btn.icon = btn:CreateTexture(nil, "ARTWORK")
-	btn.icon:SetPoint("TOPLEFT", 2, -2)
-	btn.icon:SetPoint("BOTTOMRIGHT", -2, 2)
-	btn.icon:SetTexture(ns.MEDIA.logoIcon, "CLAMP", "CLAMP", "TRILINEAR")
-	btn.icon:SetTexCoord(0.04, 0.96, 0.04, 0.96)
+	btn.icon:SetPoint("TOPLEFT", 3, -3)
+	btn.icon:SetPoint("BOTTOMRIGHT", -3, 3)
+	btn.icon:SetTexture(ns.MEDIA.logo, "CLAMP", "CLAMP", "TRILINEAR")
+	btn.icon:SetTexCoord(0, 1, 0, 1)
+	btn.icon:AddMaskTexture(mask)
+
+	btn.ring = btn:CreateTexture(nil, "OVERLAY")
+	btn.ring:SetAllPoints()
+	btn.ring:SetTexture(ns.MEDIA.ringThin, "CLAMP", "CLAMP", "TRILINEAR")
+	btn.ring:SetVertexColor(0.08, 0.07, 0.07, 0.96)
 
 	btn:SetScript("OnEnter", function(self)
-		if ns.SetBorderColor then ns.SetBorderColor(self, ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3], 1) end
+		if self.ring then self.ring:SetVertexColor(ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3], 1) end
 		self.bg:SetColorTexture(ns.BRAND.plum[1], ns.BRAND.plum[2], ns.BRAND.plum[3], 1)
 		local c = ns.db and ns.db.minimapButton or ns.defaults.minimapButton
 		GameTooltip:SetOwner(self, "ANCHOR_LEFT")
@@ -3139,7 +3228,7 @@ function MB.Create()
 		GameTooltip:Show()
 	end)
 	btn:SetScript("OnLeave", function(self)
-		if ns.SetBorderColor then ns.SetBorderColor(self, 0, 0, 0, 1) end
+		if self.ring then self.ring:SetVertexColor(0.08, 0.07, 0.07, 0.96) end
 		self.bg:SetColorTexture(ns.BRAND.plumDark[1], ns.BRAND.plumDark[2], ns.BRAND.plumDark[3], 0.96)
 		GameTooltip:Hide()
 	end)

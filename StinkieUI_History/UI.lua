@@ -254,7 +254,7 @@ end
 -- State
 ---------------------------------------------------------------------------
 local win
-local filters = { period = "all" }
+local filters = { period = "all", season = "current" }
 local view = { mode = "pvp", tab = "matches", offset = 0, groupBy = "map", minGames = 1, sortCol = 2, sortDesc = true, statOffset = 0, chartMode = "rating", distMode = "auto" }
 local filtered = {}
 
@@ -279,10 +279,21 @@ end
 
 local function CurrentFilter()
 	local season = filters.season
-	if season == "current" then season = LatestSeason() end
+	local seasonIsCurrent = (season == "current")
+	if seasonIsCurrent then season = LatestSeason() end
+	local currentSeasonMinT
+	if seasonIsCurrent and season and CurrentMode() == "mplus" then
+		for _, s in ipairs(ModeSummaries()) do
+			if s.season == season and s.t and (not currentSeasonMinT or s.t < currentSeasonMinT) then
+				currentSeasonMinT = s.t
+			end
+		end
+		if currentSeasonMinT then currentSeasonMinT = currentSeasonMinT - 14 * 86400 end
+	end
 	local f = {
 		mode = CurrentMode(),
-		bracket = filters.bracket, map = filters.map, char = filters.char, role = filters.role, season = season,
+		bracket = filters.bracket, map = filters.map, char = filters.char, role = filters.role,
+		season = season, seasonIsCurrent = seasonIsCurrent, currentSeasonMinT = currentSeasonMinT,
 		result = filters.result, spec = filters.spec, starred = filters.starred,
 		keyMin = filters.keyMin, boss = filters.boss,
 		drillBy = filters.drillBy, drillKey = filters.drillKey, tMin = filters.tMin, tMax = filters.tMax,
@@ -389,7 +400,11 @@ local function SeasonItems()
 	end
 	table.sort(list, function(a, b) return a > b end)
 	local mode = CurrentMode()
-	if list[1] then items[#items + 1] = { "current", "Current: " .. D.SeasonName(list[1], mode) } end
+	if list[1] then
+		items[#items + 1] = { "current", "Current: " .. D.SeasonName(list[1], mode) }
+	else
+		items[#items + 1] = { "current", "Current season" }
+	end
 	for _, v in ipairs(list) do items[#items + 1] = { v, D.SeasonName(v, mode) } end
 	c.seasons = items
 	return items
@@ -408,6 +423,7 @@ function H.SetMode(mode, skipSave)
 	end
 	view.mode = mode
 	filters.bracket, filters.keyMin, filters.map, filters.boss = nil, nil, nil, nil
+	if type(filters.season) == "number" then filters.season = "current" end
 	if mode ~= "mplus" and (filters.result == "A" or filters.result == "NO_A") then filters.result = nil end
 	filters.drillBy, filters.drillKey, filters.drillLabel = nil, nil, nil
 	filters.tMin, filters.tMax, filters.sessionLabel = nil, nil, nil
@@ -1646,16 +1662,34 @@ function H.PaintHeaders()
 	end
 end
 
+local function TopSeriesLabel(meta)
+	if not meta then return nil end
+	local parts = {}
+	if meta.spec then parts[#parts + 1] = SpecName(meta.spec) end
+	if meta.char and meta.char ~= "" then
+		local short = meta.char:match("^([^%-]+)") or meta.char
+		short = short:gsub("%s+$", "")
+		if short ~= "" then parts[#parts + 1] = short end
+	end
+	if meta.bracket and meta.bracket ~= "" then
+		parts[#parts + 1] = BRACKET_LABEL[meta.bracket] or meta.bracket
+	end
+	return #parts > 0 and table.concat(parts, " · ") or nil
+end
+
 local function DrawChart(chart, points, mode)
 	for _, l in ipairs(chart.lines) do l:Hide() end
 	for _, d in ipairs(chart.dots or {}) do d:Hide() end
 	local vals = {}
 	local kind = "rating"
+	local seriesMeta
 	if mode == "mplus" then
 		local pts = D.PvETrendPoints(points)
-		for _, pt in ipairs(pts) do if pt.score and pt.score > 0 then vals[#vals + 1] = { v = pt.score, pt = pt } end end
-		if #vals >= 2 then
+		local topScore, meta = D.TopRatingSeries(pts, { field = "score", byBracket = false })
+		if #topScore >= 2 then
+			for _, pt in ipairs(topScore) do vals[#vals + 1] = { v = pt.score, pt = pt } end
 			kind = "score"
+			seriesMeta = meta
 		else
 			vals = {}
 			for _, pt in ipairs(pts) do if pt.keyLevel and pt.keyLevel > 0 then vals[#vals + 1] = { v = pt.keyLevel, pt = pt } end end
@@ -1666,7 +1700,9 @@ local function DrawChart(chart, points, mode)
 		for _, pt in ipairs(pts) do if pt.dps and pt.dps > 0 then vals[#vals + 1] = { v = pt.dps, pt = pt } end end
 		kind = "dps"
 	else
-		for _, pt in ipairs(points or {}) do
+		local topPts, meta = D.TopRatingSeries(points, { field = "rating", byBracket = true })
+		seriesMeta = meta
+		for _, pt in ipairs(topPts) do
 			if pt.rating then vals[#vals + 1] = { v = pt.rating, pt = pt } end
 		end
 	end
@@ -1694,11 +1730,13 @@ local function DrawChart(chart, points, mode)
 		if kind == "dps" then return Short(math.floor(v)) .. "/s" end
 		return tostring(math.floor(v + 0.5))
 	end
-	local titlePrefix = kind == "score" and string.format("M+ Score trend, %d runs", n)
+	local who = TopSeriesLabel(seriesMeta)
+	local whoTag = who and (" · " .. who) or ""
+	local titlePrefix = kind == "score" and string.format("M+ Score trend%s (%d runs)", whoTag, n)
 		or kind == "keyLevel" and string.format("Key level trend, %d runs", n)
 		or kind == "dps" and string.format("Boss DPS trend, %d pulls", n)
-		or string.format("Rating trend, %d matches", n)
-	chart.title:SetText(titlePrefix .. " (click a point)")
+		or string.format("Rating trend%s (%d matches)", whoTag, n)
+	chart.title:SetText(titlePrefix .. " · click a point")
 	chart.hiText:SetText(fmtVal(hi))
 	chart.loText:SetText(fmtVal(lo))
 	for i = 1, #pts do
@@ -1789,7 +1827,7 @@ function H.RenderStats()
 		local rangeSub = string.format("95%% range: %s - %s", Pct(all.lo), Pct(all.hi))
 		local wTag = mode == "mplus" and "T" or (mode == "raid" and "K" or "W")
 		local lTag = mode == "mplus" and "D" or (mode == "raid" and "W" or "L")
-		local curStr = cur > 0 and ("Now " .. cur .. (curType == "W" and wTag or lTag)) or "-"
+		local curStr = cur > 0 and (cur .. (curType == "W" and wTag or lTag)) or "-"
 		local streakSub = string.format("Best %d%s · Worst %d%s", bestW, wTag, bestL, lTag)
 
 		p.summary:SetText(string.format("%d %s · %s · %s %s (%s)",
@@ -1813,7 +1851,7 @@ function H.RenderStats()
 			end
 			cards[2].sub:SetText(rangeSub)
 
-			cards[3].label:SetText("STREAKS")
+			cards[3].label:SetText("CURRENT STREAK")
 			cards[3].value:SetText(curStr)
 			if cur > 0 and curType == "W" then
 				cards[3].value:SetTextColor(0.35, 0.90, 0.42)
@@ -2444,14 +2482,22 @@ local function DrawPerfChart(perf, list)
 	if appMode ~= "pvp" then
 		local raw = D.PvETrendPoints(list)
 		local pts = {}
-		for _, pt in ipairs(raw) do
-			local v
-			if mode == "score" then v = (pt.score and pt.score > 0) and pt.score or nil
-			elseif mode == "keyLevel" then v = (pt.keyLevel and pt.keyLevel > 0) and pt.keyLevel or nil
-			elseif mode == "dps" then v = (pt.dps and pt.dps > 0) and pt.dps or nil
-			elseif mode == "hps" then v = (pt.hps and pt.hps > 0) and pt.hps or nil
-			elseif mode == "dur" then v = (pt.summary.dur and pt.summary.dur > 0) and pt.summary.dur or nil end
-			if v then pts[#pts + 1] = { v = v, pt = pt } end
+		local scoreMeta
+		if mode == "score" then
+			local topScore, meta = D.TopRatingSeries(raw, { field = "score", byBracket = false })
+			scoreMeta = meta
+			for _, pt in ipairs(topScore) do
+				pts[#pts + 1] = { v = pt.score, pt = pt }
+			end
+		else
+			for _, pt in ipairs(raw) do
+				local v
+				if mode == "keyLevel" then v = (pt.keyLevel and pt.keyLevel > 0) and pt.keyLevel or nil
+				elseif mode == "dps" then v = (pt.dps and pt.dps > 0) and pt.dps or nil
+				elseif mode == "hps" then v = (pt.hps and pt.hps > 0) and pt.hps or nil
+				elseif mode == "dur" then v = (pt.summary.dur and pt.summary.dur > 0) and pt.summary.dur or nil end
+				if v then pts[#pts + 1] = { v = v, pt = pt } end
+			end
 		end
 		local label = mode == "score" and "M+ Score" or mode == "keyLevel" and "Key level"
 			or mode == "dps" and "DPS" or mode == "hps" and "HPS" or "Pull length"
@@ -2481,7 +2527,10 @@ local function DrawPerfChart(perf, list)
 		end
 		perf.title:SetText(string.format("%s trend (%d %s, peak %s)", label, #pts, noun, fmt(peak)))
 		perf.hiText:SetText(fmt(hi)); perf.midText:SetText(fmt((lo + hi) / 2)); perf.loText:SetText(fmt(lo))
-		perf.legend:SetText("Hover any point for details   ·   Click to open scoreboard")
+		local who = mode == "score" and TopSeriesLabel(scoreMeta) or nil
+		perf.legend:SetText(who
+			and (who .. "   ·   Hover for details · Click to open")
+			or "Hover any point for details   ·   Click to open scoreboard")
 		local gi = 0
 		if mode == "score" then
 			for _, ms in ipairs(MPLUS_MILESTONES) do
@@ -2528,12 +2577,7 @@ local function DrawPerfChart(perf, list)
 	end
 
 	local raw = D.RatingPoints(list)
-	local pts = {}
-	for _, pt in ipairs(raw) do
-		if (mode == "rating" and pt.rating) or (mode == "mmr" and pt.mmr) or (mode == "both" and (pt.rating or pt.mmr)) then
-			pts[#pts + 1] = pt
-		end
-	end
+	local pts, topMeta = D.TopRatingSeries(raw, { field = mode, byBracket = true })
 	if #pts < 2 then
 		perf.title:SetText((mode == "mmr" and "MMR" or "Rating") .. " trend (needs 2+ rated matches)")
 		perf.hiText:SetText(""); perf.midText:SetText(""); perf.loText:SetText(""); perf.legend:SetText("")
@@ -2552,6 +2596,7 @@ local function DrawPerfChart(perf, list)
 		end
 		if (mode == "mmr" or mode == "both") and pt.mmr then
 			lo, hi = math.min(lo, pt.mmr), math.max(hi, pt.mmr)
+			if mode == "mmr" and (not peak or pt.mmr > peak) then peak = pt.mmr end
 		end
 	end
 	if hi == lo then hi = lo + 10 end
@@ -2563,9 +2608,15 @@ local function DrawPerfChart(perf, list)
 	perf.hiText:SetText(math.floor(hi))
 	perf.midText:SetText(math.floor((lo + hi) / 2))
 	perf.loText:SetText(math.floor(lo))
-	perf.legend:SetText(mode == "both"
-		and ("|cff" .. SUI.ACCENT_HEX .. "Rating|r   ·   |cff5aaaffMMR|r   ·   Click any point to open match")
-		or "Hover any point for details   ·   Click to open match")
+	local who = TopSeriesLabel(topMeta)
+	if mode == "both" then
+		perf.legend:SetText("|cff" .. SUI.ACCENT_HEX .. "Rating|r · |cff5aaaffMMR|r"
+			.. (who and ("  ·  " .. who) or "  ·  Click any point to open match"))
+	else
+		perf.legend:SetText(who
+			and (who .. "   ·   Hover for details · Click to open")
+			or "Hover any point for details   ·   Click to open match")
+	end
 
 	local gi = 0
 	for _, ms in ipairs(MILESTONES) do

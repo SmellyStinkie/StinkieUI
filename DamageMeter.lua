@@ -67,7 +67,7 @@ local function SkinEntry(frame)
 		entryDone[frame] = true
 		local border = CreateFrame("Frame", nil, frame.StatusBar)
 		border:SetAllPoints()
-		ns.CreateBackdrop(border, 0) -- 1px edges, outside the bar
+		ns.CreateBackdrop(border, 0, true) -- crisp 1px edges outside secret-sized meter rows (never BackdropTemplate)
 		barBorders[frame.StatusBar] = border
 		if frame.Icon then ns.IconBorder(frame.Icon) end
 		if frame.UpdateStyle then hooksecurefunc(frame, "UpdateStyle", StyleEntry) end

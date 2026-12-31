@@ -27,7 +27,7 @@ local function SkinButton(button, debuff)
 	if not button.SUIEdge then
 		local e = CreateFrame("Frame", nil, button)
 		e:SetAllPoints(icon)
-		ns.CreateBackdrop(e, 0)
+		ns.CreateBackdrop(e, 0, true)
 		e.SUIBorder.bg:Hide()
 		button.SUIEdge = e
 	end

@@ -399,7 +399,7 @@ local function CreateButton(bar)
 	Mixin(b, ButtonMixin)
 	b:SetAttribute("ping-receiver", true)
 	b:EnableMouse(true)
-	ns.CreateBackdrop(b, 1)
+	ns.CreateBackdrop(b, 1, true)
 
 	local icon = b:CreateTexture(nil, "ARTWORK")
 	icon:SetAllPoints()

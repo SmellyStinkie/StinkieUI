@@ -680,6 +680,22 @@ local function TargetBorderOptions(page, cfg)
 	page:Choice("Target border glow", GLOW_CHOICES, function() return cfg().targetGlow or "none" end, Setter(cfg, "targetGlow"))
 end
 
+local function PortraitOptions(page, cfg, unit)
+	page:Header("Portrait")
+	page:Check("Show portrait",
+		function() return ns.UF and ns.UF.PortraitEnabled and ns.UF.PortraitEnabled(unit, cfg()) or false end,
+		function(v) cfg().portrait = v and true or false end)
+	page:Choice("Portrait shape", { { "round", "Round" }, { "square", "Square" } },
+		function() return cfg().portraitShape or "square" end, Setter(cfg, "portraitShape"))
+	page:Choice("Portrait side", { { "LEFT", "Left" }, { "RIGHT", "Right" } },
+		function() return ns.UF and ns.UF.PortraitSide and ns.UF.PortraitSide(unit, cfg()) or "LEFT" end,
+		Setter(cfg, "portraitSide"))
+	page:Check("Portrait border",
+		function() return cfg().portraitBorder ~= false end, Setter(cfg, "portraitBorder"))
+	page:Choice("Portrait style", { { "flat", "Flat (2D)" }, { "animated", "Animated (3D)" } },
+		function() return cfg().portraitStyle or "flat" end, Setter(cfg, "portraitStyle"))
+end
+
 local function BuildUnitPage(page, unit)
 	local function cfg() return ns.db.units[unit] end
 	page:Column(1)
@@ -713,6 +729,9 @@ local function BuildUnitPage(page, unit)
 		page:Slider("Star size", 8, 40, 1, Getter(cfg, "eliteSize"), Setter(cfg, "eliteSize"))
 		page:Dropdown("Star corner", { { "TOPLEFT", "Top left" }, { "TOPRIGHT", "Top right" }, { "BOTTOMLEFT", "Bottom left" }, { "BOTTOMRIGHT", "Bottom right" } },
 			Getter(cfg, "eliteCorner"), Setter(cfg, "eliteCorner"))
+	end
+	if unit == "player" or unit == "target" or unit == "focus" or unit == "pet" then
+		PortraitOptions(page, cfg, unit)
 	end
 	page:Position(nil, function() return unit end)
 	if ns.db.units[unit].auras then
@@ -910,6 +929,7 @@ local function BuildPartyPage(page)
 	page:TextStyle("Name text", function() return cfg().nameStyle end, { classColor = true })
 	page:TextStyle("Health text", function() return cfg().healthStyle end)
 	page:TextStyle("Castbar text", function() return ccfg().textStyle end)
+	PortraitOptions(page, cfg, "party1")
 end
 
 local glowChoices = { { "none", "Off" }, { "static", "On" }, { "pulse", "Pulse" } }
@@ -3098,6 +3118,20 @@ local function BuildGeneralPage(page)
 	local function db() return ns.db end
 	page:Column(1)
 	page:Header("General")
+	local themeNote
+	page:Dropdown("Theme (look & style)", function()
+		local items = {}
+		for _, t in ipairs(ns.THEMES or {}) do
+			table.insert(items, { t.id, t.name })
+		end
+		return items
+	end, function() return ns.ThemeId() end, function(v)
+		ns.db.theme = v
+		ns.InvalidateFont()
+		if themeNote then themeNote:SetText((ns.Theme(v) and ns.Theme(v).desc) or "") end
+		MarkReload()
+	end, true)
+	themeNote = page:Note((ns.Theme() and ns.Theme().desc) or "", 42)
 	page:Dropdown("Font (everything)", function()
 		if ns.WarmBundledFonts then ns.WarmBundledFonts(false) end
 		-- only list fonts the client can actually load (some shared-media fonts point at missing files)
@@ -3407,6 +3441,271 @@ ns.Dialogs.RESET = {
 	OnAccept = function() ns:ResetProfile(); ns.Reload() end,
 }
 
+local function BuildAboutPage(page)
+	-- Hero banner styled to match our gilded 3-beat achievement toasts on mouseover
+	local heroW, heroH = COL_W * 2 - 24, 102
+	local hero = CreateFrame("Frame", nil, page)
+	hero:SetSize(heroW, heroH)
+	hero:SetPoint("TOPLEFT", 16, -12)
+	hero:SetClipsChildren(true)
+	hero:EnableMouse(true)
+
+	local r, g, b = ACCENT[1], ACCENT[2], ACCENT[3]
+	local br, bgC, bb = math.min(1, r * 0.55 + 0.45), math.min(1, g * 0.55 + 0.45), math.min(1, b * 0.55 + 0.45)
+	local bg = hero:CreateTexture(nil, "BACKGROUND", nil, -8)
+	bg:SetAllPoints()
+	bg:SetColorTexture(BRAND.plumDark[1], BRAND.plumDark[2], BRAND.plumDark[3], 0.96)
+	local bgGrad = hero:CreateTexture(nil, "BACKGROUND", nil, -7)
+	bgGrad:SetAllPoints()
+	if bgGrad.SetGradient and CreateColor then
+		bgGrad:SetColorTexture(1, 1, 1, 1)
+		bgGrad:SetGradient("VERTICAL", CreateColor(r, g, b, 0.16), CreateColor(r, g, b, 0.02))
+	else
+		bgGrad:SetColorTexture(r, g, b, 0.08)
+	end
+	local sheen = hero:CreateTexture(nil, "BACKGROUND", nil, -6)
+	sheen:SetPoint("TOPLEFT"); sheen:SetPoint("TOPRIGHT"); sheen:SetHeight(math.floor(heroH * 0.56))
+	if sheen.SetGradient and CreateColor then
+		sheen:SetColorTexture(1, 1, 1, 1)
+		sheen:SetGradient("VERTICAL", CreateColor(r, g, b, 0.00), CreateColor(br, bgC, bb, 0.22))
+	else
+		sheen:SetColorTexture(br, bgC, bb, 0.12)
+	end
+	local stripe = hero:CreateTexture(nil, "ARTWORK", nil, 1)
+	stripe:SetPoint("TOPLEFT"); stripe:SetPoint("BOTTOMLEFT"); stripe:SetWidth(3)
+	stripe:SetColorTexture(r, g, b, 1)
+	local px = ns.Pixel and ns.Pixel(hero) or 1
+	local function EdgeSet(parent, layer, sublevel, thickness, inset, blend)
+		local edges = {}
+		local ins = inset or 0
+		for i = 1, 4 do
+			edges[i] = parent:CreateTexture(nil, layer, nil, sublevel)
+			if blend then edges[i]:SetBlendMode(blend) end
+		end
+		edges[1]:SetPoint("TOPLEFT", -ins, ins); edges[1]:SetPoint("TOPRIGHT", ins, ins); edges[1]:SetHeight(thickness)
+		edges[2]:SetPoint("BOTTOMLEFT", -ins, -ins); edges[2]:SetPoint("BOTTOMRIGHT", ins, -ins); edges[2]:SetHeight(thickness)
+		edges[3]:SetPoint("TOPLEFT", -ins, ins); edges[3]:SetPoint("BOTTOMLEFT", -ins, -ins); edges[3]:SetWidth(thickness)
+		edges[4]:SetPoint("TOPRIGHT", ins, ins); edges[4]:SetPoint("BOTTOMRIGHT", ins, -ins); edges[4]:SetWidth(thickness)
+		return edges
+	end
+	local borders = EdgeSet(hero, "OVERLAY", 5, px, 0)
+	for i = 1, 4 do borders[i]:SetColorTexture(r, g, b, 0.95) end
+	local innerBorders = EdgeSet(hero, "OVERLAY", 4, px, -3)
+	for i = 1, 4 do innerBorders[i]:SetColorTexture(br, bgC, bb, 0.34) end
+	local function CornerPair(pt)
+		local h = hero:CreateTexture(nil, "OVERLAY", nil, 6)
+		h:SetPoint(pt); h:SetSize(10, math.max(2, px * 2)); h:SetColorTexture(br, bgC, bb, 0.98)
+		local v = hero:CreateTexture(nil, "OVERLAY", nil, 6)
+		v:SetPoint(pt); v:SetSize(math.max(2, px * 2), 10); v:SetColorTexture(br, bgC, bb, 0.98)
+	end
+	CornerPair("TOPLEFT"); CornerPair("TOPRIGHT"); CornerPair("BOTTOMLEFT"); CornerPair("BOTTOMRIGHT")
+
+	local logoBox = CreateFrame("Frame", nil, hero)
+	logoBox:SetSize(74, 74)
+	logoBox:SetPoint("LEFT", 16, 0)
+	local logo = logoBox:CreateTexture(nil, "ARTWORK", nil, 2)
+	logo:SetAllPoints()
+	logo:SetTexture(ns.MEDIA.logo, "CLAMP", "CLAMP", "TRILINEAR")
+	local logoPopAG = logoBox:CreateAnimationGroup()
+	local lpUp = logoPopAG:CreateAnimation("Scale")
+	lpUp:SetOrder(1); lpUp:SetOrigin("CENTER", 0, 0); lpUp:SetScaleFrom(0.88, 0.88); lpUp:SetScaleTo(1.08, 1.08); lpUp:SetDuration(0.14); lpUp:SetSmoothing("OUT")
+	local lpDn = logoPopAG:CreateAnimation("Scale")
+	lpDn:SetOrder(2); lpDn:SetOrigin("CENTER", 0, 0); lpDn:SetScaleFrom(1.08, 1.08); lpDn:SetScaleTo(1.00, 1.00); lpDn:SetDuration(0.14); lpDn:SetSmoothing("IN_OUT")
+
+	local hex = ns.ACCENT_HEX
+	local hTitle = Label(hero, "STINKIE |cff" .. hex .. "UI|r", 22, { BRAND.cream[1], BRAND.cream[2], BRAND.cream[3] })
+	hTitle:SetPoint("TOPLEFT", logoBox, "TOPRIGHT", 14, -6)
+	local hBy = Label(hero, "Created by Stinkie — a modular, all-in-one interface for PvP, Mythic+, and Raids.", 13, { 0.88, 0.84, 0.82 })
+	hBy:SetPoint("TOPLEFT", hTitle, "BOTTOMLEFT", 0, -6)
+	hBy:SetWidth(455)
+	hBy:SetWordWrap(true)
+	local hSub = Label(hero, "Built from scratch with zero bundled libraries. Turn on only the modules you want.", 12, { 0.72, 0.68, 0.66 })
+	hSub:SetPoint("TOPLEFT", hBy, "BOTTOMLEFT", 0, -6)
+	hSub:SetWidth(455)
+	hSub:SetWordWrap(true)
+
+	-- Choreographed mouseover toast effects: icon radial light burst, rim glow, metallic blade & racing border glints
+	local heroLvl = hero:GetFrameLevel() or 1
+	local glowHolder = CreateFrame("Frame", nil, hero)
+	glowHolder:SetAllPoints()
+	glowHolder:SetFrameLevel(heroLvl + 2)
+	glowHolder:Hide()
+	local glowEdges = EdgeSet(glowHolder, "OVERLAY", 6, px * 2, 0, "ADD")
+	for i = 1, 4 do glowEdges[i]:SetColorTexture(br, bgC, bb, 0.90) end
+	local glowTop = glowHolder:CreateTexture(nil, "OVERLAY", nil, 5)
+	glowTop:SetPoint("TOPLEFT"); glowTop:SetPoint("TOPRIGHT"); glowTop:SetHeight(14); glowTop:SetBlendMode("ADD")
+	local glowBot = glowHolder:CreateTexture(nil, "OVERLAY", nil, 5)
+	glowBot:SetPoint("BOTTOMLEFT"); glowBot:SetPoint("BOTTOMRIGHT"); glowBot:SetHeight(14); glowBot:SetBlendMode("ADD")
+	if glowTop.SetGradient and CreateColor then
+		glowTop:SetColorTexture(1, 1, 1, 1); glowTop:SetGradient("VERTICAL", CreateColor(r, g, b, 0), CreateColor(r, g, b, 0.42))
+		glowBot:SetColorTexture(1, 1, 1, 1); glowBot:SetGradient("VERTICAL", CreateColor(r, g, b, 0.42), CreateColor(r, g, b, 0))
+	else
+		glowTop:SetColorTexture(r, g, b, 0.22); glowBot:SetColorTexture(r, g, b, 0.22)
+	end
+	local glowAG = glowHolder:CreateAnimationGroup()
+	local gIn = glowAG:CreateAnimation("Alpha")
+	gIn:SetOrder(1); gIn:SetFromAlpha(0.96); gIn:SetToAlpha(0.30); gIn:SetDuration(0.55); gIn:SetSmoothing("OUT")
+
+	-- Beat 3: Slow, continuous counter-gliding specular light along top & bottom rails (no breathing)
+	local function MakeHeroGlide(pt, startX, travelX, startDelay)
+		local gw = 140
+		local f = CreateFrame("Frame", nil, hero)
+		f:SetSize(gw, 2)
+		f:SetPoint(pt, hero, pt, startX, 0)
+		f:SetFrameLevel(heroLvl + 4)
+		f:Hide()
+		local hl = f:CreateTexture(nil, "OVERLAY", nil, 6)
+		hl:SetPoint("TOPLEFT"); hl:SetPoint("BOTTOMLEFT"); hl:SetWidth(70); hl:SetBlendMode("ADD")
+		local hr = f:CreateTexture(nil, "OVERLAY", nil, 6)
+		hr:SetPoint("TOPRIGHT"); hr:SetPoint("BOTTOMRIGHT"); hr:SetWidth(70); hr:SetBlendMode("ADD")
+		if hl.SetGradient and CreateColor then
+			hl:SetColorTexture(1, 1, 1, 1); hl:SetGradient("HORIZONTAL", CreateColor(r, g, b, 0), CreateColor(1, 0.97, 0.84, 0.72))
+			hr:SetColorTexture(1, 1, 1, 1); hr:SetGradient("HORIZONTAL", CreateColor(1, 0.97, 0.84, 0.72), CreateColor(r, g, b, 0))
+		else
+			hl:SetColorTexture(1, 0.97, 0.84, 0.45); hr:SetColorTexture(1, 0.97, 0.84, 0.45)
+		end
+		local ag = f:CreateAnimationGroup()
+		ag:SetLooping("REPEAT")
+		local mv = ag:CreateAnimation("Translation")
+		mv:SetOrder(1); mv:SetStartDelay(startDelay); mv:SetOffset(travelX, 0); mv:SetDuration(2.80); mv:SetSmoothing("NONE")
+		local back = ag:CreateAnimation("Translation")
+		back:SetOrder(2); back:SetStartDelay(0.45); back:SetOffset(-travelX, 0); back:SetDuration(0.01)
+		return f, ag
+	end
+	local topGlide, topGlideAG = MakeHeroGlide("TOPLEFT", -140, heroW + 140, 0.70)
+	local botGlide, botGlideAG = MakeHeroGlide("BOTTOMRIGHT", 140, -(heroW + 140), 0.90)
+
+	local flashHolder = CreateFrame("Frame", nil, hero)
+	flashHolder:SetAllPoints()
+	flashHolder:SetFrameLevel(heroLvl + 3)
+	flashHolder:Hide()
+	local flashTex = flashHolder:CreateTexture(nil, "OVERLAY", nil, 5)
+	flashTex:SetAllPoints()
+	flashTex:SetBlendMode("ADD")
+	if flashTex.SetGradient and CreateColor then
+		flashTex:SetColorTexture(1, 1, 1, 1)
+		flashTex:SetGradient("VERTICAL", CreateColor(r, g, b, 0.20), CreateColor(br, bgC, bb, 0.38))
+	else
+		flashTex:SetColorTexture(br, bgC, bb, 0.28)
+	end
+	local flashAG = flashHolder:CreateAnimationGroup()
+	local fIn = flashAG:CreateAnimation("Alpha")
+	fIn:SetOrder(1); fIn:SetFromAlpha(0.0); fIn:SetToAlpha(1.0); fIn:SetDuration(0.08); fIn:SetSmoothing("OUT")
+	local fOut = flashAG:CreateAnimation("Alpha")
+	fOut:SetOrder(2); fOut:SetFromAlpha(1.0); fOut:SetToAlpha(0.0); fOut:SetDuration(0.52); fOut:SetSmoothing("IN_OUT")
+	flashAG:SetScript("OnFinished", function() flashHolder:Hide() end)
+
+	local shine = CreateFrame("Frame", nil, hero)
+	shine:SetSize(148, heroH + 8)
+	shine:SetPoint("RIGHT", hero, "LEFT", -8, 0)
+	shine:SetFrameLevel(heroLvl + 4)
+	shine:Hide()
+	local sL = shine:CreateTexture(nil, "OVERLAY", nil, 6)
+	sL:SetPoint("TOPLEFT"); sL:SetPoint("BOTTOMLEFT"); sL:SetWidth(48); sL:SetBlendMode("ADD")
+	local sC = shine:CreateTexture(nil, "OVERLAY", nil, 6)
+	sC:SetPoint("TOPLEFT", sL, "TOPRIGHT"); sC:SetPoint("BOTTOMLEFT", sL, "BOTTOMRIGHT"); sC:SetWidth(52); sC:SetBlendMode("ADD")
+	local sR = shine:CreateTexture(nil, "OVERLAY", nil, 6)
+	sR:SetPoint("TOPLEFT", sC, "TOPRIGHT"); sR:SetPoint("BOTTOMLEFT", sC, "BOTTOMRIGHT"); sR:SetWidth(48); sR:SetBlendMode("ADD")
+	local sHot = shine:CreateTexture(nil, "OVERLAY", nil, 7)
+	sHot:SetPoint("TOP", sC, "TOP"); sHot:SetPoint("BOTTOM", sC, "BOTTOM"); sHot:SetWidth(14); sHot:SetBlendMode("ADD")
+	sC:SetColorTexture(br, bgC, bb, 0.62)
+	sHot:SetColorTexture(1, 0.98, 0.88, 0.42)
+	if sL.SetGradient and CreateColor then
+		sL:SetColorTexture(1, 1, 1, 1); sL:SetGradient("HORIZONTAL", CreateColor(r, g, b, 0), CreateColor(br, bgC, bb, 0.42))
+		sR:SetColorTexture(1, 1, 1, 1); sR:SetGradient("HORIZONTAL", CreateColor(br, bgC, bb, 0.42), CreateColor(r, g, b, 0))
+	else
+		sL:SetColorTexture(br, bgC, bb, 0.22); sR:SetColorTexture(br, bgC, bb, 0.22)
+	end
+	local travel = heroW + 174
+	local shineAG = shine:CreateAnimationGroup()
+	local shMove = shineAG:CreateAnimation("Translation")
+	shMove:SetOrder(1); shMove:SetStartDelay(0.05); shMove:SetOffset(travel, 0); shMove:SetDuration(0.55); shMove:SetSmoothing("IN_OUT")
+	local shFade = shineAG:CreateAnimation("Alpha")
+	shFade:SetOrder(1); shFade:SetFromAlpha(0.98); shFade:SetToAlpha(0.0); shFade:SetStartDelay(0.36); shFade:SetDuration(0.24)
+	shineAG:SetScript("OnFinished", function() shine:Hide() end)
+
+	local function MakeHeroRail(pt, startX, travelX, delay)
+		local rw = 120
+		local f = CreateFrame("Frame", nil, hero)
+		f:SetSize(rw, 2)
+		f:SetPoint(pt, hero, pt, startX, 0)
+		f:SetFrameLevel(heroLvl + 5)
+		f:Hide()
+		local hl = f:CreateTexture(nil, "OVERLAY", nil, 7)
+		hl:SetPoint("TOPLEFT"); hl:SetPoint("BOTTOMLEFT"); hl:SetWidth(60); hl:SetBlendMode("ADD")
+		local hr = f:CreateTexture(nil, "OVERLAY", nil, 7)
+		hr:SetPoint("TOPRIGHT"); hr:SetPoint("BOTTOMRIGHT"); hr:SetWidth(60); hr:SetBlendMode("ADD")
+		if hl.SetGradient and CreateColor then
+			hl:SetColorTexture(1, 1, 1, 1); hl:SetGradient("HORIZONTAL", CreateColor(r, g, b, 0), CreateColor(1, 0.98, 0.88, 0.95))
+			hr:SetColorTexture(1, 1, 1, 1); hr:SetGradient("HORIZONTAL", CreateColor(1, 0.98, 0.88, 0.95), CreateColor(r, g, b, 0))
+		else
+			hl:SetColorTexture(1, 0.98, 0.88, 0.6); hr:SetColorTexture(1, 0.98, 0.88, 0.6)
+		end
+		local ag = f:CreateAnimationGroup()
+		local mv = ag:CreateAnimation("Translation")
+		mv:SetOrder(1); mv:SetStartDelay(delay); mv:SetOffset(travelX, 0); mv:SetDuration(0.58); mv:SetSmoothing("IN_OUT")
+		local al = ag:CreateAnimation("Alpha")
+		al:SetOrder(1); al:SetStartDelay(delay + 0.32); al:SetFromAlpha(1.0); al:SetToAlpha(0.0); al:SetDuration(0.26)
+		ag:SetScript("OnFinished", function() f:Hide() end)
+		return f, ag
+	end
+	local topRail, topRailAG = MakeHeroRail("TOPLEFT", -120, heroW + 120, 0.04)
+	local botRail, botRailAG = MakeHeroRail("BOTTOMRIGHT", 120, -(heroW + 120), 0.08)
+
+	local function PlayHeroToast()
+		glowHolder:Show(); glowAG:Stop(); glowAG:Play()
+		flashHolder:Show(); flashAG:Stop(); flashAG:Play()
+		shine:Show(); shineAG:Stop(); shineAG:Play()
+		topRail:Show(); topRailAG:Stop(); topRailAG:Play()
+		botRail:Show(); botRailAG:Stop(); botRailAG:Play()
+		topGlide:Show(); topGlideAG:Stop(); topGlideAG:Play()
+		botGlide:Show(); botGlideAG:Stop(); botGlideAG:Play()
+		logoPopAG:Stop(); logoPopAG:Play()
+	end
+	local function StopHeroToast()
+		glowAG:Stop(); glowHolder:Hide()
+		flashAG:Stop(); flashHolder:Hide()
+		shineAG:Stop(); shine:Hide()
+		topRailAG:Stop(); topRail:Hide()
+		botRailAG:Stop(); botRail:Hide()
+		topGlideAG:Stop(); topGlide:Hide()
+		botGlideAG:Stop(); botGlide:Hide()
+		logoPopAG:Stop()
+	end
+	hero:SetScript("OnEnter", PlayHeroToast)
+	hero:SetScript("OnLeave", StopHeroToast)
+	hero:HookScript("OnHide", StopHeroToast)
+	hero.titleText = hTitle
+	hero.toastAnim = {
+		glowAG = glowAG, flashAG = flashAG, shineAG = shineAG,
+		topRailAG = topRailAG, botRailAG = botRailAG, topGlideAG = topGlideAG, botGlideAG = botGlideAG,
+		play = PlayHeroToast, stop = StopHeroToast,
+	}
+	O.aboutHero = hero
+
+	page.y[1] = -126
+	page.y[2] = -126
+
+	page:Column(1)
+	page:Header("Watch Stinkie Live")
+	page:Note("Catch Stinkie live on Twitch for rated PvP, Mythic+, raids, live UI tinkering, and viewer Q&A.", 48)
+	page:Button("Twitch — twitch.tv/smellystinkie", function() ShowLink("Twitch", "https://twitch.tv/smellystinkie") end, 250)
+
+	page:Header("YouTube Video Guides")
+	page:Note("Subscribe on YouTube for in-depth WoW class & gameplay guides, UI walkthroughs, and patch breakdowns.", 48)
+	page:Button("YouTube — @SmellyStinkie", function() ShowLink("YouTube", "https://www.youtube.com/@SmellyStinkie") end, 250)
+
+	page:Column(2)
+	page:Header("Community & Website")
+	page:Note("Have a question, bug report, or feature idea? Hang out in #stinkie-ui on Discord or check the website.", 48)
+	page:Button("Website — smellystinkie.com", function() ShowLink("Website", "https://www.smellystinkie.com") end, 250)
+	page:Button("Discord — #stinkie-ui", function() ShowLink("Discord", "https://discord.gg/abb8n4T3rc") end, 250)
+
+	page:Header("Need Help?")
+	page:Button("Support report (/stinkie report)", function() if ns.Report then ns.Report.Show() else ns.NeedsRestart() end end, 250)
+	page:Note("Copies a clean block with your version, client, enabled modules, and recent errors (no character names).", 48)
+end
+
 ---------------------------------------------------------------------------
 -- Window
 ---------------------------------------------------------------------------
@@ -3493,17 +3792,31 @@ local function CreateWindow()
 	w:SetScript("OnDragStart", w.StartMoving)
 	w:SetScript("OnDragStop", w.StopMovingOrSizing)
 	w:SetScript("OnHide", function() if popup then popup:Hide() end end)
-	Flat(w, 0.055, 0.050, 0.035, 0.97)
+	local th = ns.Theme and ns.Theme() or nil
+	local pbg = (th and th.panelBg) or { 0.055, 0.050, 0.035, 0.97 }
+	local hbg = (th and th.headerBg) or { BRAND.plumDark[1], BRAND.plumDark[2], BRAND.plumDark[3], 1 }
+	local hln = (th and th.headerLine) or { BRAND.plum[1], BRAND.plum[2], BRAND.plum[3], 1 }
+	Flat(w, pbg[1], pbg[2], pbg[3], pbg[4] or 0.97)
 	ns.CreateBackdrop(w, 0)
 	table.insert(UISpecialFrames, "StinkieUIOptions")
 
-	-- header band in the hood's plum, with the logo
+	-- header band styled by active theme (flat plum in Stinkie Flat)
 	local band = CreateFrame("Frame", nil, w)
 	band:SetPoint("TOPLEFT"); band:SetPoint("TOPRIGHT"); band:SetHeight(HEADER_H)
-	Flat(band, BRAND.plumDark[1], BRAND.plumDark[2], BRAND.plumDark[3], 1, "BACKGROUND")
+	Flat(band, hbg[1], hbg[2], hbg[3], hbg[4] or 1, "BACKGROUND")
+	if th and th.borderStyle == "curved" then
+		local hGloss = band:CreateTexture(nil, "BACKGROUND", nil, 2)
+		hGloss:SetPoint("TOPLEFT"); hGloss:SetPoint("TOPRIGHT"); hGloss:SetHeight(math.floor(HEADER_H * 0.5))
+		if hGloss.SetGradient and CreateColor then
+			hGloss:SetColorTexture(1, 1, 1, 1)
+			hGloss:SetGradient("VERTICAL", CreateColor(hln[1], hln[2], hln[3], 0), CreateColor(hln[1], hln[2], hln[3], 0.16))
+		else
+			hGloss:SetColorTexture(hln[1], hln[2], hln[3], 0.08)
+		end
+	end
 	local line = band:CreateTexture(nil, "ARTWORK")
 	line:SetPoint("BOTTOMLEFT"); line:SetPoint("BOTTOMRIGHT"); line:SetHeight(2)
-	line:SetColorTexture(BRAND.plum[1], BRAND.plum[2], BRAND.plum[3], 1)
+	line:SetColorTexture(hln[1], hln[2], hln[3], hln[4] or 1)
 	local logo = band:CreateTexture(nil, "ARTWORK")
 	logo:SetSize(HEADER_H - 12, HEADER_H - 12)
 	logo:SetPoint("LEFT", 10, -1)
@@ -3511,16 +3824,20 @@ local function CreateWindow()
 	local cream, hex = BRAND.cream, ns.ACCENT_HEX
 	local title = Label(band, "STINKIE |cff" .. hex .. "UI|r", 26, { cream[1], cream[2], cream[3] })
 	title:SetPoint("TOPLEFT", logo, "TOPRIGHT", 14, -10)
-	local sub = Label(band, "v" .. ns.version .. "  ·  profile: " .. ns:CurrentProfileName() .. "  ·  |cff" .. hex .. "twitch.tv/smellystinkie|r  ·  |cff" .. hex .. "www.smellystinkie.com|r", 13, { 0.78, 0.66, 0.70 })
+	local sub = Label(band, "v" .. ns.version .. "  ·  |cff" .. hex .. "twitch.tv/smellystinkie|r  ·  |cff" .. hex .. "www.smellystinkie.com|r", 13, { 0.78, 0.66, 0.70 })
 	sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 1, -6)
 	w.title, w.subtitle = title, sub
 
+	local btnLevel = (band:GetFrameLevel() or 1) + 4
 	local close = FlatButton(w, "x", 22, function() w:Hide() end)
 	close:SetPoint("TOPRIGHT", -12, -12)
+	close:SetFrameLevel(btnLevel)
+	w.closeButton = close
 
 	-- outlined: it opens a panel rather than changing a setting
 	local modules = FlatButton(w, "Modules", 100, function() O.OpenModules("list") end)
 	modules:SetPoint("RIGHT", close, "LEFT", -8, 0)
+	modules:SetFrameLevel(btnLevel)
 	modules.bg:SetColorTexture(0, 0, 0, 0)
 	ns.SetBorderColor(modules, ACCENT[1], ACCENT[2], ACCENT[3], 1)
 	modules.text:SetTextColor(BRAND.cream[1], BRAND.cream[2], BRAND.cream[3])
@@ -3548,6 +3865,7 @@ local function CreateWindow()
 		SyncPreviewButton()
 	end)
 	preview:SetPoint("RIGHT", modules, "LEFT", -8, 0)
+	preview:SetFrameLevel(btnLevel)
 	preview.bg:SetColorTexture(0, 0, 0, 0)
 	ns.SetBorderColor(preview, ACCENT[1], ACCENT[2], ACCENT[3], 1)
 	preview.text:SetTextColor(BRAND.cream[1], BRAND.cream[2], BRAND.cream[3])
@@ -3558,6 +3876,7 @@ local function CreateWindow()
 		SyncPreviewButton()
 	end)
 	revertPreview:SetPoint("RIGHT", preview, "LEFT", -8, 0)
+	revertPreview:SetFrameLevel(btnLevel)
 	revertPreview.bg:SetColorTexture(0.36, 0.13, 0.12, 1)
 	ns.SetBorderColor(revertPreview, 0.85, 0.30, 0.25, 1)
 	revertPreview.text:SetTextColor(BRAND.cream[1], BRAND.cream[2], BRAND.cream[3])
@@ -3567,6 +3886,7 @@ local function CreateWindow()
 
 	reload = FlatButton(w, "Reload to apply *", 150, function() ns.Reload() end)
 	reload:SetPoint("RIGHT", preview, "LEFT", -8, 0)
+	reload:SetFrameLevel(btnLevel)
 	reload.bg:SetColorTexture(BRAND.orange[1] * 0.75, BRAND.orange[2] * 0.75, BRAND.orange[3] * 0.75, 1)
 	reload:SetScript("OnEnter", nil)
 	reload:SetScript("OnLeave", nil)
@@ -3732,6 +4052,7 @@ local function CreateWindow()
 	local leaves = {}
 	local top = {} -- { button, def, leafIndex | children = { { button, leafIndex } } }
 	local built, current, openGroup = {}, nil, nil
+	local aboutLeaf, aboutBtn, aboutRule
 	local Layout
 	-- Maps leaf page names to their resettable ns.db section path(s)
 	local PAGE_RESET = {
@@ -3872,6 +4193,11 @@ local function CreateWindow()
 				t.button:SetSelected(current == t.leaf)
 			end
 		end
+		if aboutBtn then
+			aboutBtn:SetShown(not searching)
+			aboutBtn:SetSelected(current == aboutLeaf)
+		end
+		if aboutRule then aboutRule:SetShown(not searching) end
 	end
 	-- pages of a module that isn't loaded get the "this module is off" banner
 	local function WithBanner(build, mod)
@@ -3921,6 +4247,21 @@ local function CreateWindow()
 		t.button.text:SetPoint("LEFT", 10, 0)
 		table.insert(top, t)
 	end
+
+	-- About button pinned to the bottom of the left sidebar
+	aboutRule = nav:CreateTexture(nil, "ARTWORK")
+	aboutRule:SetPoint("BOTTOMLEFT", 8, 30)
+	aboutRule:SetPoint("BOTTOMRIGHT", -8, 30)
+	aboutRule:SetHeight(1)
+	aboutRule:SetColorTexture(1, 1, 1, 0.10)
+	leaves[#leaves + 1] = { build = BuildAboutPage, name = "About" }
+	aboutLeaf = #leaves
+	aboutBtn = FlatButton(nav, "About", 142, function() SelectPage(aboutLeaf) end)
+	aboutBtn:SetHeight(20)
+	aboutBtn:SetPoint("BOTTOMLEFT", 4, 6)
+	aboutBtn.text:ClearAllPoints()
+	aboutBtn.text:SetPoint("LEFT", 10, 0)
+	O.aboutButton = aboutBtn
 	-- search: every option label on every page; results replace the menu while typing
 	local search = EditBox(nav, 142)
 	search:SetPoint("TOPLEFT", 4, -4)
@@ -4060,7 +4401,7 @@ function O:Init()
 
 	local title = Label(panel, "Stinkie UI", 26, { ACCENT[1], ACCENT[2], ACCENT[3] })
 	title:SetPoint("TOPLEFT", logo, "TOPRIGHT", 18, -14)
-	local tagline = Label(panel, "A modular, PvP-first interface.  Version " .. tostring(ns.version), 14, { 0.86, 0.84, 0.76 })
+	local tagline = Label(panel, "A modular, all-in-one interface for Mythic+, Raids, and PvP.  Version " .. tostring(ns.version), 14, { 0.86, 0.84, 0.76 })
 	tagline:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
 	panel.tagline = tagline
 
@@ -4093,7 +4434,7 @@ function O:Init()
 	local h1 = Label(panel, "Use only what you want", 15, { ACCENT[1], ACCENT[2], ACCENT[3] })
 	h1:SetPoint("TOPLEFT", logo, "BOTTOMLEFT", 0, -22)
 	local count = #ns.Modules.LIST
-	local p1 = para(("Stinkie UI is built from %d modules: unit, party, raid and arena frames, nameplates, battleground tools, chat, action bars, and a long list of quality of life helpers. Almost nobody needs all of them, and you aren't meant to."):format(count), h1, 8)
+	local p1 = para(("Stinkie UI is built from %d modules: unit, party, raid, boss and arena frames, nameplates, Mythic+ and raid tools, battleground frames and timers, match & run history, chat, action bars, window skins, and a long list of quality of life helpers. Almost nobody needs all of them, and you aren't meant to."):format(count), h1, 8)
 	local p2 = para("Every module can be switched off on its own. One that's off doesn't load at all: no frames, no events and no game settings changed. So Stinkie UI can be your whole interface, or one or two pieces next to the addons you already like.", p1)
 	panel.about = p1
 

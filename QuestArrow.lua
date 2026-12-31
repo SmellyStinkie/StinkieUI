@@ -375,6 +375,15 @@ function QA.SetDuplicateCoordsHidden(hide)
 	end
 end
 
+local function AnchorMapCoords()
+	local bar, map = QA.mapCoords, _G.WorldMapFrame
+	if not (bar and map) then return end
+	local target = map.ScrollContainer or map
+	bar:ClearAllPoints()
+	bar:SetPoint("BOTTOM", target, "BOTTOM", 0, 6)
+end
+QA.AnchorMapCoords = AnchorMapCoords
+
 function QA.ApplyMapCoords()
 	local map = _G.WorldMapFrame
 	if not map then return end
@@ -383,7 +392,6 @@ function QA.ApplyMapCoords()
 		if not show then return end
 		local bar = CreateFrame("Frame", "StinkieUI_WorldMapCoords", map)
 		bar:SetSize(250, 20)
-		bar:SetPoint("BOTTOM", map, "BOTTOM", 0, 6)
 		bar:SetFrameStrata("HIGH")
 		ns.CreateBackdrop(bar)
 		bar.text = ns.CreateText(bar, 12, "CENTER")
@@ -397,14 +405,19 @@ function QA.ApplyMapCoords()
 		end)
 		if map.HookScript then
 			map:HookScript("OnShow", function()
+				AnchorMapCoords()
 				if cfg().worldMapCoords then
 					QA.SetDuplicateCoordsHidden(true)
-					C_Timer.After(0, function() if cfg().worldMapCoords then QA.SetDuplicateCoordsHidden(true) end end)
+					C_Timer.After(0, function() AnchorMapCoords(); if cfg().worldMapCoords then QA.SetDuplicateCoordsHidden(true) end end)
 				end
+			end)
+			map:HookScript("OnSizeChanged", function()
+				AnchorMapCoords()
 			end)
 		end
 		QA.mapCoords = bar
 	end
+	AnchorMapCoords()
 	ns.SetFont(QA.mapCoords.text, 12, "OUTLINE")
 	QA.mapCoords:SetShown(show)
 	QA.SetDuplicateCoordsHidden(show)

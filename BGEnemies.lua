@@ -933,16 +933,15 @@ end
 ---------------------------------------------------------------------------
 local PREVIEW_SPEC = {
 	WARLOCK = "Affliction", PRIEST = "Discipline", MAGE = "Frost", HUNTER = "Marksmanship", WARRIOR = "Protection",
-	DRUID = "Restoration", EVOKER = "Devastation", MONK = "Windwalker", DEMONHUNTER = "Havoc",
+	DRUID = "Restoration", MONK = "Windwalker", DEMONHUNTER = "Havoc",
 }
 local previewRoster = {
 	{ "Stinkie", "WARLOCK", 0.92, "DAMAGER" },
 	{ "Pinkie", "PRIEST", 0.55, "HEALER" },
 	{ "Minkie", "MAGE", 0.71, "DAMAGER", "FlagCarrierAlliance", 4 },
-	{ "Hinkie", "HUNTER", 0.18, "DAMAGER" },
+	{ "Hunkie", "HUNTER", 0.18, "DAMAGER" },
 	{ "Winkie", "WARRIOR", 1.0, "TANK" },
 	{ "Dinkie", "DRUID", 0.83, "HEALER" },
-	{ "Einkie", "EVOKER", 0.44, "DAMAGER" },
 	{ "Monkie", "MONK", 0.66, "DAMAGER" },
 	{ "Dhinkie", "DEMONHUNTER", 0.0, "DAMAGER" },
 }

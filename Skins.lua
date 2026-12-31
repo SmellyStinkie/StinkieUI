@@ -114,6 +114,7 @@ end
 
 local function Backdrop(frame, alpha, safe, anchorTo)
 	local existing = safe and safeBackdrops[frame] or (not safe and frame.SUISkin)
+	local th = ns.Theme and ns.Theme() or nil
 	if not existing then
 		local parent = anchorTo or frame
 		local f = CreateFrame("Frame", nil, parent)
@@ -121,12 +122,27 @@ local function Backdrop(frame, alpha, safe, anchorTo)
 		f:SetFrameLevel(math.max(0, (parent:GetFrameLevel() or 1) - 1))
 		f.tex = f:CreateTexture(nil, "BACKGROUND", nil, -8)
 		f.tex:SetAllPoints()
+		if th and th.windowSkins == "curved" then
+			local g = f:CreateTexture(nil, "BACKGROUND", nil, -6)
+			g:SetPoint("TOPLEFT"); g:SetPoint("TOPRIGHT"); g:SetHeight(32)
+			if g.SetGradient and CreateColor then
+				g:SetColorTexture(1, 1, 1, 1)
+				g:SetGradient("VERTICAL", CreateColor(0.82, 0.66, 0.30, 0), CreateColor(0.82, 0.66, 0.30, 0.14))
+			else
+				g:SetColorTexture(0.82, 0.66, 0.30, 0.08)
+			end
+			f.plusGloss = g
+		end
 		ns.CreateBackdrop(f, 0)
 		if safe then safeBackdrops[frame] = f else frame.SUISkin = f end
 		existing = f
 	end
 	local col = Color()
-	existing.tex:SetColorTexture(col[1], col[2], col[3], alpha)
+	if th and th.windowSkins == "curved" and th.panelBg then
+		existing.tex:SetColorTexture(th.panelBg[1], th.panelBg[2], th.panelBg[3], alpha)
+	else
+		existing.tex:SetColorTexture(col[1], col[2], col[3], alpha)
+	end
 	existing:Show()
 	return existing
 end
@@ -150,9 +166,14 @@ end
 local function PaintTab(tab, selected)
 	local f = tab and (safeTabFlats[tab] or tab.SUIFlat)
 	if not f then return end
+	local th = ns.Theme and ns.Theme() or nil
 	if selected then
-		local p = ns.BRAND.plum
-		f.tex:SetColorTexture(p[1], p[2], p[3], 1)
+		if th and th.windowSkins == "curved" then
+			f.tex:SetColorTexture(0.32, 0.24, 0.13, 1)
+		else
+			local p = ns.BRAND.plum
+			f.tex:SetColorTexture(p[1], p[2], p[3], 1)
+		end
 	else
 		local col = Color()
 		f.tex:SetColorTexture(col[1], col[2], col[3], ns.db.character.tabAlpha or 0.9)
@@ -562,6 +583,17 @@ local function SkinSafeFrame(frame, kind, alpha)
 		if tc and tc.TitleText then StyleTitle(tc.TitleText, 15) end
 		if bf and bf.TitleText then StyleTitle(bf.TitleText, 15) end
 		TitleBand(frame, BAND_H, 0, true)
+		local mmf = (bf and bf.MaximizeMinimizeFrame) or frame.MaximizeMinimizeFrame
+		if mmf and ns.SkinArrowButton then
+			if mmf.MaximizeButton then
+				local ok, err = pcall(ns.SkinArrowButton, mmf.MaximizeButton, "upright")
+				if not ok then ns.Error(err) end
+			end
+			if mmf.MinimizeButton then
+				local ok, err = pcall(ns.SkinArrowButton, mmf.MinimizeButton, "downleft")
+				if not ok then ns.Error(err) end
+			end
+		end
 		safeSkinned[frame] = true
 		return true
 	elseif kind == "talents" then
@@ -758,6 +790,17 @@ local function SkinSafeFrame(frame, kind, alpha)
 		if tc and tc.TitleText then StyleTitle(tc.TitleText, 15) end
 		if bf and bf.TitleText then StyleTitle(bf.TitleText, 15) end
 		TitleBand(frame, BAND_H, 0, true)
+		local mmf = (bf and bf.MaximizeMinimizeFrame) or frame.MaximizeMinimizeFrame
+		if mmf and ns.SkinArrowButton then
+			if mmf.MaximizeButton then
+				local ok, err = pcall(ns.SkinArrowButton, mmf.MaximizeButton, "upright")
+				if not ok then ns.Error(err) end
+			end
+			if mmf.MinimizeButton then
+				local ok, err = pcall(ns.SkinArrowButton, mmf.MinimizeButton, "downleft")
+				if not ok then ns.Error(err) end
+			end
+		end
 		safeSkinned[frame] = true
 		return true
 	elseif kind == "calendar" then
@@ -1285,6 +1328,21 @@ local function SkinMailExtras(frameName)
 	end
 end
 
+local function SkinFrameCloseButton(frame, frameName)
+	if not (frame and ns.SkinCloseButton) then return end
+	local btn = frame.ClosePanelButton
+		or (frame.BorderFrame and frame.BorderFrame.CloseButton)
+		or (frameName == "CalendarFrame" and _G.CalendarCloseButton)
+		or (frameName ~= "SettingsPanel" and frame.CloseButton)
+		or (frameName and _G[frameName .. "CloseButton"])
+		or (frameName == "TaxiFrame" and _G.TaxiCloseButton)
+	if btn then
+		local ok, err = pcall(ns.SkinCloseButton, btn)
+		if not ok then ns.Error(err) end
+	end
+end
+SK.SkinFrameCloseButton = SkinFrameCloseButton
+
 local function SkinOneFrame(frameName, def)
 	local frame = _G[frameName]
 	if not frame then return false end
@@ -1292,11 +1350,16 @@ local function SkinOneFrame(frameName, def)
 	if def.safe then
 		if InCombatLockdown and InCombatLockdown() then
 			ns:RunOOC(function()
-				if cfg().enabled and cfg()[def.key] then pcall(SkinSafeFrame, frame, def.kind, cfg().alpha) end
+				if cfg().enabled and cfg()[def.key] then
+					local ok, done = pcall(SkinSafeFrame, frame, def.kind, cfg().alpha)
+					if ok and done then SkinFrameCloseButton(frame, frameName) end
+				end
 			end)
 			return false
 		end
-		return SkinSafeFrame(frame, def.kind, c.alpha)
+		local done = SkinSafeFrame(frame, def.kind, c.alpha)
+		if done then SkinFrameCloseButton(frame, frameName) end
+		return done
 	end
 	if def.backgroundOnly then
 		Hide(frame.Border)
@@ -1333,6 +1396,7 @@ local function SkinOneFrame(frameName, def)
 	else
 		SkinTitle(frame)
 	end
+	SkinFrameCloseButton(frame, frameName)
 	if frameName == "ProfessionsBookFrame" then SkinProfessionsBook(frame) end
 	if frameName == "MerchantFrame" then SkinMerchantExtras() end
 	if frameName == "MailFrame" or frameName == "OpenMailFrame" then SkinMailExtras(frameName) end
@@ -1470,67 +1534,129 @@ end
 local function ApplyToastColors(card, accent, subdued)
 	local a = accent or TOAST_COLORS.achievement
 	local r, g, b = a[1], a[2], a[3]
+	local br, bgC, bb = math.min(1, r * 0.55 + 0.45), math.min(1, g * 0.55 + 0.45), math.min(1, b * 0.55 + 0.45)
 	local bgCol = Color()
-	local alpha = math.max(0.84, cfg().alpha or 0.90)
+	local alpha = math.max(0.88, cfg().alpha or 0.92)
 	card.bg:SetColorTexture(bgCol[1], bgCol[2], bgCol[3], alpha)
+	if card.bgGrad then
+		local ga = subdued and 0.10 or 0.18
+		if card.bgGrad.SetGradient and CreateColor then
+			card.bgGrad:SetColorTexture(1, 1, 1, 1)
+			card.bgGrad:SetGradient("VERTICAL", CreateColor(r, g, b, ga), CreateColor(r, g, b, 0.02))
+		else
+			card.bgGrad:SetColorTexture(r, g, b, ga * 0.45)
+		end
+	end
 	if card.sheen then
-		local topA = subdued and 0.11 or 0.18
+		local topA = subdued and 0.12 or 0.22
 		if card.sheen.SetGradient and CreateColor then
 			card.sheen:SetColorTexture(1, 1, 1, 1)
-			card.sheen:SetGradient("VERTICAL", CreateColor(r, g, b, 0.00), CreateColor(r, g, b, topA))
+			card.sheen:SetGradient("VERTICAL", CreateColor(r, g, b, 0.00), CreateColor(br, bgC, bb, topA))
 		else
-			card.sheen:SetColorTexture(r, g, b, topA * 0.6)
+			card.sheen:SetColorTexture(br, bgC, bb, topA * 0.55)
 		end
 	end
 	if card.stripe then card.stripe:SetColorTexture(r, g, b, 1) end
 	if card.borders then
-		for i = 1, 4 do card.borders[i]:SetColorTexture(r, g, b, 0.92) end
+		for i = 1, 4 do card.borders[i]:SetColorTexture(r, g, b, 0.95) end
+	end
+	if card.innerBorders then
+		for i = 1, 4 do card.innerBorders[i]:SetColorTexture(br, bgC, bb, subdued and 0.18 or 0.34) end
+	end
+	if card.corners then
+		for i = 1, #card.corners do card.corners[i]:SetColorTexture(br, bgC, bb, subdued and 0.55 or 0.98) end
 	end
 	if card.glowEdges then
-		local ga = subdued and 0.30 or 0.60
-		for i = 1, 4 do card.glowEdges[i]:SetColorTexture(r, g, b, ga) end
+		local ga = subdued and 0.42 or 0.90
+		for i = 1, 4 do card.glowEdges[i]:SetColorTexture(br, bgC, bb, ga) end
 	end
-	if card.expandEdges then
-		for i = 1, 4 do card.expandEdges[i]:SetColorTexture(math.min(1, r + 0.15), math.min(1, g + 0.15), math.min(1, b + 0.15), 0.78) end
+	if card.glowTop and card.glowBot then
+		local ia = subdued and 0.16 or 0.42
+		if card.glowTop.SetGradient and CreateColor then
+			card.glowTop:SetColorTexture(1, 1, 1, 1)
+			card.glowTop:SetGradient("VERTICAL", CreateColor(r, g, b, 0), CreateColor(r, g, b, ia))
+			card.glowBot:SetColorTexture(1, 1, 1, 1)
+			card.glowBot:SetGradient("VERTICAL", CreateColor(r, g, b, ia), CreateColor(r, g, b, 0))
+		else
+			card.glowTop:SetColorTexture(r, g, b, ia * 0.5)
+			card.glowBot:SetColorTexture(r, g, b, ia * 0.5)
+		end
+	end
+	if card.iconFlashTex then
+		card.iconFlashTex:SetColorTexture(br, bgC, bb, 0.72)
+	end
+	if card.topGlideTex and card.botGlideTex then
+		for _, gt in ipairs({ card.topGlideTex, card.botGlideTex }) do
+			if gt.l and gt.l.SetGradient and CreateColor then
+				gt.l:SetColorTexture(1, 1, 1, 1); gt.l:SetGradient("HORIZONTAL", CreateColor(r, g, b, 0), CreateColor(1, 0.97, 0.84, 0.72))
+				gt.r:SetColorTexture(1, 1, 1, 1); gt.r:SetGradient("HORIZONTAL", CreateColor(1, 0.97, 0.84, 0.72), CreateColor(r, g, b, 0))
+			else
+				gt.l:SetColorTexture(1, 0.97, 0.84, 0.45); gt.r:SetColorTexture(1, 0.97, 0.84, 0.45)
+			end
+		end
+	end
+	if card.flashTex then
+		local fa = subdued and 0.18 or 0.38
+		if card.flashTex.SetGradient and CreateColor then
+			card.flashTex:SetColorTexture(1, 1, 1, 1)
+			card.flashTex:SetGradient("VERTICAL", CreateColor(r, g, b, fa * 0.55), CreateColor(br, bgC, bb, fa))
+		else
+			card.flashTex:SetColorTexture(br, bgC, bb, fa * 0.75)
+		end
 	end
 	if card.shineCore then
-		local ca = subdued and 0.10 or 0.20
-		card.shineCore:SetColorTexture(math.min(1, r * 0.55 + 0.45), math.min(1, g * 0.55 + 0.45), math.min(1, b * 0.55 + 0.45), ca)
+		local ca = subdued and 0.30 or 0.62
+		card.shineCore:SetColorTexture(br, bgC, bb, ca)
+	end
+	if card.shineHot then
+		card.shineHot:SetColorTexture(1, 0.98, 0.88, subdued and 0.20 or 0.42)
 	end
 	if card.shineL and card.shineL.SetGradient and CreateColor then
-		local ea = subdued and 0.07 or 0.15
+		local ea = subdued and 0.20 or 0.42
 		card.shineL:SetColorTexture(1, 1, 1, 1)
-		card.shineL:SetGradient("HORIZONTAL", CreateColor(r, g, b, 0), CreateColor(1, 1, 1, ea))
+		card.shineL:SetGradient("HORIZONTAL", CreateColor(r, g, b, 0), CreateColor(br, bgC, bb, ea))
 	end
 	if card.shineR and card.shineR.SetGradient and CreateColor then
-		local ea = subdued and 0.07 or 0.15
+		local ea = subdued and 0.20 or 0.42
 		card.shineR:SetColorTexture(1, 1, 1, 1)
-		card.shineR:SetGradient("HORIZONTAL", CreateColor(1, 1, 1, ea), CreateColor(r, g, b, 0))
+		card.shineR:SetGradient("HORIZONTAL", CreateColor(br, bgC, bb, ea), CreateColor(r, g, b, 0))
 	end
-	if card.sparkles then
-		for i, sp in ipairs(card.sparkles) do
-			if subdued then
-				sp:SetShown(i <= 2)
-				sp:SetVertexColor(math.min(1, r + 0.2), math.min(1, g + 0.2), math.min(1, b + 0.2), 0.45)
+	if card.topRailTex and card.botRailTex then
+		local ra = subdued and 0.50 or 0.95
+		for _, rt in ipairs({ card.topRailTex, card.botRailTex }) do
+			if rt.l and rt.l.SetGradient and CreateColor then
+				rt.l:SetColorTexture(1, 1, 1, 1); rt.l:SetGradient("HORIZONTAL", CreateColor(r, g, b, 0), CreateColor(1, 0.98, 0.88, ra))
+				rt.r:SetColorTexture(1, 1, 1, 1); rt.r:SetGradient("HORIZONTAL", CreateColor(1, 0.98, 0.88, ra), CreateColor(r, g, b, 0))
 			else
-				sp:SetShown(true)
-				if i % 2 == 1 then
-					sp:SetVertexColor(1, 0.98, 0.88, 1)
-				else
-					sp:SetVertexColor(math.min(1, r + 0.25), math.min(1, g + 0.25), math.min(1, b + 0.25), 1)
-				end
+				rt.l:SetColorTexture(1, 0.98, 0.88, ra * 0.6)
+				rt.r:SetColorTexture(1, 0.98, 0.88, ra * 0.6)
 			end
 		end
 	end
 	if card.iconBorder then
-		for i = 1, 4 do card.iconBorder[i]:SetColorTexture(r, g, b, 0.95) end
+		for i = 1, 4 do card.iconBorder[i]:SetColorTexture(br, bgC, bb, 0.98) end
 	end
-	if card.kicker then card.kicker:SetTextColor(r, g, b) end
+	if card.kicker then card.kicker:SetTextColor(br, bgC, bb) end
+	if card.kickerRule then
+		if card.kickerRule.SetGradient and CreateColor then
+			card.kickerRule:SetColorTexture(1, 1, 1, 1)
+			card.kickerRule:SetGradient("HORIZONTAL", CreateColor(r, g, b, 0.55), CreateColor(r, g, b, 0))
+		else
+			card.kickerRule:SetColorTexture(r, g, b, 0.35)
+		end
+	end
 	if card.badgeBorders then
-		for i = 1, 4 do card.badgeBorders[i]:SetColorTexture(r, g, b, 0.75) end
+		for i = 1, 4 do card.badgeBorders[i]:SetColorTexture(br, bgC, bb, 0.90) end
 	end
-	if card.badgeFill then card.badgeFill:SetColorTexture(r, g, b, 0.14) end
-	if card.badgeText then card.badgeText:SetTextColor(math.min(1, r + 0.15), math.min(1, g + 0.15), math.min(1, b + 0.15)) end
+	if card.badgeFill then
+		if card.badgeFill.SetGradient and CreateColor then
+			card.badgeFill:SetColorTexture(1, 1, 1, 1)
+			card.badgeFill:SetGradient("VERTICAL", CreateColor(r, g, b, 0.08), CreateColor(r, g, b, 0.28))
+		else
+			card.badgeFill:SetColorTexture(r, g, b, 0.18)
+		end
+	end
+	if card.badgeText then card.badgeText:SetTextColor(math.min(1, r + 0.20), math.min(1, g + 0.20), math.min(1, b + 0.20)) end
 end
 
 local function MakeEdgeSet(parent, layer, sublevel, thickness, inset)
@@ -1544,29 +1670,86 @@ local function MakeEdgeSet(parent, layer, sublevel, thickness, inset)
 	return edges
 end
 
-local SPARKLE_SPOTS = {
-	{ "TOPLEFT",     52,  -5, 11, 0.00, 0.55 },
-	{ "BOTTOMLEFT",  10,   6,  9, 0.20, 0.65 },
-	{ "TOPRIGHT",   -12,  -6, 12, 0.10, 0.60 },
-	{ "BOTTOMRIGHT", -46,  6,  9, 0.35, 0.55 },
-	{ "TOP",         28,  -3,  8, 0.45, 0.70 },
-}
+local function MakeCornerBrackets(parent, layer, sublevel, arm, thick, inset)
+	local list = {}
+	local ins = inset or 0
+	local function pair(pt, dx, dy)
+		local h = parent:CreateTexture(nil, layer, nil, sublevel)
+		h:SetPoint(pt, dx, dy); h:SetSize(arm, thick)
+		local v = parent:CreateTexture(nil, layer, nil, sublevel)
+		v:SetPoint(pt, dx, dy); v:SetSize(thick, arm)
+		list[#list + 1] = h; list[#list + 1] = v
+	end
+	pair("TOPLEFT", ins, -ins)
+	pair("TOPRIGHT", -ins, -ins)
+	pair("BOTTOMLEFT", ins, ins)
+	pair("BOTTOMRIGHT", -ins, ins)
+	return list
+end
 
--- Builds the reusable flat Stinkie toast card (background, top sheen, 1px border, outer glow flash,
--- silky left-to-right shine sweep, and twinkling corner sparkles). fullLayout=true also builds
--- icon, kicker, title, subtext, and points badge (for Achievement/Criteria & preview cards).
+local function MakeRailGlint(parent, width, height, yPoint, startX, travelX, delay, dur)
+	local f = CreateFrame("Frame", nil, parent)
+	f:SetSize(width, height)
+	f:SetPoint(yPoint, parent, yPoint, startX, 0)
+	f:SetFrameLevel((parent:GetFrameLevel() or 1) + 5)
+	f:Hide()
+	local half = math.floor(width * 0.5)
+	local l = f:CreateTexture(nil, "OVERLAY", nil, 7)
+	l:SetPoint("TOPLEFT"); l:SetPoint("BOTTOMLEFT"); l:SetWidth(half); l:SetBlendMode("ADD")
+	local r = f:CreateTexture(nil, "OVERLAY", nil, 7)
+	r:SetPoint("TOPRIGHT"); r:SetPoint("BOTTOMRIGHT"); r:SetWidth(half); r:SetBlendMode("ADD")
+	local ag = f:CreateAnimationGroup()
+	local mv = ag:CreateAnimation("Translation")
+	mv:SetOrder(1); mv:SetStartDelay(delay); mv:SetOffset(travelX, 0); mv:SetDuration(dur); mv:SetSmoothing("IN_OUT")
+	local al = ag:CreateAnimation("Alpha")
+	al:SetOrder(1); al:SetStartDelay(delay + dur * 0.55); al:SetFromAlpha(1.0); al:SetToAlpha(0.0); al:SetDuration(dur * 0.45)
+	ag:SetScript("OnFinished", function() f:Hide() end)
+	return f, { l = l, r = r }, ag
+end
+
+local function MakeRailGlide(parent, width, height, pt, startX, travelX, startDelay, dur)
+	local f = CreateFrame("Frame", nil, parent)
+	f:SetSize(width, height)
+	f:SetPoint(pt, parent, pt, startX, 0)
+	f:SetFrameLevel((parent:GetFrameLevel() or 1) + 4)
+	f:Hide()
+	local half = math.floor(width * 0.5)
+	local l = f:CreateTexture(nil, "OVERLAY", nil, 6)
+	l:SetPoint("TOPLEFT"); l:SetPoint("BOTTOMLEFT"); l:SetWidth(half); l:SetBlendMode("ADD")
+	local r = f:CreateTexture(nil, "OVERLAY", nil, 6)
+	r:SetPoint("TOPRIGHT"); r:SetPoint("BOTTOMRIGHT"); r:SetWidth(half); r:SetBlendMode("ADD")
+	local ag = f:CreateAnimationGroup()
+	ag:SetLooping("REPEAT")
+	local mv = ag:CreateAnimation("Translation")
+	mv:SetOrder(1); mv:SetStartDelay(startDelay); mv:SetOffset(travelX, 0); mv:SetDuration(dur); mv:SetSmoothing("NONE")
+	local back = ag:CreateAnimation("Translation")
+	back:SetOrder(2); back:SetStartDelay(0.45); back:SetOffset(-travelX, 0); back:SetDuration(0.01)
+	return f, { l = l, r = r }, ag
+end
+
+-- Builds the reusable gilded Stinkie toast card with choreographed 3-beat fanfare animation:
+--   1. Chime impact: crisp icon square flare, icon & badge micro-punch, warm accent rim bloom
+--   2. Trumpet swell: sculpted metallic light blade + opposing fast top & bottom border rail glints
+--   3. Resonance: slow, continuous counter-gliding specular light drifting along top & bottom rails (no breathing)
 local function StopToastAnim(card)
 	if not card then return end
 	if card.glowAG then card.glowAG:Stop() end
-	if card.expandAG then card.expandAG:Stop() end
-	if card.expandHolder then card.expandHolder:Hide() end
+	if card.flashAG then card.flashAG:Stop() end
+	if card.flashHolder then card.flashHolder:Hide() end
+	if card.iconFlashAG then card.iconFlashAG:Stop() end
+	if card.iconFlash then card.iconFlash:Hide() end
 	if card.shineAG then card.shineAG:Stop() end
-	if card.shineAG2 then card.shineAG2:Stop() end
-	if card.sparkleAGs then
-		for i = 1, #card.sparkleAGs do
-			card.sparkleAGs[i]:Stop()
-		end
-	end
+	if card.shine then card.shine:Hide() end
+	if card.topRailAG then card.topRailAG:Stop() end
+	if card.topRail then card.topRail:Hide() end
+	if card.botRailAG then card.botRailAG:Stop() end
+	if card.botRail then card.botRail:Hide() end
+	if card.iconPopAG then card.iconPopAG:Stop() end
+	if card.badgePopAG then card.badgePopAG:Stop() end
+	if card.topGlideAG then card.topGlideAG:Stop() end
+	if card.topGlide then card.topGlide:Hide() end
+	if card.botGlideAG then card.botGlideAG:Stop() end
+	if card.botGlide then card.botGlide:Hide() end
 end
 
 local function CreateToastCard(parent, width, height, fullLayout)
@@ -1578,10 +1761,14 @@ local function CreateToastCard(parent, width, height, fullLayout)
 	bg:SetAllPoints()
 	card.bg = bg
 
+	local bgGrad = card:CreateTexture(nil, "BACKGROUND", nil, -7)
+	bgGrad:SetAllPoints()
+	card.bgGrad = bgGrad
+
 	local sheen = card:CreateTexture(nil, "BACKGROUND", nil, -6)
 	sheen:SetPoint("TOPLEFT", 0, 0)
 	sheen:SetPoint("TOPRIGHT", 0, 0)
-	sheen:SetHeight(math.floor(height * 0.62))
+	sheen:SetHeight(math.floor(height * 0.56))
 	card.sheen = sheen
 
 	local stripe = card:CreateTexture(nil, "ARTWORK", nil, 1)
@@ -1592,98 +1779,95 @@ local function CreateToastCard(parent, width, height, fullLayout)
 
 	local px = ns.Pixel and ns.Pixel(card) or 1
 	card.borders = MakeEdgeSet(card, "OVERLAY", 5, px, 0)
+	card.innerBorders = MakeEdgeSet(card, "OVERLAY", 4, px, -3)
+	card.corners = MakeCornerBrackets(card, "OVERLAY", 6, 9, math.max(2, px * 2), 0)
 
-	-- Quick, crisp edge glow flash (brief pop, then settles to a soft accent shimmer)
+	-- Beat 1a: Non-expanding rim + inner edge glow aura (flares warmly on impact, settles to a living halo)
 	local glowHolder = CreateFrame("Frame", nil, card)
 	glowHolder:SetAllPoints()
 	glowHolder:SetFrameLevel((card:GetFrameLevel() or 1) + 2)
 	local glowEdges = MakeEdgeSet(glowHolder, "OVERLAY", 6, px * 2, 0)
 	for i = 1, 4 do glowEdges[i]:SetBlendMode("ADD") end
+	local glowTop = glowHolder:CreateTexture(nil, "OVERLAY", nil, 5)
+	glowTop:SetPoint("TOPLEFT"); glowTop:SetPoint("TOPRIGHT"); glowTop:SetHeight(12); glowTop:SetBlendMode("ADD")
+	local glowBot = glowHolder:CreateTexture(nil, "OVERLAY", nil, 5)
+	glowBot:SetPoint("BOTTOMLEFT"); glowBot:SetPoint("BOTTOMRIGHT"); glowBot:SetHeight(12); glowBot:SetBlendMode("ADD")
 	card.glowEdges = glowEdges
+	card.glowTop = glowTop
+	card.glowBot = glowBot
 	local glowAG = glowHolder:CreateAnimationGroup()
 	local gIn = glowAG:CreateAnimation("Alpha")
-	gIn:SetOrder(1); gIn:SetFromAlpha(0.82); gIn:SetToAlpha(0.14); gIn:SetDuration(0.35); gIn:SetSmoothing("OUT")
+	gIn:SetOrder(1); gIn:SetFromAlpha(0.96); gIn:SetToAlpha(0.30); gIn:SetDuration(0.55); gIn:SetSmoothing("OUT")
 	card.glowHolder = glowHolder
 	card.glowAG = glowAG
 
-	-- Expanding outer glow wave (centered tightly on the card — expands ~10px locally around the toast)
-	local expandHolder = CreateFrame("Frame", nil, parent)
-	expandHolder:SetSize(width, height)
-	expandHolder:SetPoint("CENTER", card, "CENTER", 0, 0)
-	expandHolder:SetFrameLevel(math.max(0, (card:GetFrameLevel() or 1) + 1))
-	local expandEdges = MakeEdgeSet(expandHolder, "OVERLAY", 6, px * 2, 0)
-	for i = 1, 4 do expandEdges[i]:SetBlendMode("ADD") end
-	expandHolder:SetAlpha(0)
-	local expandAG = expandHolder:CreateAnimationGroup()
-	local exScale = expandAG:CreateAnimation("Scale")
-	exScale:SetOrder(1); exScale:SetOrigin("CENTER", 0, 0); exScale:SetScaleFrom(1.00, 1.00); exScale:SetScaleTo(1.06, 1.18); exScale:SetDuration(0.55); exScale:SetSmoothing("OUT")
-	local exAlpha = expandAG:CreateAnimation("Alpha")
-	exAlpha:SetOrder(1); exAlpha:SetFromAlpha(0.80); exAlpha:SetToAlpha(0.0); exAlpha:SetDuration(0.55); exAlpha:SetSmoothing("OUT")
-	card.expandHolder = expandHolder
-	card.expandEdges = expandEdges
-	card.expandAG = expandAG
+	-- Beat 1b: Warm accent full-card impact flare (rich accent color, never washed-out white)
+	local flashHolder = CreateFrame("Frame", nil, card)
+	flashHolder:SetAllPoints()
+	flashHolder:SetFrameLevel((card:GetFrameLevel() or 1) + 3)
+	flashHolder:Hide()
+	local flashTex = flashHolder:CreateTexture(nil, "OVERLAY", nil, 5)
+	flashTex:SetAllPoints()
+	flashTex:SetBlendMode("ADD")
+	local flashAG = flashHolder:CreateAnimationGroup()
+	local fIn = flashAG:CreateAnimation("Alpha")
+	fIn:SetOrder(1); fIn:SetFromAlpha(0.0); fIn:SetToAlpha(1.0); fIn:SetDuration(0.08); fIn:SetSmoothing("OUT")
+	local fOut = flashAG:CreateAnimation("Alpha")
+	fOut:SetOrder(2); fOut:SetFromAlpha(1.0); fOut:SetToAlpha(0.0); fOut:SetDuration(0.52); fOut:SetSmoothing("IN_OUT")
+	flashAG:SetScript("OnFinished", function() flashHolder:Hide() end)
+	card.flashHolder = flashHolder
+	card.flashTex = flashTex
+	card.flashAG = flashAG
 
-	-- Silky left-to-right shine sweep bar (ADD blend, soft feathered edges — no harsh white flash)
+	-- Beat 2a: Sculpted metallic light blade sweeping swiftly across the banner (single bold pass)
 	local shine = CreateFrame("Frame", nil, card)
-	shine:SetSize(64, height + 8)
+	shine:SetSize(124, height + 8)
 	shine:SetPoint("RIGHT", card, "LEFT", -8, 0)
-	shine:SetFrameLevel((card:GetFrameLevel() or 1) + 3)
-	local sL = shine:CreateTexture(nil, "OVERLAY", nil, 7)
-	sL:SetPoint("TOPLEFT"); sL:SetPoint("BOTTOMLEFT"); sL:SetWidth(24); sL:SetBlendMode("ADD")
-	local sC = shine:CreateTexture(nil, "OVERLAY", nil, 7)
-	sC:SetPoint("TOPLEFT", sL, "TOPRIGHT"); sC:SetPoint("BOTTOMLEFT", sL, "BOTTOMRIGHT"); sC:SetWidth(16); sC:SetBlendMode("ADD")
-	local sR = shine:CreateTexture(nil, "OVERLAY", nil, 7)
-	sR:SetPoint("TOPLEFT", sC, "TOPRIGHT"); sR:SetPoint("BOTTOMLEFT", sC, "BOTTOMRIGHT"); sR:SetWidth(24); sR:SetBlendMode("ADD")
-	card.shineL, card.shineCore, card.shineR = sL, sC, sR
+	shine:SetFrameLevel((card:GetFrameLevel() or 1) + 4)
+	shine:Hide()
+	local sL = shine:CreateTexture(nil, "OVERLAY", nil, 6)
+	sL:SetPoint("TOPLEFT"); sL:SetPoint("BOTTOMLEFT"); sL:SetWidth(42); sL:SetBlendMode("ADD")
+	local sC = shine:CreateTexture(nil, "OVERLAY", nil, 6)
+	sC:SetPoint("TOPLEFT", sL, "TOPRIGHT"); sC:SetPoint("BOTTOMLEFT", sL, "BOTTOMRIGHT"); sC:SetWidth(40); sC:SetBlendMode("ADD")
+	local sR = shine:CreateTexture(nil, "OVERLAY", nil, 6)
+	sR:SetPoint("TOPLEFT", sC, "TOPRIGHT"); sR:SetPoint("BOTTOMLEFT", sC, "BOTTOMRIGHT"); sR:SetWidth(42); sR:SetBlendMode("ADD")
+	local sHot = shine:CreateTexture(nil, "OVERLAY", nil, 7)
+	sHot:SetPoint("TOP", sC, "TOP"); sHot:SetPoint("BOTTOM", sC, "BOTTOM"); sHot:SetWidth(12); sHot:SetBlendMode("ADD")
+	card.shineL, card.shineCore, card.shineR, card.shineHot = sL, sC, sR, sHot
 
+	local travel = width + 150
 	local shineAG = shine:CreateAnimationGroup()
 	local shMove = shineAG:CreateAnimation("Translation")
-	shMove:SetOrder(1); shMove:SetOffset(width + 96, 0); shMove:SetDuration(0.70); shMove:SetSmoothing("IN_OUT")
+	shMove:SetOrder(1); shMove:SetStartDelay(0.05); shMove:SetOffset(travel, 0); shMove:SetDuration(0.55); shMove:SetSmoothing("IN_OUT")
 	local shFade = shineAG:CreateAnimation("Alpha")
-	shFade:SetOrder(1); shFade:SetFromAlpha(0.75); shFade:SetToAlpha(0.0); shFade:SetStartDelay(0.40); shFade:SetDuration(0.30)
-	-- Gentle second shimmer pass for full-flashy toasts
-	local shineAG2 = shine:CreateAnimationGroup()
-	local sh2Move = shineAG2:CreateAnimation("Translation")
-	sh2Move:SetOrder(1); sh2Move:SetOffset(width + 96, 0); sh2Move:SetDuration(0.70); sh2Move:SetSmoothing("IN_OUT")
-	local sh2Fade = shineAG2:CreateAnimation("Alpha")
-	sh2Fade:SetOrder(1); sh2Fade:SetFromAlpha(0.80); sh2Fade:SetToAlpha(0.0); sh2Fade:SetStartDelay(0.40); sh2Fade:SetDuration(0.30)
-	local sh2Back = shineAG2:CreateAnimation("Translation")
-	sh2Back:SetOrder(2); sh2Back:SetOffset(-(width + 96), 0); sh2Back:SetDuration(0.01); sh2Back:SetStartDelay(1.3)
-	local sh2Move2 = shineAG2:CreateAnimation("Translation")
-	sh2Move2:SetOrder(3); sh2Move2:SetOffset(width + 96, 0); sh2Move2:SetDuration(0.90); sh2Move2:SetSmoothing("IN_OUT")
-	local sh2Fade2 = shineAG2:CreateAnimation("Alpha")
-	sh2Fade2:SetOrder(3); sh2Fade2:SetFromAlpha(0.45); sh2Fade2:SetToAlpha(0.0); sh2Fade2:SetStartDelay(0.50); sh2Fade2:SetDuration(0.40)
+	shFade:SetOrder(1); shFade:SetFromAlpha(0.98); shFade:SetToAlpha(0.0); shFade:SetStartDelay(0.36); shFade:SetDuration(0.24)
+	shineAG:SetScript("OnFinished", function() shine:Hide() end)
 	card.shine = shine
 	card.shineAG = shineAG
-	card.shineAG2 = shineAG2
 
-	-- Twinkling star sparkles around the card
-	local spHolder = CreateFrame("Frame", nil, card)
-	spHolder:SetAllPoints()
-	spHolder:SetFrameLevel((card:GetFrameLevel() or 1) + 4)
-	card.sparkles = {}
-	card.sparkleAGs = {}
-	for i, pt in ipairs(SPARKLE_SPOTS) do
-		local sp = spHolder:CreateTexture(nil, "OVERLAY", nil, 7)
-		sp:SetTexture(ns.MEDIA.star)
-		sp:SetBlendMode("ADD")
-		sp:SetSize(pt[4], pt[4])
-		sp:SetPoint(pt[1], card, pt[1], pt[2], pt[3])
-		local ag = sp:CreateAnimationGroup()
-		ag:SetLooping("BOUNCE")
-		local al = ag:CreateAnimation("Alpha")
-		al:SetFromAlpha(0.15); al:SetToAlpha(0.95); al:SetStartDelay(pt[5]); al:SetDuration(pt[6]); al:SetSmoothing("IN_OUT")
-		local sc = ag:CreateAnimation("Scale")
-		sc:SetOrigin("CENTER", 0, 0); sc:SetScaleFrom(0.65, 0.65); sc:SetScaleTo(1.25, 1.25); sc:SetStartDelay(pt[5]); sc:SetDuration(pt[6]); sc:SetSmoothing("IN_OUT")
-		card.sparkles[i] = sp
-		card.sparkleAGs[i] = ag
-	end
+	-- Beat 2b: Counter-racing gilded border rail glints (top races left->right, bottom races right->left)
+	local railW = 92
+	local railSpan = width + railW
+	local topRail, topRailTex, topRailAG = MakeRailGlint(card, railW, 2, "TOPLEFT", -railW, railSpan, 0.04, 0.58)
+	local botRail, botRailTex, botRailAG = MakeRailGlint(card, railW, 2, "BOTTOMRIGHT", railW, -railSpan, 0.08, 0.58)
+	card.topRail, card.topRailTex, card.topRailAG = topRail, topRailTex, topRailAG
+	card.botRail, card.botRailTex, card.botRailAG = botRail, botRailTex, botRailAG
+
+	-- Beat 3: Slow, continuous counter-gliding specular light along top & bottom gilded rails (no breathing)
+	local glideW = 108
+	local glideSpan = width + glideW
+	local topGlide, topGlideTex, topGlideAG = MakeRailGlide(card, glideW, 2, "TOPLEFT", -glideW, glideSpan, 0.70, 2.60)
+	local botGlide, botGlideTex, botGlideAG = MakeRailGlide(card, glideW, 2, "BOTTOMRIGHT", glideW, -glideSpan, 0.90, 2.60)
+	card.topGlide, card.topGlideTex, card.topGlideAG = topGlide, topGlideTex, topGlideAG
+	card.botGlide, card.botGlideTex, card.botGlideAG = botGlide, botGlideTex, botGlideAG
 
 	if fullLayout then
-		local iconSize = math.min(46, height - 18)
+		local iconSize = math.min(48, height - 18)
 		local iconBox = CreateFrame("Frame", nil, card)
 		iconBox:SetSize(iconSize, iconSize)
-		iconBox:SetPoint("LEFT", 12, 0)
+		iconBox:SetPoint("LEFT", 14, 0)
+		iconBox:SetFrameLevel((card:GetFrameLevel() or 1) + 1)
+
 		local icon = iconBox:CreateTexture(nil, "ARTWORK")
 		icon:SetAllPoints()
 		ns.ZoomIcon(icon)
@@ -1691,16 +1875,42 @@ local function CreateToastCard(parent, width, height, fullLayout)
 		card.icon = icon
 		card.iconBorder = MakeEdgeSet(iconBox, "OVERLAY", 5, px, 0)
 
-		-- Points / Feat of Strength crest pill on the right
+		-- Beat 1c: Crisp square impact flash right on the icon medallion (zero pixelation)
+		local iconFlash = CreateFrame("Frame", nil, iconBox)
+		iconFlash:SetAllPoints()
+		iconFlash:SetFrameLevel((iconBox:GetFrameLevel() or 1) + 2)
+		iconFlash:Hide()
+		local iconFlashTex = iconFlash:CreateTexture(nil, "OVERLAY", nil, 6)
+		iconFlashTex:SetAllPoints()
+		iconFlashTex:SetBlendMode("ADD")
+		local iconFlashAG = iconFlash:CreateAnimationGroup()
+		local ifIn = iconFlashAG:CreateAnimation("Alpha")
+		ifIn:SetOrder(1); ifIn:SetFromAlpha(0.0); ifIn:SetToAlpha(0.90); ifIn:SetDuration(0.08); ifIn:SetSmoothing("OUT")
+		local ifOut = iconFlashAG:CreateAnimation("Alpha")
+		ifOut:SetOrder(2); ifOut:SetFromAlpha(0.90); ifOut:SetToAlpha(0.0); ifOut:SetDuration(0.40); ifOut:SetSmoothing("IN_OUT")
+		iconFlashAG:SetScript("OnFinished", function() iconFlash:Hide() end)
+		card.iconFlash = iconFlash
+		card.iconFlashTex = iconFlashTex
+		card.iconFlashAG = iconFlashAG
+
+		local iconPopAG = iconBox:CreateAnimationGroup()
+		local ipUp = iconPopAG:CreateAnimation("Scale")
+		ipUp:SetOrder(1); ipUp:SetOrigin("CENTER", 0, 0); ipUp:SetScaleFrom(0.82, 0.82); ipUp:SetScaleTo(1.10, 1.10); ipUp:SetDuration(0.14); ipUp:SetSmoothing("OUT")
+		local ipDn = iconPopAG:CreateAnimation("Scale")
+		ipDn:SetOrder(2); ipDn:SetOrigin("CENTER", 0, 0); ipDn:SetScaleFrom(1.10, 1.10); ipDn:SetScaleTo(1.00, 1.00); ipDn:SetDuration(0.14); ipDn:SetSmoothing("IN_OUT")
+		card.iconPopAG = iconPopAG
+
+		-- Gilded Points / Feat of Strength crest medallion on the right
 		local badge = CreateFrame("Frame", nil, card)
-		badge:SetSize(38, 28)
-		badge:SetPoint("RIGHT", -10, 0)
+		badge:SetSize(40, 30)
+		badge:SetPoint("RIGHT", -12, 0)
+		badge:SetFrameLevel((card:GetFrameLevel() or 1) + 1)
 		local bFill = badge:CreateTexture(nil, "BACKGROUND")
 		bFill:SetAllPoints()
 		card.badge = badge
 		card.badgeFill = bFill
 		card.badgeBorders = MakeEdgeSet(badge, "OVERLAY", 5, px, 0)
-		local bText = ns.CreateText(badge, 12, "CENTER")
+		local bText = ns.CreateText(badge, 13, "CENTER")
 		bText:SetPoint("CENTER", 0, 0)
 		card.badgeText = bText
 		local bIcon = badge:CreateTexture(nil, "ARTWORK")
@@ -1708,25 +1918,38 @@ local function CreateToastCard(parent, width, height, fullLayout)
 		bIcon:SetPoint("CENTER", 0, 0)
 		bIcon:Hide()
 		card.badgeIcon = bIcon
+		local badgePopAG = badge:CreateAnimationGroup()
+		local bpUp = badgePopAG:CreateAnimation("Scale")
+		bpUp:SetOrder(1); bpUp:SetStartDelay(0.06); bpUp:SetOrigin("CENTER", 0, 0); bpUp:SetScaleFrom(0.80, 0.80); bpUp:SetScaleTo(1.12, 1.12); bpUp:SetDuration(0.14); bpUp:SetSmoothing("OUT")
+		local bpDn = badgePopAG:CreateAnimation("Scale")
+		bpDn:SetOrder(2); bpDn:SetOrigin("CENTER", 0, 0); bpDn:SetScaleFrom(1.12, 1.12); bpDn:SetScaleTo(1.00, 1.00); bpDn:SetDuration(0.14); bpDn:SetSmoothing("IN_OUT")
+		card.badgePopAG = badgePopAG
 
-		local textLeft = 12 + iconSize + 10
+		local textLeft = 14 + iconSize + 12
 		local kicker = ns.CreateText(card, 10, "LEFT")
 		kicker:SetPoint("TOPLEFT", textLeft, -10)
-		kicker:SetPoint("TOPRIGHT", badge, "TOPLEFT", -8, 0)
+		kicker:SetPoint("TOPRIGHT", badge, "TOPLEFT", -10, 0)
 		kicker:SetWordWrap(false)
 		card.kicker = kicker
 
-		local title = ns.CreateText(card, 14, "LEFT")
-		title:SetPoint("TOPLEFT", kicker, "BOTTOMLEFT", 0, -2)
-		title:SetPoint("TOPRIGHT", badge, "TOPLEFT", -8, 0)
+		local kickerRule = card:CreateTexture(nil, "ARTWORK", nil, 2)
+		kickerRule:SetPoint("TOPLEFT", kicker, "BOTTOMLEFT", 0, -2)
+		kickerRule:SetPoint("TOPRIGHT", badge, "TOPLEFT", -18, 0)
+		kickerRule:SetHeight(1)
+		card.kickerRule = kickerRule
+
+		local title = ns.CreateText(card, 15, "LEFT")
+		title:SetPoint("TOPLEFT", kickerRule, "BOTTOMLEFT", 0, -3)
+		title:SetPoint("TOPRIGHT", badge, "TOPLEFT", -10, 0)
 		title:SetTextColor(1, 1, 1)
+		title:SetShadowOffset(1, -1)
 		title:SetWordWrap(false)
 		card.title = title
 
 		local sub = ns.CreateText(card, 10, "LEFT")
 		sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -2)
-		sub:SetPoint("TOPRIGHT", badge, "TOPLEFT", -8, 0)
-		sub:SetTextColor(0.82, 0.80, 0.74)
+		sub:SetPoint("TOPRIGHT", badge, "TOPLEFT", -10, 0)
+		sub:SetTextColor(0.84, 0.82, 0.76)
 		sub:SetWordWrap(false)
 		card.sub = sub
 	end
@@ -1764,29 +1987,54 @@ end
 local function PlayToastAnim(card, subdued)
 	if not card then return end
 	if card.glowAG then card.glowAG:Stop(); card.glowAG:Play() end
-	if card.expandHolder and card.expandAG then
-		card.expandAG:Stop()
+	if card.flashHolder and card.flashAG then
+		card.flashHolder:Show()
+		card.flashAG:Stop()
+		card.flashAG:Play()
+	end
+	if card.shineAG then
+		card.shineAG:Stop()
+		if card.shine then card.shine:Show() end
+		card.shineAG:Play()
+	end
+	if card.topRailAG then
+		card.topRailAG:Stop()
+		if card.topRail then card.topRail:Show() end
+		card.topRailAG:Play()
+	end
+	if card.botRailAG then
+		card.botRailAG:Stop()
 		if subdued then
-			card.expandHolder:Hide()
+			if card.botRail then card.botRail:Hide() end
 		else
-			card.expandHolder:Show()
-			card.expandAG:Play()
+			if card.botRail then card.botRail:Show() end
+			card.botRailAG:Play()
 		end
 	end
-	if card.shineAG then card.shineAG:Stop() end
-	if card.shineAG2 then card.shineAG2:Stop() end
-	if subdued then
-		if card.shineAG then card.shineAG:Play() end
-	else
-		if card.shineAG2 then card.shineAG2:Play() elseif card.shineAG then card.shineAG:Play() end
-	end
-	if card.sparkleAGs then
-		for i = 1, #card.sparkleAGs do
-			card.sparkleAGs[i]:Stop()
-			if not subdued or i <= 2 then
-				card.sparkleAGs[i]:Play()
-			end
+	if card.iconFlash and card.iconFlashAG then
+		card.iconFlashAG:Stop()
+		if subdued then
+			card.iconFlash:Hide()
+		else
+			card.iconFlash:Show()
+			card.iconFlashAG:Play()
 		end
+	end
+	if card.iconPopAG then
+		card.iconPopAG:Stop()
+		if not subdued then card.iconPopAG:Play() end
+	end
+	if card.badgePopAG then
+		card.badgePopAG:Stop()
+		if not subdued and card.badge and card.badge:IsShown() then card.badgePopAG:Play() end
+	end
+	if card.topGlide and card.topGlideAG then
+		card.topGlideAG:Stop()
+		if subdued then card.topGlide:Hide() else card.topGlide:Show(); card.topGlideAG:Play() end
+	end
+	if card.botGlide and card.botGlideAG then
+		card.botGlideAG:Stop()
+		if subdued then card.botGlide:Hide() else card.botGlide:Show(); card.botGlideAG:Play() end
 	end
 end
 
@@ -1843,7 +2091,6 @@ function SK.SkinAchievementToast(frame, achievementID, alreadyEarned)
 		or TOAST_COLORS.achievement
 	ApplyToastColors(card, accent, false)
 	card:SetScale(ToastScale())
-	if card.expandHolder then card.expandHolder:SetScale(ToastScale()) end
 	card.icon:SetTexture(icon or 236681)
 	ns.ZoomIcon(card.icon)
 	local kickerText = isGuildAch and "GUILD ACHIEVEMENT" or (isFoS and "FEAT OF STRENGTH" or "ACHIEVEMENT EARNED")
@@ -1903,7 +2150,6 @@ function SK.SkinCriteriaToast(frame, achievementID, criteriaString)
 	end
 	ApplyToastColors(card, TOAST_COLORS.criteria, true)
 	card:SetScale(ToastScale())
-	if card.expandHolder then card.expandHolder:SetScale(ToastScale()) end
 	card.icon:SetTexture(icon or 236681)
 	ns.ZoomIcon(card.icon)
 	card.kicker:SetText("ACHIEVEMENT PROGRESS")
@@ -2040,19 +2286,21 @@ end
 local PREVIEW_TOASTS = {
 	achievement = {
 		kicker = "ACHIEVEMENT EARNED",
-		title  = "Keystone Legend: Midnight Season 2",
-		sub    = "Reward: Title 'the Legend' · Complete all dungeons +15",
+		title  = "Accomplished Angler",
+		sub    = "Reward: Title: Salty",
 		badge  = "25",
-		icon   = 236681,
+		achievementID = 1516,
+		icon   = 136245,
 		color  = TOAST_COLORS.achievement,
 		subCol = { 1.00, 0.86, 0.35 },
 		soundID = 12891, -- classic Achievement Earned fanfare
 	},
 	fos = {
 		kicker = "FEAT OF STRENGTH",
-		title  = "Gladiator: Midnight Season 2",
-		sub    = "Reward: Midnight Gladiator's Mount & Title",
+		title  = "Strategist: Midnight Season 2",
+		sub    = "Reward: Title: Strategist & Pennant",
 		badge  = "fosIcon",
+		achievementID = 62950,
 		icon   = 135884,
 		color  = TOAST_COLORS.fos,
 		subCol = { 1.00, 0.72, 0.35 },
@@ -2070,11 +2318,12 @@ local PREVIEW_TOASTS = {
 	},
 	loot = {
 		kicker = "YOU RECEIVED LOOT",
-		title  = "[Void-Touched Signet of the Spire]",
-		sub    = "Myth 6/6 · Ring · Item Level 678",
+		title  = "[Jan'thrazet, the Soul Fang]",
+		sub    = "Myth 8/8 · Dagger · Item Level 341",
 		badge  = nil,
 		subdued = true,
-		icon   = 133345,
+		itemID = 271092,
+		icon   = 135641,
 		color  = TOAST_COLORS.loot,
 		titleCol = { 0.78, 0.40, 1.00 },
 		subCol = { 0.82, 0.80, 0.74 },
@@ -2082,11 +2331,12 @@ local PREVIEW_TOASTS = {
 	},
 	mount = {
 		kicker = "NEW MOUNT COLLECTED",
-		title  = "Astral Voidwing Drake",
+		title  = "Ashes of Al'ar",
 		sub    = "Added to your Warband Mount Collection",
 		badge  = nil,
 		subdued = true,
-		icon   = 132261,
+		itemID = 32458,
+		icon   = [[Interface\Icons\INV_Misc_SummerFest_BrazierOrange]],
 		color  = TOAST_COLORS.collection,
 		titleCol = { 0.65, 0.90, 1.00 },
 		subCol = { 0.82, 0.80, 0.74 },
@@ -2186,6 +2436,23 @@ local function DismissPreviewToast(p)
 	LayoutPreviewToasts()
 end
 
+local function ResolvePreviewIcon(spec)
+	if spec.achievementID and GetAchievementInfo then
+		local ok, _, _, _, _, _, _, _, _, _, icon = pcall(GetAchievementInfo, spec.achievementID)
+		if ok and icon and not issecret(icon) and icon ~= 0 then return icon end
+	end
+	if spec.itemID then
+		if C_Item and C_Item.GetItemIconByID then
+			local ok, icon = pcall(C_Item.GetItemIconByID, spec.itemID)
+			if ok and icon and not issecret(icon) and icon ~= 0 then return icon end
+		elseif GetItemIcon then
+			local ok, icon = pcall(GetItemIcon, spec.itemID)
+			if ok and icon and not issecret(icon) and icon ~= 0 then return icon end
+		end
+	end
+	return spec.icon
+end
+
 function SK.PreviewToast(kind)
 	local spec = PREVIEW_TOASTS[kind or "achievement"] or PREVIEW_TOASTS.achievement
 	local p
@@ -2201,9 +2468,7 @@ function SK.PreviewToast(kind)
 		p:SetScript("OnClick", function(self) DismissPreviewToast(self) end)
 		local ag = p:CreateAnimationGroup()
 		local fadeIn = ag:CreateAnimation("Alpha")
-		fadeIn:SetOrder(1); fadeIn:SetFromAlpha(0); fadeIn:SetToAlpha(1); fadeIn:SetDuration(0.22); fadeIn:SetSmoothing("OUT")
-		local slide = ag:CreateAnimation("Translation")
-		slide:SetOrder(1); slide:SetOffset(0, 10); slide:SetDuration(0.22); slide:SetSmoothing("OUT")
+		fadeIn:SetOrder(1); fadeIn:SetFromAlpha(0); fadeIn:SetToAlpha(1); fadeIn:SetDuration(0.15); fadeIn:SetSmoothing("OUT")
 		p.showAG = ag
 		local outAG = p:CreateAnimationGroup()
 		local fadeOut = outAG:CreateAnimation("Alpha")
@@ -2219,7 +2484,7 @@ function SK.PreviewToast(kind)
 	p:SetAlpha(1)
 	local card = p.card
 	ApplyToastColors(card, spec.color, spec.subdued)
-	card.icon:SetTexture(spec.icon)
+	card.icon:SetTexture(ResolvePreviewIcon(spec))
 	ns.ZoomIcon(card.icon)
 	card.kicker:SetText(spec.kicker)
 	card.title:SetText(spec.title)
@@ -2271,6 +2536,7 @@ local achSummaryStyled = setmetatable({}, { __mode = "k" })
 local achStatRows = setmetatable({}, { __mode = "k" })
 local achCriteriaHooked = false
 local achSummaryHooked = false
+local achScaleHooked = false
 
 local ACH_CARD_COLORS = {
 	incomplete = { 0.38, 0.38, 0.42 }, -- muted slate for unearned
@@ -2282,24 +2548,93 @@ local ACH_HIDE_TEXTURES = {
 	"BottomTsunami1", "TopTsunami1", "GuildCornerL", "GuildCornerR", "RewardBackground",
 }
 
+-- Physical 1-pixel thickness in region's current coordinate space, nudged slightly above 1.0
+-- physical px so thin borders never collapse to 0px at non-1.0 window scales or fractional scroll offsets.
+local function CardPixel(region)
+	local eff = region and region.GetEffectiveScale and region:GetEffectiveScale()
+	local ph
+	if GetPhysicalScreenSize then
+		local _, h = GetPhysicalScreenSize()
+		ph = h
+	end
+	if type(eff) == "number" and eff > 0 and type(ph) == "number" and ph > 0 then
+		return (768 / ph / eff) * 1.08
+	end
+	return (ns.Pixel and region and ns.Pixel(region) or 1) * 1.08
+end
+
+local function ResizeEdgeSet(edges, thickness, target, ins)
+	if not edges then return end
+	local d = ins or 0
+	if target then
+		edges[1]:ClearAllPoints()
+		edges[1]:SetPoint("TOPLEFT", target, "TOPLEFT", d, -d)
+		edges[1]:SetPoint("TOPRIGHT", target, "TOPRIGHT", -d, -d)
+		edges[2]:ClearAllPoints()
+		edges[2]:SetPoint("BOTTOMLEFT", target, "BOTTOMLEFT", d, d)
+		edges[2]:SetPoint("BOTTOMRIGHT", target, "BOTTOMRIGHT", -d, d)
+		edges[3]:ClearAllPoints()
+		edges[3]:SetPoint("TOPLEFT", target, "TOPLEFT", d, -d)
+		edges[3]:SetPoint("BOTTOMLEFT", target, "BOTTOMLEFT", d, d)
+		edges[4]:ClearAllPoints()
+		edges[4]:SetPoint("TOPRIGHT", target, "TOPRIGHT", -d, -d)
+		edges[4]:SetPoint("BOTTOMRIGHT", target, "BOTTOMRIGHT", -d, d)
+	end
+	edges[1]:SetHeight(thickness)
+	edges[2]:SetHeight(thickness)
+	edges[3]:SetWidth(thickness)
+	edges[4]:SetWidth(thickness)
+end
+
 local function MakeEdgeSetAnchored(parent, target, layer, sublevel, thickness, ins)
 	local edges = {}
-	local d = ins or 0
-	for i = 1, 4 do edges[i] = parent:CreateTexture(nil, layer, nil, sublevel) end
-	edges[1]:SetPoint("TOPLEFT", target, "TOPLEFT", d, -d)
-	edges[1]:SetPoint("TOPRIGHT", target, "TOPRIGHT", -d, -d)
-	edges[1]:SetHeight(thickness)
-	edges[2]:SetPoint("BOTTOMLEFT", target, "BOTTOMLEFT", d, d)
-	edges[2]:SetPoint("BOTTOMRIGHT", target, "BOTTOMRIGHT", -d, d)
-	edges[2]:SetHeight(thickness)
-	edges[3]:SetPoint("TOPLEFT", target, "TOPLEFT", d, -d)
-	edges[3]:SetPoint("BOTTOMLEFT", target, "BOTTOMLEFT", d, d)
-	edges[3]:SetWidth(thickness)
-	edges[4]:SetPoint("TOPRIGHT", target, "TOPRIGHT", -d, -d)
-	edges[4]:SetPoint("BOTTOMRIGHT", target, "BOTTOMRIGHT", -d, d)
-	edges[4]:SetWidth(thickness)
+	for i = 1, 4 do
+		local t = parent:CreateTexture(nil, layer, nil, sublevel)
+		if t.SetSnapToPixelGrid then t:SetSnapToPixelGrid(false) end
+		if t.SetTexelSnappingBias then t:SetTexelSnappingBias(0) end
+		edges[i] = t
+	end
+	ResizeEdgeSet(edges, thickness, target, ins)
 	return edges
 end
+
+local function SyncCardBorderScale(btn)
+	local card = achCards[btn]
+	if not card then return end
+	local eff = (btn.GetEffectiveScale and btn:GetEffectiveScale()) or 1
+	if card.lastScale == eff then return end
+	card.lastScale = eff
+	local px = CardPixel(btn)
+	ResizeEdgeSet(card.borders, px, card.bg, 0)
+	if card.iconBorder and btn.Icon and btn.Icon.texture then
+		ResizeEdgeSet(card.iconBorder, px, btn.Icon.texture, -px)
+	end
+	if card.badgeBorders and card.badgeBg then
+		ResizeEdgeSet(card.badgeBorders, px, card.badgeBg, 0)
+	end
+	if card.hlEdges then
+		ResizeEdgeSet(card.hlEdges, px * 2, card.bg, 0)
+	end
+end
+
+local function SyncAchievementBorderScales()
+	for btn in pairs(achCards) do pcall(SyncCardBorderScale, btn) end
+	for bar, info in pairs(achSummaryStyled) do
+		if type(info) == "table" and info.edges then
+			local eff = (bar.GetEffectiveScale and bar:GetEffectiveScale()) or 1
+			if info.lastScale ~= eff then
+				info.lastScale = eff
+				local px = CardPixel(bar)
+				ResizeEdgeSet(info.edges, px, bar, 0)
+				if info.hlEdges then ResizeEdgeSet(info.hlEdges, px, bar, 0) end
+			end
+		end
+	end
+	local af = _G.AchievementFrame
+	if af and af.SUISkin then ns.UpdateBackdrop(af.SUISkin) end
+	if ns.RefreshCloseButtons then ns.RefreshCloseButtons() end
+end
+SK.SyncAchievementBorderScales = SyncAchievementBorderScales
 
 local function AchievementCardAccent(btn)
 	local completed = btn.completed or (btn.isSummary and btn.saturatedStyle ~= nil)
@@ -2319,6 +2654,7 @@ end
 local function PaintAchievementCard(btn)
 	local card = achCards[btn]
 	if not card then return end
+	SyncCardBorderScale(btn)
 	-- Re-hide Blizzard textures that Init / Saturate / Desaturate / Expand re-show or re-alpha
 	for _, k in ipairs(ACH_HIDE_TEXTURES) do Hide(btn[k]) end
 	HideBackdropEdges(btn)
@@ -2434,7 +2770,8 @@ end
 local function StyleAchievementCard(btn)
 	if not btn then return end
 	if not achCards[btn] then
-		local px = ns.Pixel and ns.Pixel(btn) or 1
+		local px = CardPixel(btn)
+		local eff = (btn.GetEffectiveScale and btn:GetEffectiveScale()) or 1
 		-- Draw directly on btn's BACKGROUND/ARTWORK layers so Blizzard's OVERLAY text & child frames stay on top
 		local bg = btn:CreateTexture(nil, "BACKGROUND", nil, -8)
 		bg:SetPoint("TOPLEFT", 2, -2)
@@ -2486,7 +2823,7 @@ local function StyleAchievementCard(btn)
 		achCards[btn] = {
 			bg = bg, sheen = sheen, rewardBar = rewardBar, stripe = stripe, borders = borders,
 			iconBorder = iconBorder, badgeBg = badgeBg, badgeBorders = badgeBorders,
-			hlEdges = hlEdges, hlWash = hlWash,
+			hlEdges = hlEdges, hlWash = hlWash, lastScale = eff,
 		}
 
 		for _, method in ipairs({ "Init", "Saturate", "Desaturate", "Expand", "Collapse" }) do
@@ -2556,14 +2893,14 @@ local function SkinSummaryBar(bar, isTotal)
 	if bar.SetStatusBarTexture then bar:SetStatusBarTexture(ns.TEXTURE) end
 	if bar.SetStatusBarColor then
 		if isTotal then
-			bar:SetStatusBarColor(0.86, 0.66, 0.16, 0.90)
+			bar:SetStatusBarColor(0.58, 0.43, 0.11, 0.90)
 		else
-			bar:SetStatusBarColor(0.24, 0.68, 0.34, 0.88)
+			bar:SetStatusBarColor(0.14, 0.44, 0.22, 0.88)
 		end
 	end
 	if not achSummaryStyled[bar] then
-		achSummaryStyled[bar] = true
-		local px = ns.Pixel and ns.Pixel(bar) or 1
+		local px = CardPixel(bar)
+		local eff = (bar.GetEffectiveScale and bar:GetEffectiveScale()) or 1
 		local track = bar:CreateTexture(nil, "BACKGROUND", nil, -8)
 		track:SetAllPoints()
 		local bgCol = Color()
@@ -2576,15 +2913,17 @@ local function SkinSummaryBar(bar, isTotal)
 				edges[i]:SetColorTexture(0.32, 0.30, 0.28, 0.90)
 			end
 		end
+		local hlEdges
 		local hl = name and _G[name .. "ButtonHighlight"]
 		if hl then
 			for _, s in ipairs({ "Left", "Right", "Middle" }) do Hide(_G[name .. "ButtonHighlight" .. s]) end
 			local wash = hl:CreateTexture(nil, "BACKGROUND", nil, -1)
 			wash:SetAllPoints()
 			wash:SetColorTexture(1.00, 0.80, 0.22, 0.12)
-			local hlEdges = MakeEdgeSetAnchored(hl, bar, "OVERLAY", 3, px, 0)
+			hlEdges = MakeEdgeSetAnchored(hl, bar, "OVERLAY", 3, px, 0)
 			for i = 1, 4 do hlEdges[i]:SetColorTexture(1.00, 0.80, 0.22, 0.85) end
 		end
+		achSummaryStyled[bar] = { edges = edges, hlEdges = hlEdges, lastScale = eff }
 	end
 	local label = bar.Label or (name and _G[name .. "Title"])
 	if label then
@@ -2771,6 +3110,12 @@ SkinAchievementCards = function()
 			pcall(FixAchievementCriteriaColors, objectivesFrame)
 		end)
 	end
+	if not achScaleHooked and _G.AchievementFrame and _G.AchievementFrame.SetScale then
+		achScaleHooked = true
+		hooksecurefunc(_G.AchievementFrame, "SetScale", function()
+			pcall(SyncAchievementBorderScales)
+		end)
+	end
 	pcall(SkinAchievementSummary)
 	pcall(SkinAchievementStats)
 end
@@ -2890,6 +3235,7 @@ function SK:Refresh()
 	end
 	SK.ApplyToastAnchor()
 	SkinOverlayCastbar()
+	if ns.RefreshCloseButtons then ns.RefreshCloseButtons() end
 end
 
 ns:RegisterModule("Skins", SK)

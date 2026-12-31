@@ -108,6 +108,9 @@ function UF.SyncPowerBar(f)
 		f:SetSize(c.width, totalH)
 		f.Health:SetHeight(c.height)
 		ns.UpdateBackdrop(f)
+		if f.PortraitFrame and f.portraitCfg and f.portraitCfg.portraitShape ~= "round" and UF.PortraitEnabled(f.unit, f.portraitCfg) then
+			f.PortraitFrame:SetWidth(totalH)
+		end
 		if f.DispelBorder then ns.ResizeDispelTint(f.DispelBorder, c.width, totalH) end
 	end)
 end
@@ -297,6 +300,278 @@ function UF.UpdateOOC(f)
 	ns.UpdateOOCIcon(f.OOCIcon, f.unit, true, enemyOnly, false)
 end
 
+-- Unit portraits (player, target, focus, pet, party):
+-- supports round/square shape, optional border, and 2D flat or 3D animated PlayerModel.
+local PORTRAIT_GOLD   = { 0.84, 0.68, 0.30 }
+local PORTRAIT_FLAT   = { 0.28, 0.26, 0.24 }
+local PORTRAIT_ELITE  = { 1.00, 0.84, 0.24 }
+local PORTRAIT_RARE   = { 0.82, 0.88, 0.96 }
+local PORTRAIT_DEAD   = { 0.45, 0.45, 0.48 }
+
+local function PortraitSupported(unit)
+	if not unit then return false end
+	return unit == "player" or unit == "target" or unit == "focus" or unit == "pet" or unit:match("^party%d+$") ~= nil
+end
+
+function UF.PortraitEnabled(unit, cfg)
+	if not (cfg and PortraitSupported(unit)) then return false end
+	if cfg.portrait == true then return true end
+	if cfg.portrait == false then return false end
+	return unit == "player" or unit == "target" or unit == "pet" or unit:match("^party%d+$") ~= nil
+end
+
+function UF.PortraitSide(unit, cfg)
+	if cfg and (cfg.portraitSide == "LEFT" or cfg.portraitSide == "RIGHT") then
+		return cfg.portraitSide
+	end
+	return unit == "target" and "RIGHT" or "LEFT"
+end
+
+function UF.PortraitWidth(f, cfg)
+	if not (f and cfg and UF.PortraitEnabled(f.unit, cfg)) then return 0 end
+	local h = (f.GetHeight and f:GetHeight()) or cfg.height or 30
+	if ns.issecret(h) or type(h) ~= "number" or h <= 0 then h = cfg.height or 30 end
+	local px = ns.Pixel and ns.Pixel(f) or 1
+	if cfg.portraitShape ~= "round" then
+		return h + px * 2
+	end
+	local psz = math.max(32, math.min(54, math.floor(h + 12)))
+	return math.max(0, psz - 6)
+end
+
+local function EnsurePortrait(f)
+	if f.PortraitFrame then return f.PortraitFrame end
+	local pf = CreateFrame("Frame", nil, f)
+	pf:SetFrameLevel((f.TextLayer and f.TextLayer:GetFrameLevel() or (f:GetFrameLevel() or 1)) + 2)
+	local roundBg = pf:CreateTexture(nil, "BACKGROUND", nil, -6)
+	roundBg:SetAllPoints()
+	roundBg:SetTexture(ns.MEDIA.dot, "CLAMP", "CLAMP", "TRILINEAR")
+	roundBg:SetVertexColor(0.08, 0.07, 0.10, 0.96)
+	local sqBg = pf:CreateTexture(nil, "BACKGROUND", nil, -6)
+	sqBg:SetAllPoints()
+	sqBg:SetColorTexture(0.08, 0.07, 0.10, 0.96)
+	sqBg:Hide()
+	local tex = pf:CreateTexture(nil, "ARTWORK", nil, 1)
+	tex:SetPoint("TOPLEFT", 3, -3)
+	tex:SetPoint("BOTTOMRIGHT", -3, 3)
+	local mask = pf:CreateMaskTexture()
+	mask:SetTexture([[Interface\CharacterFrame\TempPortraitAlphaMask]], "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+	mask:SetAllPoints(tex)
+	tex:AddMaskTexture(mask)
+	local gloss = pf:CreateTexture(nil, "ARTWORK", nil, 2)
+	gloss:SetPoint("TOPLEFT", tex, "TOPLEFT")
+	gloss:SetPoint("TOPRIGHT", tex, "TOPRIGHT")
+	gloss:SetPoint("BOTTOMLEFT", tex, "LEFT")
+	gloss:SetPoint("BOTTOMRIGHT", tex, "RIGHT")
+	gloss:SetBlendMode("ADD")
+	if gloss.SetGradient and CreateColor then
+		gloss:SetColorTexture(1, 1, 1, 1)
+		gloss:SetGradient("VERTICAL", CreateColor(1, 1, 1, 0), CreateColor(1, 1, 1, 0.16))
+	else
+		gloss:SetColorTexture(1, 1, 1, 0.08)
+	end
+	gloss:AddMaskTexture(mask)
+	local ring = pf:CreateTexture(nil, "OVERLAY", nil, 4)
+	ring:SetAllPoints()
+	ring:SetTexture(ns.MEDIA.ringThin, "CLAMP", "CLAMP", "TRILINEAR")
+	ring:SetVertexColor(PORTRAIT_GOLD[1], PORTRAIT_GOLD[2], PORTRAIT_GOLD[3], 1)
+	local sqEdges = {}
+	for i = 1, 4 do
+		local e = pf:CreateTexture(nil, "OVERLAY", nil, 4)
+		e:SetColorTexture(0, 0, 0, 1)
+		e:Hide()
+		sqEdges[i] = e
+	end
+	pf.roundBg, pf.sqBg, pf.tex, pf.mask, pf.gloss, pf.ring, pf.sqEdges = roundBg, sqBg, tex, mask, gloss, ring, sqEdges
+	pf.masked = true
+	f.PortraitFrame = pf
+	return pf
+end
+
+local function ModelHas3D(m)
+	if not m then return false end
+	if m.GetModelFileID then
+		local ok, fid = pcall(m.GetModelFileID, m)
+		if ok and not ns.issecret(fid) and type(fid) == "number" and fid > 0 then return true end
+	end
+	if m.GetDisplayInfo then
+		local ok, did = pcall(m.GetDisplayInfo, m)
+		if ok and not ns.issecret(did) and type(did) == "number" and did > 0 then return true end
+	end
+	return false
+end
+
+local function FramePortraitModel(m)
+	if m.SetCamDistanceScale then pcall(m.SetCamDistanceScale, m, 1) end
+	if m.SetPosition then pcall(m.SetPosition, m, 0, 0, 0) end
+	if m.SetRotation then pcall(m.SetRotation, m, 0) end
+	-- SetPortraitZoom(1) without SetCamera(0): SetCamera(0) points props/dummies without a portrait camera off-frame
+	if m.SetPortraitZoom then pcall(m.SetPortraitZoom, m, 1) end
+end
+
+local function EnsurePortraitModel(pf)
+	if pf.model then return pf.model end
+	local ok, m = pcall(CreateFrame, "PlayerModel", nil, pf)
+	if not (ok and m) then return nil end
+	m:SetFrameLevel((pf:GetFrameLevel() or 1) + 1)
+	-- Ring/square border stays on a tiny child overlay above the 3D viewport
+	local ov = CreateFrame("Frame", nil, pf)
+	ov:SetAllPoints()
+	ov:SetFrameLevel((m:GetFrameLevel() or 1) + 1)
+	pf.ring:SetParent(ov)
+	for i = 1, 4 do pf.sqEdges[i]:SetParent(ov) end
+	m:SetScript("OnModelLoaded", function(self)
+		if pf.want3D and self:IsShown() and ModelHas3D(self) then
+			FramePortraitModel(self)
+			self:SetAlpha(1)
+			pf.tex:Hide()
+			pf.gloss:Hide()
+		end
+	end)
+	pf.borderOverlay = ov
+	pf.model = m
+	return m
+end
+
+function UF.UpdatePortrait(f, force)
+	local pf = f and f.PortraitFrame
+	if not pf then return end
+	local cfg = f.portraitCfg or (ns.db and ns.db.units and ns.db.units[f.unit])
+	if not UF.PortraitEnabled(f.unit, cfg) then
+		pf.want3D = false
+		pf.lastModelUnit = nil
+		pf.lastModelGUID = nil
+		pf:Hide()
+		if pf.model then pf.model:Hide() end
+		return
+	end
+	pf:Show()
+	local isRound = (cfg.portraitShape == "round")
+	local showBorder = (cfg.portraitBorder ~= false)
+	local want3D = (cfg.portraitStyle == "animated")
+	pf.want3D = want3D
+	local th = ns.Theme and ns.Theme() or nil
+	local isCurvedTheme = th and th.borderStyle == "curved"
+	local px = ns.Pixel and ns.Pixel(pf) or 1
+
+	-- Only re-anchor texture & border edges when shape, border, or pixel scale actually changed
+	if pf.lastRound ~= isRound or pf.lastBorder ~= showBorder or pf.lastPx ~= px then
+		pf.lastRound, pf.lastBorder, pf.lastPx = isRound, showBorder, px
+		local ins = (isRound and showBorder) and 3 or 0
+		pf.tex:ClearAllPoints()
+		pf.tex:SetPoint("TOPLEFT", ins, -ins)
+		pf.tex:SetPoint("BOTTOMRIGHT", -ins, ins)
+		pf.roundBg:SetShown(isRound)
+		pf.sqBg:SetShown(not isRound)
+		if isRound then
+			if not pf.masked and pf.tex.AddMaskTexture then
+				pf.tex:AddMaskTexture(pf.mask)
+				pf.gloss:AddMaskTexture(pf.mask)
+				pf.masked = true
+			end
+			pf.tex:SetTexCoord(0, 1, 0, 1)
+		else
+			if pf.masked and pf.tex.RemoveMaskTexture then
+				pf.tex:RemoveMaskTexture(pf.mask)
+				pf.gloss:RemoveMaskTexture(pf.mask)
+				pf.masked = false
+			end
+			pf.tex:SetTexCoord(0.14, 0.86, 0.14, 0.86)
+		end
+		local e = pf.sqEdges
+		local showSq = showBorder and not isRound
+		for i = 1, 4 do e[i]:SetShown(showSq) end
+		if showSq then
+			e[1]:ClearAllPoints(); e[1]:SetPoint("BOTTOMLEFT", pf, "TOPLEFT", -px, 0); e[1]:SetPoint("BOTTOMRIGHT", pf, "TOPRIGHT", px, 0); e[1]:SetHeight(px)
+			e[2]:ClearAllPoints(); e[2]:SetPoint("TOPLEFT", pf, "BOTTOMLEFT", -px, 0); e[2]:SetPoint("TOPRIGHT", pf, "BOTTOMRIGHT", px, 0); e[2]:SetHeight(px)
+			e[3]:ClearAllPoints(); e[3]:SetPoint("TOPRIGHT", pf, "TOPLEFT", 0, 0); e[3]:SetPoint("BOTTOMRIGHT", pf, "BOTTOMLEFT", 0, 0); e[3]:SetWidth(px)
+			e[4]:ClearAllPoints(); e[4]:SetPoint("TOPLEFT", pf, "TOPRIGHT", 0, 0); e[4]:SetPoint("BOTTOMLEFT", pf, "BOTTOMRIGHT", 0, 0); e[4]:SetWidth(px)
+		end
+	end
+
+	-- Resolve border color (theme gold/black, elite/rare/dead overrides)
+	local col = isCurvedTheme and PORTRAIT_GOLD or { 0, 0, 0 }
+	local dead = UnitIsDeadOrGhost(f.unit)
+	local isDead = (not ns.issecret(dead) and dead) and true or false
+	if isDead then
+		col = PORTRAIT_DEAD
+	elseif f.unit == "target" or f.unit == "focus" then
+		local c = UnitClassification(f.unit)
+		if not ns.issecret(c) and c ~= nil then
+			if c == "elite" or c == "worldboss" then col = PORTRAIT_ELITE
+			elseif c == "rareelite" or c == "rare" then col = PORTRAIT_RARE end
+		end
+	end
+	pf.ring:SetShown(showBorder and isRound)
+	if showBorder and isRound then
+		local rc = (not isCurvedTheme and not isDead and col[1] == 0) and PORTRAIT_FLAT or col
+		pf.ring:SetVertexColor(rc[1], rc[2], rc[3], 1)
+	elseif showBorder and not isRound then
+		local e = pf.sqEdges
+		for i = 1, 4 do e[i]:SetColorTexture(col[1], col[2], col[3], 1) end
+	end
+
+	-- Always populate 2D portrait as an instant zero-blank fallback whenever 3D isn't available
+	local unit = f.preview and "player" or f.unit
+	if SetPortraitTexture and unit then
+		pcall(SetPortraitTexture, pf.tex, unit)
+	end
+	if pf.tex.SetDesaturated then pf.tex:SetDesaturated(isDead) end
+
+	local connected = not UnitIsConnected or UnitIsConnected(unit)
+	local vis = unit and UnitExists(unit) and (ns.issecret(connected) or connected) and (not UnitIsVisible or UnitIsVisible(unit))
+	local ready3D = false
+	if want3D and not ns.issecret(vis) and vis then
+		local m = EnsurePortraitModel(pf)
+		if m and m.SetUnit then
+			local mIns = isRound and (showBorder and 5 or 3) or 0
+			if pf.lastModelIns ~= mIns then
+				pf.lastModelIns = mIns
+				m:ClearAllPoints()
+				m:SetPoint("TOPLEFT", mIns, -mIns)
+				m:SetPoint("BOTTOMRIGHT", -mIns, mIns)
+			end
+			local guid = UnitGUID and UnitGUID(unit)
+			if ns.issecret(guid) then guid = nil end
+			local sameUnit = (not force) and pf.lastModelUnit == unit and (guid ~= nil and pf.lastModelGUID == guid) and m:IsShown()
+			if sameUnit and ModelHas3D(m) then
+				m:SetAlpha(1)
+				ready3D = true
+			else
+				pf.lastModelUnit = unit
+				pf.lastModelGUID = guid
+				if m.ClearModel then pcall(m.ClearModel, m) end
+				local ok = pcall(m.SetUnit, m, unit)
+				if ok then
+					FramePortraitModel(m)
+					if ModelHas3D(m) then
+						m:SetAlpha(1)
+						m:Show()
+						ready3D = true
+					else
+						-- Keep 2D visible unless/until OnModelLoaded confirms a real 3D model exists
+						m:SetAlpha(0)
+						m:Show()
+					end
+				else
+					m:Hide()
+				end
+			end
+		end
+	elseif pf.model then
+		pf.lastModelUnit = nil
+		pf.lastModelGUID = nil
+		pf.model:Hide()
+	end
+	if ready3D then
+		pf.tex:Hide()
+		pf.gloss:Hide()
+	else
+		pf.tex:Show()
+		pf.gloss:SetShown(isCurvedTheme and true or false)
+	end
+end
+
 -- Elite / boss star (target and focus): gold for elite and bosses, silver for rares.
 local STAR_GOLD, STAR_SILVER = { 1.00, 0.82, 0.20 }, { 0.80, 0.84, 0.90 }
 function UF.UpdateElite(f)
@@ -364,6 +639,7 @@ function UF.UpdateAll(f)
 	UF.UpdateLeader(f)
 	UF.UpdateMarker(f)
 	UF.UpdateOOC(f)
+	UF.UpdatePortrait(f)
 	if f.PostUpdate then f:PostUpdate() end
 	if f.Auras then ns.SetAuraUnit(f.Auras, f.unit) end
 	if f.CCIcon then ns.SetAuraUnit(f.CCIcon, f.unit) end
@@ -397,6 +673,7 @@ local function OnEvent(f, event, unit)
 			if ns.issecret(dead) or (dead and true or false) ~= f.wasDead then
 				UF.UpdateHealthColor(f)
 				UF.UpdateOOC(f)
+				if not ns.issecret(dead) then UF.UpdatePortrait(f) end
 			end
 		end
 	elseif event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" or event == "UNIT_MAXPOWER" or event == "UNIT_DISPLAYPOWER" or event == "UPDATE_SHAPESHIFT_FORM" or event == "PLAYER_SPECIALIZATION_CHANGED" then
@@ -414,6 +691,9 @@ local function OnEvent(f, event, unit)
 		UF.UpdateLeader(f)
 	elseif event == "UNIT_CLASSIFICATION_CHANGED" then
 		UF.UpdateElite(f)
+		UF.UpdatePortrait(f)
+	elseif event == "UNIT_PORTRAIT_UPDATE" then
+		UF.UpdatePortrait(f, true)
 	elseif event == "UNIT_CONNECTION" or event == "UNIT_FACTION" or event == "UNIT_FLAGS" then
 		UF.UpdateHealthColor(f)
 		UF.UpdateHealth(f)
@@ -453,6 +733,7 @@ function UF.RegisterUnitEvents(f)
 	if u == "target" then f:RegisterEvent("PLAYER_TARGET_CHANGED") end
 	if u == "focus" then f:RegisterEvent("PLAYER_FOCUS_CHANGED") end
 	if u == "target" or u == "focus" then f:RegisterUnitEvent("UNIT_CLASSIFICATION_CHANGED", u) end
+	if PortraitSupported(u) then f:RegisterUnitEvent("UNIT_PORTRAIT_UPDATE", u) end
 	if u == "pet" then f:RegisterUnitEvent("UNIT_PET", "player") end
 end
 
@@ -658,6 +939,39 @@ function UF.Layout(f, cfg)
 		f.Elite:ClearAllPoints()
 		f.Elite:SetPoint("CENTER", f, cfg.eliteCorner or "TOPLEFT", 0, 0) -- centered on the chosen corner
 		if f.preview == nil and UnitExists(f.unit) then UF.UpdateElite(f) end
+	end
+	f.portraitCfg = cfg
+	if UF.PortraitEnabled(f.unit, cfg) then
+		local pf = EnsurePortrait(f)
+		local totalH = h + (showPower and (ph + px) or 0)
+		local isRound = (cfg.portraitShape == "round")
+		local side = UF.PortraitSide(f.unit, cfg)
+		pf:ClearAllPoints()
+		if isRound then
+			local psz = math.max(32, math.min(54, math.floor(totalH + 12)))
+			pf:SetSize(psz, psz)
+			if side == "RIGHT" then
+				pf:SetPoint("LEFT", f, "RIGHT", -6, 0)
+			else
+				pf:SetPoint("RIGHT", f, "LEFT", 6, 0)
+			end
+		else
+			-- Square portrait matches exact unit frame bar height (TOP to BOTTOM flush, outer border matches frame border)
+			local gap = (cfg.portraitBorder ~= false) and (px * 2) or px
+			pf:SetWidth(totalH)
+			if side == "RIGHT" then
+				pf:SetPoint("TOPLEFT", f, "TOPRIGHT", gap, 0)
+				pf:SetPoint("BOTTOMLEFT", f, "BOTTOMRIGHT", gap, 0)
+			else
+				pf:SetPoint("TOPRIGHT", f, "TOPLEFT", -gap, 0)
+				pf:SetPoint("BOTTOMRIGHT", f, "BOTTOMLEFT", -gap, 0)
+			end
+		end
+		UF.UpdatePortrait(f)
+	elseif f.PortraitFrame then
+		f.PortraitFrame.want3D = false
+		f.PortraitFrame:Hide()
+		if f.PortraitFrame.model then f.PortraitFrame.model:Hide() end
 	end
 end
 

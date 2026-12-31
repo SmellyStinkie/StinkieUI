@@ -557,7 +557,7 @@ end
 local previewData = {
 	{ name = "Stinkie", class = "WARLOCK", icon = [[Interface\Icons\ClassIcon_Warlock]], hp = 0.82, dots = 1, healer = false },
 	{ name = "Pinkie", class = "PRIEST", icon = [[Interface\Icons\ClassIcon_Priest]], hp = 0.55, dots = 0, healer = true },
-	{ name = "Minkie", class = "HUNTER", icon = [[Interface\Icons\ClassIcon_Hunter]], hp = 0.31, dots = 2, healer = false, status = "FEIGN" },
+	{ name = "Hunkie", class = "HUNTER", icon = [[Interface\Icons\ClassIcon_Hunter]], hp = 0.31, dots = 2, healer = false, status = "FEIGN" },
 }
 local previewDR = { [[Interface\Icons\Ability_Rogue_KidneyShot]], [[Interface\Icons\Spell_Shadow_Possession]], [[Interface\Icons\Spell_Nature_Polymorph]] }
 

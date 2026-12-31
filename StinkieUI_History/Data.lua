@@ -22,6 +22,63 @@ local PVE_SEASONS = {
 	[16] = "Midnight S1", [17] = "Midnight S2", [18] = "Midnight S3", [19] = "Midnight S4",
 }
 
+-- Midnight Season 2 (PvE season 17) Mythic+ dungeon rotation (normalized lowercase names),
+-- combined with live C_ChallengeMode.GetMapTable() lookup so Current Season always includes
+-- all 8 dungeons in the active rotation even if a run was saved without a season ID.
+local MPLUS_S17_ROTATION = {
+	["the blinding vale"] = true,
+	["temple of sethraliss"] = true,
+	["voidscar arena"] = true,
+	["kings' rest"] = true,
+	["ruby life pools"] = true,
+	["murder row"] = true,
+	["den of nalorakk"] = true,
+	["altar of fangs"] = true,
+}
+D.MPLUS_S17_ROTATION = MPLUS_S17_ROTATION
+
+local function NormDungeonName(name)
+	if type(name) ~= "string" then return nil end
+	return name:gsub("\226\128\153", "'"):gsub("^%s+", ""):gsub("%s+$", ""):lower()
+end
+
+local liveMPlusIDs, liveMPlusNames
+function D.ResetMPlusRotationCache()
+	liveMPlusIDs, liveMPlusNames = nil, nil
+end
+
+local function LiveMPlusRotation()
+	if liveMPlusIDs then return liveMPlusIDs, liveMPlusNames end
+	local ids, names = {}, {}
+	if C_ChallengeMode and C_ChallengeMode.GetMapTable then
+		local ok, tbl = pcall(C_ChallengeMode.GetMapTable)
+		if ok and type(tbl) == "table" and #tbl > 0 then
+			for _, id in ipairs(tbl) do
+				ids[id] = true
+				if C_ChallengeMode.GetMapUIInfo then
+					local nOk, nm = pcall(C_ChallengeMode.GetMapUIInfo, id)
+					local k = nOk and NormDungeonName(nm) or nil
+					if k and k ~= "" then names[k] = true end
+				end
+			end
+			liveMPlusIDs, liveMPlusNames = ids, names
+			return ids, names
+		end
+	end
+	return ids, names
+end
+
+function D.IsInCurrentMPlusRotation(s)
+	if not s then return false end
+	local ids, names = LiveMPlusRotation()
+	if s.mapID and ids[s.mapID] then return true end
+	local k = NormDungeonName(s.map)
+	if not k or k == "" then return false end
+	if names[k] then return true end
+	if MPLUS_S17_ROTATION[k] then return true end
+	return false
+end
+
 function D.SeasonName(id, mode)
 	local n = tonumber(id)
 	if not n then return tostring(id or "") end
@@ -446,7 +503,15 @@ function D.Match(s, f)
 	if f.role and s.role ~= f.role then return false end
 	if f.spec and s.spec ~= f.spec then return false end
 	if f.map and s.map ~= f.map then return false end
-	if f.season and s.season ~= f.season then return false end
+	if f.season then
+		local okSeason = (s.season == f.season)
+		if not okSeason and f.seasonIsCurrent and (s.mode or D.ModeOf(s.bracket)) == "mplus" and D.IsInCurrentMPlusRotation(s) then
+			if s.season == nil or s.season == 0 or (f.currentSeasonMinT and (s.t or 0) >= f.currentSeasonMinT) then
+				okSeason = true
+			end
+		end
+		if not okSeason then return false end
+	end
 	if f.since and s.t < f.since then return false end
 	if f.tMin and s.t < f.tMin then return false end
 	if f.tMax and s.t > f.tMax then return false end
@@ -702,6 +767,78 @@ function D.RatingPoints(list)
 		end
 	end
 	return out
+end
+
+-- Picks the single highest-rated (character, spec[, bracket]) series from oldest-first points so
+-- rating / MMR / M+ score trend lines show one clean progression instead of zigzagging across alts,
+-- off-specs, and brackets. Prefers groups with 2+ points so a one-off game never blanks the chart.
+function D.TopRatingSeries(points, opts)
+	opts = opts or {}
+	local field = opts.field or "rating" -- "rating" | "mmr" | "both" | "score"
+	local byBracket = opts.byBracket and true or false
+	local groups, order = {}, {}
+	for _, pt in ipairs(points or {}) do
+		local keep
+		if field == "score" then
+			keep = pt.score and pt.score > 0
+		elseif field == "mmr" then
+			keep = pt.mmr and pt.mmr > 0
+		elseif field == "both" then
+			keep = (pt.rating and pt.rating > 0) or (pt.mmr and pt.mmr > 0)
+		else
+			keep = pt.rating ~= nil
+		end
+		if keep then
+			local s = pt.summary or {}
+			local ch = s.char or ""
+			local sp = s.spec or 0
+			local br = byBracket and (s.bracket or pt.bracket or "") or ""
+			local k = ch .. "\0" .. tostring(sp) .. "\0" .. br
+			local g = groups[k]
+			if not g then
+				g = { pts = {}, char = s.char, spec = s.spec, bracket = byBracket and (s.bracket or pt.bracket) or nil, peak = -math.huge, tie = -math.huge, lastT = 0 }
+				groups[k] = g
+				order[#order + 1] = g
+			end
+			g.pts[#g.pts + 1] = pt
+			local primary, secondary
+			if field == "score" then
+				primary, secondary = pt.score or 0, 0
+			elseif field == "mmr" then
+				primary, secondary = pt.mmr or 0, pt.rating or 0
+			else
+				-- Rank Rating & Both by peak rating first (falling back to MMR) so switching
+				-- between Rating / MMR / Both stays anchored to the same top spec + character.
+				primary = pt.rating or pt.mmr or 0
+				secondary = pt.mmr or 0
+			end
+			if primary > g.peak then g.peak = primary end
+			if secondary > g.tie then g.tie = secondary end
+			if (pt.t or 0) > g.lastT then g.lastT = pt.t or 0 end
+		end
+	end
+	if #order == 0 then return {}, nil end
+	local function pick(minCount)
+		local best
+		for _, g in ipairs(order) do
+			if #g.pts >= minCount then
+				if not best
+					or g.peak > best.peak
+					or (g.peak == best.peak and g.tie > best.tie)
+					or (g.peak == best.peak and g.tie == best.tie and #g.pts > #best.pts)
+					or (g.peak == best.peak and g.tie == best.tie and #g.pts == #best.pts and g.lastT > best.lastT) then
+					best = g
+				end
+			end
+		end
+		return best
+	end
+	local best = pick(2) or pick(1)
+	if not best then return {}, nil end
+	return best.pts, {
+		char = best.char, spec = best.spec, bracket = best.bracket,
+		peak = best.peak, multi = (#order > 1),
+	}
 end
 
 -- Sliding-window win rate over oldest-first matches (default 10-game window).

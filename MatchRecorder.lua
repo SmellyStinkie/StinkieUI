@@ -1420,10 +1420,25 @@ end
 local pve = { mplus = nil, raid = nil }
 R.pve = pve
 
+local function CurrentPvESeason()
+	if C_MythicPlus then
+		if C_MythicPlus.GetCurrentUIDisplaySeason then
+			local ok, s = pcall(C_MythicPlus.GetCurrentUIDisplaySeason)
+			if ok and readable(s) and type(s) == "number" and s > 0 then return s end
+		end
+		if C_MythicPlus.GetCurrentSeason then
+			local ok, s = pcall(C_MythicPlus.GetCurrentSeason)
+			if ok and readable(s) and type(s) == "number" and s > 0 then return s end
+		end
+	end
+	return nil
+end
+
 function R.OnMPlusStart()
 	if not (cfg().enabled and cfg().mplus) then return end
 	if not (C_ChallengeMode and C_ChallengeMode.IsChallengeModeActive and C_ChallengeMode.IsChallengeModeActive()) then return end
 	if pve.mplus and pve.mplus.active then return end
+	if C_MythicPlus and C_MythicPlus.RequestMapInfo then pcall(C_MythicPlus.RequestMapInfo) end
 	local mapID = C_ChallengeMode.GetActiveChallengeMapID and C_ChallengeMode.GetActiveChallengeMapID()
 	local level, affixes = nil, nil
 	if C_ChallengeMode.GetActiveKeystoneInfo then
@@ -1446,6 +1461,7 @@ function R.OnMPlusStart()
 	pve.mplus = {
 		active = true, startT = GetTime(), mapID = readable(mapID) and mapID or nil,
 		level = level, affixes = affixes, scoreBefore = scoreBefore, dmBefore = dmBefore,
+		season = CurrentPvESeason(),
 	}
 end
 
@@ -1492,11 +1508,7 @@ function R.RecordMPlus(info)
 		local ok, d = pcall(C_ChallengeMode.GetDeathCount)
 		if ok and readable(d) then deathCount = d end
 	end
-	local season
-	if C_MythicPlus and C_MythicPlus.GetCurrentUIDisplaySeason then
-		local ok, s = pcall(C_MythicPlus.GetCurrentUIDisplaySeason)
-		if ok and readable(s) and s > 0 then season = s end
-	end
+	local season = CurrentPvESeason() or st.season
 	local box = Inbox()
 	local mySpec, myHero = CurrentHeroAndSpec(box.heroNames)
 	local players, guidToIdx, meIdx, petToIdx = CapturePvERoster(mySpec)
@@ -1564,11 +1576,7 @@ function R.RecordMPlusAbandoned()
 		local ok, d = pcall(C_ChallengeMode.GetDeathCount)
 		if ok and readable(d) then deathCount = d end
 	end
-	local season
-	if C_MythicPlus and C_MythicPlus.GetCurrentUIDisplaySeason then
-		local ok, s = pcall(C_MythicPlus.GetCurrentUIDisplaySeason)
-		if ok and readable(s) and s > 0 then season = s end
-	end
+	local season = CurrentPvESeason() or st.season
 	local box = Inbox()
 	local mySpec, myHero = CurrentHeroAndSpec(box.heroNames)
 	local players, guidToIdx, meIdx, petToIdx = CapturePvERoster(mySpec)
@@ -1628,7 +1636,7 @@ function R.RecordRaid(encounterID, encounterName, difficultyID, groupSize, succe
 	local m = {
 		t = time(), char = R.MyChar(), bracket = bracket, map = mapName, mapID = (st and st.mapID) or instID,
 		dur = dur, result = killed and "W" or "L",
-		spec = mySpec, hero = myHero, loadout = MyLoadout(),
+		spec = mySpec, hero = myHero, loadout = MyLoadout(), season = CurrentPvESeason(),
 		me = meIdx, team = 0, boss = boss, players = players,
 	}
 	local ST = Enum and Enum.DamageMeterSessionType

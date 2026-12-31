@@ -333,6 +333,15 @@ do
 		tostring(BM.frame._w) .. " " .. tostring(BM.frame._h))
 	check("fake team, markers, cart and bases drawn", BM.shownPins == 18, BM.shownPins)
 	local pins = L.TestPins(10, true)
+	check("Blitz Map test team has expected 8 icons and classes",
+		pins[1].name == "Stinkie" and pins[1].class == "WARLOCK"
+		and pins[2].name == "Dinkie" and pins[2].class == "DRUID"
+		and pins[3].name == "Pinkie" and pins[3].class == "PRIEST" and pins[3].healer == true
+		and pins[4].name == "Pack" and pins[4].class == "WARLOCK"
+		and pins[5].name == "Caste" and pins[5].class == "ROGUE"
+		and pins[6].name == "Vilden" and pins[6].class == "MAGE"
+		and pins[7].name == "Thunda" and pins[7].class == "SHAMAN"
+		and pins[8].name == "Neo" and pins[8].class == "ROGUE")
 	check("test pins stay on the map", (function()
 		for _, p in ipairs(pins) do
 			if p.x < 0 or p.x > 1 or p.y < 0 or p.y > 1 then return false end
@@ -2242,6 +2251,9 @@ local qm = D.Get(#D.Archive().records)
 check("match got its queue time", #D.Archive().records == before + 1 and qm and qm.queue == 83, tostring(qm and qm.queue))
 MOCK.instanceType = "none"
 H.Toggle("matches")
+if StinkieUI_MatchHistory.clearFilters then
+	StinkieUI_MatchHistory.clearFilters:GetScript("OnClick")(StinkieUI_MatchHistory.clearFilters)
+end
 local qcell
 for _, r in ipairs(StinkieUI_MatchHistory.matches and StinkieUI_MatchHistory.matches.rows or {}) do if r.summary and r.summary.queue == 83 then qcell = r.cells[8]._text end end
 check("queue column", qcell == "1:23", tostring(qcell))
@@ -7229,6 +7241,40 @@ do
 	-- Analytics functions: RatingPoints, RollingWinRate, Heatmap, Sessions, Momentum, ShuffleDist, MatchSummaryText
 	local rpts = D.RatingPoints(D.summaries)
 	check("D.RatingPoints returns chronological rated points with peak", #rpts == 5 and rpts[1].t < rpts[#rpts].t)
+
+	-- TopRatingSeries focuses PvP rating/MMR/both & M+ score trends on the single highest (char, spec[, bracket])
+	local mixedPvP = {
+		{ summary = { char = "Main - Area52", spec = 265, bracket = "blitz" }, t = 100, bracket = "blitz", rating = 2900, mmr = 3000 },
+		{ summary = { char = "Alt - Area52", spec = 266, bracket = "shuffle" }, t = 200, bracket = "shuffle", rating = 1600, mmr = 1650 },
+		{ summary = { char = "Main - Area52", spec = 265, bracket = "blitz" }, t = 300, bracket = "blitz", rating = 3200, mmr = 3350 },
+		{ summary = { char = "Main - Area52", spec = 267, bracket = "blitz" }, t = 400, bracket = "blitz", rating = 2100, mmr = 2200 },
+		{ summary = { char = "Main - Area52", spec = 265, bracket = "3v3" }, t = 450, bracket = "3v3", rating = 2400, mmr = 2450 },
+		{ summary = { char = "Alt - Area52", spec = 266, bracket = "shuffle" }, t = 500, bracket = "shuffle", rating = 1750, mmr = 1800 },
+		{ summary = { char = "Main - Area52", spec = 265, bracket = "blitz" }, t = 600, bracket = "blitz", rating = 3413, mmr = 3550 },
+		-- One-off higher peak with only 1 match should not starve a real multi-match series
+		{ summary = { char = "OneOff - Area52", spec = 267, bracket = "blitz" }, t = 700, bracket = "blitz", rating = 3500, mmr = 3600 },
+	}
+	local topR, metaR = D.TopRatingSeries(mixedPvP, { field = "rating", byBracket = true })
+	check("TopRatingSeries PvP rating picks highest multi-match (char, spec, bracket)",
+		#topR == 3 and metaR.char == "Main - Area52" and metaR.spec == 265 and metaR.bracket == "blitz"
+		and topR[1].rating == 2900 and topR[3].rating == 3413 and metaR.multi == true)
+	local topM, metaM = D.TopRatingSeries(mixedPvP, { field = "mmr", byBracket = true })
+	check("TopRatingSeries PvP mmr picks highest multi-match (char, spec, bracket)",
+		#topM == 3 and metaM.char == "Main - Area52" and metaM.spec == 265 and topM[3].mmr == 3550)
+	local topB, metaB = D.TopRatingSeries(mixedPvP, { field = "both", byBracket = true })
+	check("TopRatingSeries PvP both picks highest multi-match (char, spec, bracket)",
+		#topB == 3 and metaB.char == "Main - Area52" and metaB.spec == 265)
+
+	local mixedMPlus = {
+		{ summary = { char = "Main - Area52", spec = 266 }, t = 100, score = 2800 },
+		{ summary = { char = "Alt - Area52", spec = 64 }, t = 200, score = 1400 },
+		{ summary = { char = "Main - Area52", spec = 266 }, t = 300, score = 3150 },
+		{ summary = { char = "Alt - Area52", spec = 64 }, t = 400, score = 1650 },
+		{ summary = { char = "Main - Area52", spec = 266 }, t = 500, score = 3420 },
+	}
+	local topS, metaS = D.TopRatingSeries(mixedMPlus, { field = "score", byBracket = false })
+	check("TopRatingSeries M+ score picks highest (char, spec) without alt zigzags",
+		#topS == 3 and metaS.char == "Main - Area52" and metaS.spec == 266 and topS[1].score == 2800 and topS[3].score == 3420)
 	local rwr = D.RollingWinRate(D.summaries, 3)
 	check("D.RollingWinRate produces rolling window entries", #rwr == 5 and rwr[#rwr].rate >= 0 and rwr[#rwr].rate <= 1)
 	local hm = D.Heatmap(D.summaries)
@@ -7268,6 +7314,7 @@ do
 	det:Hide()
 
 	-- Drill-down from stats -> filtered matches with persistent top activeBar chip visible across tabs
+	if win.clearFilters then win.clearFilters:GetScript("OnClick")(win.clearFilters) end
 	H.DrillDown("teammate", "HealA-Area52", "HealA-Area52")
 	check("H.DrillDown switches to Matches tab, applies drill filter and displays top-bar filter chip",
 		win.matches:IsShown() and win.activeBar and win.activeBar.chips[1]:IsShown()
@@ -7277,6 +7324,9 @@ do
 	win.tabStats:GetScript("OnClick")(win.tabStats)
 	check("Active filter chip stays visible on Match Stats tab and clicking it removes the filter",
 		win.stats:IsShown() and win.activeBar.chips[1]:IsShown())
+	check("Stats KPI card 3 shows CURRENT STREAK without 'Now ' prefix",
+		win.stats.statCards and win.stats.statCards[3].label:GetText() == "CURRENT STREAK"
+		and not tostring(win.stats.statCards[3].value:GetText() or ""):find("^Now "))
 	win.activeBar.chips[1]:GetScript("OnClick")(win.activeBar.chips[1])
 	check("Clicking top-bar filter chip clears that filter immediately", not win.activeBar.chips[1]:IsShown())
 
@@ -10058,20 +10108,30 @@ do
 		check("IsFeatOfStrength detects FoS category 15270 and 0-point fallback",
 			SK.IsFeatOfStrength(9901, 0) == true and SK.IsFeatOfStrength(9902, 10) == false and SK.IsFeatOfStrength(9902, 0) == true)
 
-		-- Preview toasts build and display cleanly for all 6 types (FoS uses crest icon, Loot is subdued)
+		-- Preview toasts build and display cleanly (bright full-card flash + shine sweep, no expand/stars)
 		local p1 = SK.PreviewToast("achievement")
-		check("PreviewToast achievement", p1 and p1.card.kicker:GetText() == "ACHIEVEMENT EARNED" and p1.card.badgeText:GetText() == "25" and p1.card.expandHolder:IsShown())
+		check("PreviewToast achievement", p1 and p1.card.kicker:GetText() == "ACHIEVEMENT EARNED"
+			and p1.card.title:GetText() == "Accomplished Angler"
+			and p1.card.sub:GetText() == "Reward: Title: Salty"
+			and p1.card.badgeText:GetText() == "25" and p1.card.flashHolder:IsShown()
+			and p1.card.expandHolder == nil and p1.card.sparkleAGs == nil)
 		local p2 = SK.PreviewToast("fos")
 		check("PreviewToast fos uses FoS crest icon instead of text",
-			p2 and p2.card.kicker:GetText() == "FEAT OF STRENGTH" and p2.card.badgeIcon:IsShown() and not p2.card.badgeText:IsShown())
+			p2 and p2.card.kicker:GetText() == "FEAT OF STRENGTH"
+			and p2.card.title:GetText() == "Strategist: Midnight Season 2"
+			and p2.card.badgeIcon:IsShown() and not p2.card.badgeText:IsShown())
 		local p3 = SK.PreviewToast("guild")
 		check("PreviewToast guild", p3 and p3.card.kicker:GetText() == "GUILD ACHIEVEMENT")
 		local p4 = SK.PreviewToast("loot")
-		check("PreviewToast loot is subdued (no expanding glow wave)",
-			p4 and p4.card.kicker:GetText() == "YOU RECEIVED LOOT" and not p4.card.expandHolder:IsShown())
+		check("PreviewToast loot has clean subdued flash (no expanding glow)",
+			p4 and p4.card.kicker:GetText() == "YOU RECEIVED LOOT"
+			and p4.card.title:GetText() == "[Jan'thrazet, the Soul Fang]"
+			and p4.card.flashHolder:IsShown() and p4.card.expandHolder == nil)
 		local p5 = SK.PreviewToast("mount")
-		check("PreviewToast mount is subdued like loot",
-			p5 and p5.card.kicker:GetText() == "NEW MOUNT COLLECTED" and not p5.card.expandHolder:IsShown())
+		check("PreviewToast mount has clean subdued flash (no expanding glow)",
+			p5 and p5.card.kicker:GetText() == "NEW MOUNT COLLECTED"
+			and p5.card.title:GetText() == "Ashes of Al'ar"
+			and p5.card.flashHolder:IsShown() and p5.card.expandHolder == nil)
 		for _, p in ipairs({ p1, p2, p3, p4, p5 }) do
 			if p and p:IsShown() and p:GetScript("OnClick") then p:GetScript("OnClick")(p) end
 		end
@@ -10276,12 +10336,12 @@ do
 	rawset(C_NamePlate, "GetNamePlateForUnit", oldGet)
 	UnitLevel, UnitIsPlayer, UnitCanAttack = oldUL, oldUIP, oldUCA
 
-	-- Toast card stops animations and hides expandHolder when hidden
+	-- Toast card stops animations and hides flashHolder & shine when hidden
 	local p = ns.Skins.PreviewToast("achievement")
-	check("Toast preview shows expandHolder on play", p and p.card.expandHolder:IsShown())
+	check("Toast preview shows flashHolder on play", p and p.card.flashHolder:IsShown())
 	p:GetScript("OnClick")(p)
 	p.card:Hide()
-	check("Toast card OnHide hides expandHolder", not p.card.expandHolder:IsShown())
+	check("Toast card OnHide hides flashHolder and shine", not p.card.flashHolder:IsShown() and not p.card.shine:IsShown())
 
 	flushErrors("Perf & bug audit")
 end
@@ -10567,6 +10627,14 @@ do
 
 	-- Test mode preview shows OOCIcon on alternating alive preview rows, hides on dead row & when exited
 	E:ShowPreview(true)
+	local shownBG, hasEinkie = 0, false
+	for _, r in ipairs(E.rows) do
+		if r:IsShown() then
+			shownBG = shownBG + 1
+			if r.entry and r.entry.baseName == "Einkie" then hasEinkie = true end
+		end
+	end
+	check("BG test mode shows 8 names and omits Einkie", shownBG == 8 and not hasEinkie, shownBG)
 	check("BG test mode shows OOCIcon on sample alive preview row", E.rows[1].OOCIcon:IsShown() and not E.rows[2].OOCIcon:IsShown())
 	E:ShowPreview(false)
 	check("BG test mode off hides OOCIcon", not E.rows[1].OOCIcon:IsShown())
@@ -11324,6 +11392,445 @@ do
 	_G.HelpFrame = nil
 
 	flushErrors("Sidebar panes, AddonList, and HelpFrame skin")
+end
+
+-- Achievement card borders stay >=1 physical pixel across window scales (no sub-pixel drop-out)
+do
+	local SK = ns.Skins
+	local origPhys = rawget(_G, "GetPhysicalScreenSize")
+	_G.GetPhysicalScreenSize = function() return 2560, 1440 end
+
+	local cardBtn = MOCK.NewObj("Button", nil, UIParent)
+	local effScale = 1.0
+	cardBtn.GetEffectiveScale = function() return effScale end
+	cardBtn.completed = true
+	cardBtn.id = 99999
+	cardBtn.Label = MOCK.NewObj("FontString", nil, cardBtn)
+	cardBtn.Shield = MOCK.NewObj("Frame", nil, cardBtn)
+	cardBtn.Shield.Points = MOCK.NewObj("FontString", nil, cardBtn.Shield)
+	cardBtn.Shield.Points:SetText("10")
+
+	local snapped, bias
+	local origCreateTex = cardBtn.CreateTexture
+	local capturedBorders = {}
+	cardBtn.CreateTexture = function(self, name, layer, tmpl, sub)
+		local t = origCreateTex(self, name, layer, tmpl, sub)
+		t.SetSnapToPixelGrid = function(_, v) snapped = v end
+		t.SetTexelSnappingBias = function(_, v) bias = v end
+		if layer == "ARTWORK" and sub == 2 then capturedBorders[#capturedBorders + 1] = t end
+		return t
+	end
+
+	SK.StyleAchievementCard(cardBtn)
+	local hAt1 = capturedBorders[2] and capturedBorders[2]:GetHeight() or 0
+	effScale = 0.75
+	SK.SyncAchievementBorderScales()
+	local hAt075 = capturedBorders[2] and capturedBorders[2]:GetHeight() or 0
+
+	check("Achievement card borders disable pixel grid snapping to avoid sub-pixel drop-out",
+		snapped == false and bias == 0)
+	check("Achievement card bottom border grows in UI units when scaled down to stay >1 physical px",
+		hAt1 > 0 and hAt075 > hAt1 * 1.25 and (hAt075 * 0.75 * 1440 / 768) > 1.0)
+
+	_G.GetPhysicalScreenSize = origPhys
+	flushErrors("Achievement card border scaling")
+end
+
+-- Flat Stinkie close buttons across skinned windows (Options, Character, Bags, WorldMap, etc.)
+do
+	local SK = ns.Skins
+
+	-- SettingsPanel uses ClosePanelButton for the top-right X (leaves bottom-right CloseButton text button intact)
+	local sp = MOCK.NewObj("Frame", "SettingsPanel", UIParent)
+	sp.Bg = MOCK.NewObj("Frame", nil, sp)
+	sp.NineSlice = MOCK.NewObj("Frame", nil, sp)
+	sp.ClosePanelButton = MOCK.NewObj("Button", nil, sp)
+	local spXNorm = MOCK.NewObj("Texture", nil, sp.ClosePanelButton)
+	sp.ClosePanelButton.GetNormalTexture = function() return spXNorm end
+	sp.CloseButton = MOCK.NewObj("Button", nil, sp)
+	sp.CloseButton.Left = MOCK.NewObj("Texture", nil, sp.CloseButton)
+	_G.SettingsPanel = sp
+	local spDef
+	for _, d in ipairs(SK.WINDOWS) do if d.frame == "SettingsPanel" then spDef = d end end
+	SK.SkinWindow(spDef)
+	check("SettingsPanel skins ClosePanelButton with flat Stinkie X without touching CloseButton as X",
+		ns.GetCloseButtonSkin(sp.ClosePanelButton) ~= nil
+		and spXNorm._alpha == 0
+		and ns.GetCloseButtonSkin(sp.CloseButton) == nil
+		and rawget(sp.ClosePanelButton, "SUIBorder") == nil)
+	_G.SettingsPanel = nil
+
+	-- Bags (ContainerFrameCombinedBags) skins CloseButton cleanly without writing fields
+	local bag = MOCK.NewObj("Frame", "ContainerFrameCombinedBags", UIParent)
+	bag.CloseButton = MOCK.NewObj("Button", nil, bag)
+	local bagNorm = MOCK.NewObj("Texture", nil, bag.CloseButton)
+	bag.CloseButton.GetNormalTexture = function() return bagNorm end
+	_G.ContainerFrameCombinedBags = bag
+	local bagDef
+	for _, d in ipairs(SK.WINDOWS) do if d.frame == "ContainerFrameCombinedBags" then bagDef = d end end
+	SK.SkinWindow(bagDef)
+	check("Bags CloseButton gets flat Stinkie X skin safely (no fields written on button)",
+		ns.GetCloseButtonSkin(bag.CloseButton) ~= nil
+		and bagNorm._alpha == 0
+		and rawget(bag.CloseButton, "SUISkin") == nil)
+	_G.ContainerFrameCombinedBags = nil
+
+	-- WorldMapFrame finds BorderFrame.CloseButton
+	local wm = MOCK.NewObj("Frame", "WorldMapFrame", UIParent)
+	wm.BorderFrame = MOCK.NewObj("Frame", nil, wm)
+	wm.BorderFrame.CloseButton = MOCK.NewObj("Button", nil, wm.BorderFrame)
+	SK.SkinFrameCloseButton(wm, "WorldMapFrame")
+	check("WorldMapFrame skins BorderFrame.CloseButton",
+		ns.GetCloseButtonSkin(wm.BorderFrame.CloseButton) ~= nil)
+
+	flushErrors("Flat Stinkie close buttons")
+end
+
+-- CharacterFrame UpdateSize preserves extra inset width when stats sidebar is collapsed + minimap icon
+do
+	local CS = ns.CharacterSheet
+	local cf = _G.CharacterFrame
+	local origCollapsed = ns.db.character.collapsed
+	local origRoomy = ns.db.character.roomy
+	local origExtraW = ns.db.character.extraWidth
+	ns.db.character.collapsed = true
+	ns.db.character.roomy = true
+	ns.db.character.extraWidth = 100
+	if cf and cf.UpdateSize and cf.Inset then
+		local origSetPt = cf.Inset.SetPoint
+		local lastX
+		cf.Inset.SetPoint = function(self, pt, rel, rp, x, y)
+			if pt == "BOTTOMRIGHT" then lastX = x end
+			return origSetPt(self, pt, rel, rp, x, y)
+		end
+		cf.activeSubframe = "PaperDollFrame"
+		cf:UpdateSize()
+		cf.Inset.SetPoint = origSetPt
+		local panelW = tonumber(PANEL_DEFAULT_WIDTH) or 338
+		local offR = tonumber(PANEL_INSET_RIGHT_OFFSET) or -6
+		check("CharacterFrame UpdateSize preserves extraWidth on Inset when collapsed",
+			lastX == panelW + offR + 100 and cf:GetWidth() == panelW + 100)
+	end
+	ns.db.character.collapsed = origCollapsed
+	ns.db.character.roomy = origRoomy
+	ns.db.character.extraWidth = origExtraW
+	CS.ApplyCollapse()
+	CS.ApplyLayout()
+
+	check("Minimap button uses Stinkie face logo texture with circular mask and ring",
+		ns.MinimapButton and ns.MinimapButton.button
+		and ns.MinimapButton.button.icon:GetTexture() == ns.MEDIA.logo
+		and ns.MinimapButton.button.mask ~= nil
+		and ns.MinimapButton.button.ring ~= nil)
+
+	-- Collapse button gets initial "<" label immediately on creation (even before clicking)
+	if CS.collapseButton and CS.collapseButton.text then
+		local t = CS.collapseButton.text:GetText()
+		check("CharacterSheet collapse button has initial arrow text", t == "<" or t == ">")
+	end
+
+	-- SkinCloseButton calls SetFont before SetText so WoW never throws "Font not set"
+	local cbBtn = MOCK.NewObj("Button", nil, UIParent)
+	local origNewFS = nil
+	local fontBeforeText = true
+	local box = ns.SkinCloseButton(cbBtn)
+	check("SkinCloseButton creates box without error", box ~= nil)
+	local cbBtn2 = MOCK.NewObj("Button", nil, UIParent)
+	local origCreateFrame = _G.CreateFrame
+	_G.CreateFrame = function(...)
+		local f = origCreateFrame(...)
+		local origCFS = f.CreateFontString
+		f.CreateFontString = function(self, ...)
+			local fs = origCFS(self, ...)
+			local hasFont = false
+			local origSF, origST = fs.SetFont, fs.SetText
+			fs.SetFont = function(s, ...) hasFont = true; return origSF(s, ...) end
+			fs.SetText = function(s, ...)
+				if not hasFont then fontBeforeText = false end
+				return origST(s, ...)
+			end
+			return fs
+		end
+		return f
+	end
+	ns.SkinCloseButton(cbBtn2)
+	_G.CreateFrame = origCreateFrame
+	check("SkinCloseButton sets Font before SetText (avoids WoW 'Font not set' error)", fontBeforeText)
+	flushErrors("Collapsed CharacterFrame inset, collapse arrow, close button font order, and round minimap icon")
+end
+
+-- WorldMap coords centered on ScrollContainer, Stinkie arrow button on Map, M+ Current Season rotation, and Current Streak card
+do
+	local QA = ns.QuestArrow
+	local SK = ns.Skins
+	local D = StinkieUI_History and StinkieUI_History.Data
+
+	-- WorldMap coords anchor to WorldMapFrame.ScrollContainer so they stay centered when Quest Log is open
+	local origMap = _G.WorldMapFrame
+	local origCoords = QA.mapCoords
+	local map = MOCK.NewObj("Frame", "WorldMapFrame", UIParent)
+	map.ScrollContainer = MOCK.NewObj("Frame", nil, map)
+	map.BorderFrame = MOCK.NewObj("Frame", nil, map)
+	map.BorderFrame.MaximizeMinimizeFrame = MOCK.NewObj("Frame", nil, map.BorderFrame)
+	map.BorderFrame.MaximizeMinimizeFrame.MaximizeButton = MOCK.NewObj("Button", nil, map.BorderFrame.MaximizeMinimizeFrame)
+	map.BorderFrame.MaximizeMinimizeFrame.MinimizeButton = MOCK.NewObj("Button", nil, map.BorderFrame.MaximizeMinimizeFrame)
+	local maxNorm = MOCK.NewObj("Texture", nil, map.BorderFrame.MaximizeMinimizeFrame.MaximizeButton)
+	map.BorderFrame.MaximizeMinimizeFrame.MaximizeButton.GetNormalTexture = function() return maxNorm end
+	_G.WorldMapFrame = map
+	QA.mapCoords = nil
+	local origCoordCfg = ns.db.misc.questArrow.worldMapCoords
+	ns.db.misc.questArrow.worldMapCoords = true
+	QA.ApplyMapCoords()
+	local coordAnchor
+	QA.mapCoords.SetPoint = function(_, pt, rel) if pt == "BOTTOM" then coordAnchor = rel end end
+	QA.AnchorMapCoords()
+	check("WorldMap coords bar anchors to ScrollContainer (stays centered when Quest Log is shown)",
+		coordAnchor == map.ScrollContainer)
+	ns.db.misc.questArrow.worldMapCoords = origCoordCfg
+	QA.mapCoords = origCoords
+
+	-- Map Maximize/Minimize arrow buttons get Stinkie flat arrow skin safely
+	local mapDef
+	for _, d in ipairs(SK.WINDOWS) do if d.frame == "WorldMapFrame" then mapDef = d end end
+	SK.SkinWindow(mapDef)
+	check("WorldMapFrame Maximize and Minimize buttons get flat Stinkie arrow skins (no fields written)",
+		ns.GetArrowButtonSkin(map.BorderFrame.MaximizeMinimizeFrame.MaximizeButton) ~= nil
+		and ns.GetArrowButtonSkin(map.BorderFrame.MaximizeMinimizeFrame.MinimizeButton) ~= nil
+		and maxNorm._alpha == 0
+		and rawget(map.BorderFrame.MaximizeMinimizeFrame.MaximizeButton, "SUIBorder") == nil)
+	_G.WorldMapFrame = origMap
+
+	-- All 8 Midnight S2 M+ rotation dungeons match Current Season even if s.season was nil
+	if D then
+		D.ResetMPlusRotationCache()
+		local s2Dungeons = {
+			"The Blinding Vale", "Temple of Sethraliss", "Voidscar Arena", "Kings' Rest",
+			"Ruby Life Pools", "Murder Row", "Den of Nalorakk", "Altar of Fangs",
+		}
+		local allIn = true
+		for _, name in ipairs(s2Dungeons) do
+			local run = { mode = "mplus", bracket = "mplus", map = name, season = nil, t = 1000000 }
+			if not D.Match(run, { mode = "mplus", season = 17, seasonIsCurrent = true, currentSeasonMinT = 900000 }) then
+				allIn = false
+			end
+		end
+		check("All 8 Midnight S2 M+ dungeons match Current Season even without a season tag", allIn)
+		local oldDungeon = { mode = "mplus", bracket = "mplus", map = "The Dawnbreaker", season = 14, t = 500000 }
+		check("Old rotation dungeon from previous season stays excluded from Current Season",
+			not D.Match(oldDungeon, { mode = "mplus", season = 17, seasonIsCurrent = true, currentSeasonMinT = 900000 }))
+	end
+
+	flushErrors("Map coords centering, map arrow button, and M+ Current Season rotation")
+end
+
+-- Minimap toggle hides/shows PlayerCoords cleanly
+do
+	local MM = ns.MinimapSkin
+	local origCluster = _G.MinimapCluster
+	local coords = MOCK.NewObj("Frame", nil, Minimap)
+	_G.MinimapCluster = { MinimapContainer = { PlayerCoords = coords } }
+	local origCoordsCfg = ns.db.minimap.coords
+	ns.db.minimap.coords = true
+	Minimap:Hide()
+	MM.SyncCoordsVisibility()
+	check("Minimap toggle off hides PlayerCoords via alpha", coords:GetAlpha() == 0)
+	Minimap:Show()
+	MM.SyncCoordsVisibility()
+	check("Minimap toggle on restores PlayerCoords when coords enabled", coords:GetAlpha() == 1)
+	ns.db.minimap.coords = false
+	MM.SyncCoordsVisibility()
+	check("Minimap toggle on keeps PlayerCoords hidden when coords disabled", coords:GetAlpha() == 0)
+	ns.db.minimap.coords = origCoordsCfg
+	_G.MinimapCluster = origCluster
+	flushErrors("Minimap toggle coords visibility")
+end
+
+-- Options flat header (no glow/sparkle, omits profile) & About mouseover toast card
+do
+	ns:ToggleOptions()
+	local w = ns.Options and ns.Options.window
+	local subText = w and w.subtitle and w.subtitle:GetText() or ""
+	check("Options header subtitle omits profile name and has no header sparkle",
+		subText ~= "" and not subText:find("profile:", 1, true) and w.headerSparkle == nil)
+	check("Options sidebar has About button and selectable About page",
+		ns.Options.aboutButton ~= nil and ns.Options.SelectPageByName("About") == true)
+	local hero = ns.Options.aboutHero
+	check("About hero box omits version and has mouseover achievement-toast flash (no stars)",
+		hero and hero.titleText and not (hero.titleText:GetText() or ""):find(tostring(ns.version), 1, true)
+		and hero.toastAnim and hero.toastAnim.glowAG and hero.toastAnim.flashAG and hero.toastAnim.shineAG and hero.toastAnim.sparkleAGs == nil
+		and hero:GetScript("OnEnter") ~= nil and hero:GetScript("OnLeave") ~= nil)
+	if hero and hero.toastAnim then
+		hero.toastAnim.play()
+		hero.toastAnim.stop()
+	end
+	if w and w:IsShown() then w:Hide() end
+	flushErrors("Options flat header & About toast")
+end
+
+-- Visual theme system (Stinkie Flat / WoW Plus), secret-size backdrop safety & toast inner glow
+do
+	check("Two themes registered: flat, wowPlus (unknown falls back to flat)",
+		ns.THEMES and #ns.THEMES == 2 and ns.Theme("flat").name == "Stinkie Flat"
+		and ns.Theme("wowPlus").name == "WoW Plus" and ns.Theme("wowDefault").id == "flat")
+
+	local origTheme = ns.db.theme
+	local origFont = ns.db.font
+
+	-- WoW Plus
+	ns.db.theme = "wowPlus"
+	ns.InvalidateFont()
+	check("WoW Plus uses Blizzard statusbar texture", ns.GetBarTexture():find("UI%-StatusBar") ~= nil)
+	local fPlus = CreateFrame("Frame", nil, UIParent)
+	fPlus:SetSize(180, 40)
+	local bdPlus = ns.CreateBackdrop(fPlus)
+	local barPlus = ns.CreateBar(fPlus)
+	check("WoW Plus adds curved gold backdrop, panel gloss, and glossy bars",
+		bdPlus and bdPlus.backdrop ~= nil and bdPlus.backdrop:IsShown() and bdPlus.gloss ~= nil
+		and barPlus and barPlus.SUIGloss ~= nil and barPlus.SUIShade ~= nil)
+	-- flatOnly & secret-sized frames must NEVER spawn BackdropTemplate (avoids Midnight Backdrop.lua secret width crash)
+	local fFlat = CreateFrame("Frame", nil, UIParent)
+	fFlat:SetSize(180, 20)
+	local bdFlat = ns.CreateBackdrop(fFlat, 0, true)
+	local fSecret = CreateFrame("Frame", nil, UIParent)
+	fSecret.GetWidth = function() return { __secret = true } end
+	fSecret.GetHeight = function() return { __secret = true } end
+	local bdSecret = ns.CreateBackdrop(fSecret, 0)
+	check("flatOnly and secret-sized frames skip BackdropTemplate safely",
+		bdFlat and bdFlat.backdrop == nil and bdSecret and bdSecret.backdrop == nil)
+	local pf = ns.UF and ns.UF.frames and ns.UF.frames.player
+	if pf then
+		ns.UF.Layout(pf, ns.db.units.player)
+		check("WoW Plus shows circular portrait frame on player unit frame",
+			pf.PortraitFrame ~= nil and pf.PortraitFrame:IsShown()
+			and pf.PortraitFrame.tex._portraitUnit == "player")
+	end
+	local plusClose = CreateFrame("Button", nil, UIParent)
+	check("WoW Plus skins close button in obsidian-gold", ns.SkinCloseButton(plusClose) ~= nil)
+
+	-- Restore flat theme and verify default portrait stays square 2D on player/target/pet/party
+	ns.db.theme = origTheme
+	ns.db.font = origFont
+	ns.InvalidateFont()
+	check("Portrait defaults: enabled square flat 2D on player, target, pet, party; off on focus",
+		ns.defaults.units.player.portrait == true and ns.defaults.units.player.portraitShape == "square"
+		and ns.defaults.units.player.portraitStyle == "flat"
+		and ns.defaults.units.target.portrait == true and ns.defaults.units.pet.portrait == true
+		and ns.defaults.party.portrait == true and ns.defaults.party.portraitShape == "square"
+		and ns.defaults.units.focus.portrait == false)
+
+	-- Rebuilt gilded achievement toast has corner brackets, crisp icon flash, continuous gliding rails (no breathing/halo)
+	local pToast = ns.Skins and ns.Skins.PreviewToast("achievement")
+	check("Gilded achievement toast has corner brackets, icon flash, racing & gliding rails, no breathing/halo",
+		pToast and pToast.card.corners and #pToast.card.corners == 8
+		and pToast.card.iconHalo == nil and pToast.card.burstHolder == nil and pToast.card.crownHolder == nil
+		and pToast.card.iconFlash and pToast.card.iconFlash:IsShown()
+		and pToast.card.topGlide and pToast.card.topGlide:IsShown()
+		and pToast.card.botGlide and pToast.card.botGlide:IsShown()
+		and pToast.card.topRail and pToast.card.topRail:IsShown()
+		and pToast.card.botRail and pToast.card.botRail:IsShown()
+		and pToast.card.shineAG2 == nil)
+	if pToast and pToast:IsShown() and pToast:GetScript("OnClick") then pToast:GetScript("OnClick")(pToast) end
+
+	-- Portrait options (enable/disable, round/square flush height, left/right side, border/no border, flat 2D / 3D with 2D fallback)
+	do
+		local UF = ns.UF
+		local origP = ns.db.units.player.portrait
+		local origShape = ns.db.units.player.portraitShape
+		local origBorder = ns.db.units.player.portraitBorder
+		local origStyle = ns.db.units.player.portraitStyle
+		local origSide = ns.db.units.player.portraitSide
+
+		-- Enable square borderless 3D animated portrait on right side of player
+		ns.db.units.player.portrait = true
+		ns.db.units.player.portraitShape = "square"
+		ns.db.units.player.portraitBorder = false
+		ns.db.units.player.portraitStyle = "animated"
+		ns.db.units.player.portraitSide = "RIGHT"
+		local pf = UF.frames.player
+		UF.Layout(pf, ns.db.units.player)
+		check("Player square borderless animated portrait works on RIGHT side and matches frame height",
+			pf.PortraitFrame and pf.PortraitFrame:IsShown()
+			and pf.PortraitFrame.sqBg:IsShown() and not pf.PortraitFrame.roundBg:IsShown()
+			and not pf.PortraitFrame.ring:IsShown() and not pf.PortraitFrame.sqEdges[1]:IsShown()
+			and pf.PortraitFrame.model ~= nil and pf.PortraitFrame.model:IsShown()
+			and pf.PortraitFrame:GetWidth() == pf:GetHeight()
+			and UF.PortraitSide("player", ns.db.units.player) == "RIGHT")
+
+		-- When 3D model is already loaded for the same unit & GUID, UpdatePortrait(pf) skips ClearModel/SetUnit reload
+		local reloadCount = 0
+		local origClear = pf.PortraitFrame.model.ClearModel
+		pf.PortraitFrame.model.ClearModel = function(self) reloadCount = reloadCount + 1; origClear(self) end
+		UF.UpdatePortrait(pf)
+		check("3D portrait skips redundant ClearModel/SetUnit for unchanged unit GUID", reloadCount == 0)
+		UF.UpdatePortrait(pf, true)
+		check("3D portrait reloads when forced (e.g. UNIT_PORTRAIT_UPDATE)", reloadCount == 1)
+		pf.PortraitFrame.model.ClearModel = origClear
+
+		-- When 3D model is unavailable (GetModelFileID == 0), automatically fall back to 2D portrait
+		MOCK.no3DUnits = { player = true }
+		UF.UpdatePortrait(pf, true)
+		check("Unavailable 3D portrait falls back cleanly to 2D texture",
+			pf.PortraitFrame.tex:IsShown() and pf.PortraitFrame.model:GetAlpha() == 0)
+		MOCK.no3DUnits = nil
+
+		-- Switch to round bordered 2D flat portrait on pet
+		local petf = UF.frames.pet
+		local origPetP = ns.db.units.pet.portrait
+		local origPetShape = ns.db.units.pet.portraitShape
+		ns.db.units.pet.portrait = true
+		ns.db.units.pet.portraitShape = "round"
+		ns.db.units.pet.portraitBorder = true
+		ns.db.units.pet.portraitStyle = "flat"
+		if petf then
+			UF.Layout(petf, ns.db.units.pet)
+			check("Pet round bordered 2D flat portrait works",
+				petf.PortraitFrame and petf.PortraitFrame:IsShown()
+				and petf.PortraitFrame.roundBg:IsShown() and petf.PortraitFrame.ring:IsShown()
+				and petf.PortraitFrame.tex:IsShown())
+		end
+
+		-- Disable explicitly even under WoW Plus
+		ns.db.theme = "wowPlus"
+		ns.db.units.player.portrait = false
+		UF.Layout(pf, ns.db.units.player)
+		check("Explicitly disabling portrait hides it even in WoW Plus",
+			not pf.PortraitFrame:IsShown() and not pf.PortraitFrame.model:IsShown())
+		ns.db.theme = origTheme
+
+		-- Party portrait support (including RIGHT side) & offset padding
+		local origPartyP = ns.db.party.portrait
+		local origPartySide = ns.db.party.portraitSide
+		ns.db.party.portrait = true
+		ns.db.party.portraitShape = "square"
+		ns.db.party.portraitBorder = true
+		ns.db.party.portraitStyle = "flat"
+		ns.db.party.portraitSide = "RIGHT"
+		if ns.Party and ns.Party.Refresh then ns.Party:Refresh() end
+		local p1 = ns.Party and ns.Party.frames and ns.Party.frames[1]
+		if p1 then
+			check("Party frame shows square bordered portrait on RIGHT and reports PortraitWidth",
+				p1.PortraitFrame and p1.PortraitFrame:IsShown()
+				and p1.PortraitFrame.sqEdges[1]:IsShown()
+				and UF.PortraitSide(p1.unit, ns.db.party) == "RIGHT"
+				and UF.PortraitWidth(p1, ns.db.party) > 0)
+		end
+
+		-- Restore defaults
+		ns.db.units.player.portrait = origP
+		ns.db.units.player.portraitShape = origShape
+		ns.db.units.player.portraitBorder = origBorder
+		ns.db.units.player.portraitStyle = origStyle
+		ns.db.units.player.portraitSide = origSide
+		ns.db.units.pet.portrait = origPetP
+		ns.db.units.pet.portraitShape = origPetShape
+		ns.db.party.portrait = origPartyP
+		ns.db.party.portraitSide = origPartySide
+		UF.Layout(pf, ns.db.units.player)
+		if petf then UF.Layout(petf, ns.db.units.pet) end
+		if ns.Party and ns.Party.Refresh then ns.Party:Refresh() end
+	end
+
+	flushErrors("Visual themes & toast inner glow")
 end
 
 -- calls to names the mock doesn't know: any that match one of our own local functions means a

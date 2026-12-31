@@ -922,6 +922,11 @@ local function SkinPanel(frame, inset)
 	flat:ClearAllPoints()
 	flat:SetPoint("TOPLEFT", frame, "TOPLEFT", -ext, 0)
 	flat:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
+	local close = frame.CloseButton or (name and _G[name .. "CloseButton"])
+	if close and ns.SkinCloseButton then
+		local ok, err = pcall(ns.SkinCloseButton, close)
+		if not ok then ns.Error(err) end
+	end
 	-- tabs along the bottom
 	local selTab = PanelTemplates_GetSelectedTab and PanelTemplates_GetSelectedTab(frame)
 	for i = 1, 4 do
@@ -1336,6 +1341,8 @@ local function CreateCollapseButton()
 	ns.CreateBackdrop(b, 0)
 	b.text = ns.CreateText(b, 13, "CENTER")
 	b.text:SetPoint("CENTER", 0, 1)
+	b.text:SetText(CS.Collapsed() and ">" or "<")
+	b:SetShown(cfg().enabled and cfg().collapseButton and true or false)
 	b:SetScript("OnClick", function()
 		if InCombatLockdown() then return end
 		local c = cfg()
@@ -1456,6 +1463,7 @@ function CS.ApplyLayout()
 		local cf = _G.CharacterFrame
 		if cf then
 			cf:SetHeight(BASE_H + eh)
+			CreateCollapseButton()
 			CS.ApplyCollapse()
 			-- same width Blizzard would set, plus ours (without calling Blizzard's sizing code)
 			local onPaperDoll = (cf.activeSubframe == nil) or (cf.activeSubframe == "PaperDollFrame")
@@ -1469,7 +1477,6 @@ function CS.ApplyLayout()
 			end
 			LayoutSlots("Character", _G.CharacterModelScene)
 			LayoutSidebarPanes()
-			CreateCollapseButton()
 			PlaceCollapseButton()
 			C_Timer.After(0, CS.CenterHeader)
 		end
@@ -1493,17 +1500,21 @@ local function HookCharacterSize()
 		local ew, eh = CS.Extra()
 		self:SetHeight(BASE_H + eh)
 		local onPaperDoll = (self.activeSubframe == nil) or (self.activeSubframe == "PaperDollFrame")
-		if onPaperDoll and CS.Collapsed() then
-			-- collapsed: Blizzard's narrow width, plus ours
-			self:SetWidth((tonumber(PANEL_DEFAULT_WIDTH) or BASE_W) + ew)
-			CS.ApplyCollapse()
-		elseif ew > 0 and onPaperDoll then
-			self:SetWidth(self:GetWidth() + ew)
-			if self.Inset then
-				self.Inset:SetPoint("BOTTOMRIGHT", self, "BOTTOMLEFT", (tonumber(PANEL_DEFAULT_WIDTH) or BASE_W) + (tonumber(PANEL_INSET_RIGHT_OFFSET) or -6) + ew, tonumber(PANEL_INSET_BOTTOM_OFFSET) or 4)
+		if onPaperDoll then
+			local panelW = tonumber(PANEL_DEFAULT_WIDTH) or BASE_W
+			if CS.Collapsed() then
+				-- collapsed: Blizzard's narrow width, plus ours
+				self:SetWidth(panelW + ew)
+				CS.ApplyCollapse()
+			elseif ew > 0 then
+				self:SetWidth(self:GetWidth() + ew)
+			end
+			if ew > 0 and self.Inset then
+				self.Inset:SetPoint("BOTTOMRIGHT", self, "BOTTOMLEFT", panelW + (tonumber(PANEL_INSET_RIGHT_OFFSET) or -6) + ew, tonumber(PANEL_INSET_BOTTOM_OFFSET) or 4)
 			end
 		end
 		LayoutSidebarPanes()
+		C_Timer.After(0, CS.CenterHeader)
 	end)
 end
 

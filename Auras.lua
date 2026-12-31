@@ -283,7 +283,7 @@ local function StyleButtonBody(size, opts, button)
 	button.Icon = icon
 	button:SetIcon(icon)
 
-	ns.CreateBackdrop(button, 1)
+	ns.CreateBackdrop(button, 1, true)
 
 	local cd = CreateFrame("Cooldown", nil, button, "CooldownFrameTemplate")
 	cd:SetAllPoints()

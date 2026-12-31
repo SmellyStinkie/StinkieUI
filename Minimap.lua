@@ -263,6 +263,13 @@ local COORD_POINTS = {
 	BELOW = { "TOP", "BOTTOM", -1 },     -- under the minimap
 	ABOVE = { "BOTTOM", "TOP", 1 },      -- over the minimap
 }
+function MM.SyncCoordsVisibility()
+	local coords = MinimapCluster and MinimapCluster.MinimapContainer and MinimapCluster.MinimapContainer.PlayerCoords
+	if not coords then return end
+	local show = Minimap and Minimap:IsShown() and (cfg().coords ~= false)
+	coords:SetAlpha(show and 1 or 0)
+end
+
 function MM.PlaceCoords()
 	local coords = MinimapCluster and MinimapCluster.MinimapContainer and MinimapCluster.MinimapContainer.PlayerCoords
 	if not coords then return end
@@ -479,12 +486,16 @@ function MM:Init()
 	for i = 1, 4 do edge.edges[i] = edge:CreateTexture(nil, "OVERLAY") end
 	MM.edge = edge
 
-	-- keep our coordinate spot when Blizzard re-lays out the cluster
+	-- keep our coordinate spot when Blizzard re-lays out the cluster, and hide/show coords with Minimap toggle
 	local coords = MinimapCluster and MinimapCluster.MinimapContainer and MinimapCluster.MinimapContainer.PlayerCoords
 	if coords then
 		hooksecurefunc(coords, "SetPoint", function()
 			if not MM.placing and MM.active then MM.PlaceCoords() end
 		end)
+	end
+	if Minimap.HookScript then
+		Minimap:HookScript("OnShow", function() MM.SyncCoordsVisibility() end)
+		Minimap:HookScript("OnHide", function() MM.SyncCoordsVisibility() end)
 	end
 
 	-- learn the Edit Mode header position before we move the bar
@@ -548,6 +559,7 @@ function MM:Refresh()
 	end
 	ApplyShape()
 	ApplyFonts()
+	MM.SyncCoordsVisibility()
 	MM.CollectButtons()
 	MM:UpdateButtons()
 	MM:UpdateVisibility()

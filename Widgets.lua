@@ -8,15 +8,18 @@ function ns.Pixel(region)
 	return PixelUtil.ConvertPixelsToUIForRegion(1, region)
 end
 
--- Flat background plus a 1px black border drawn outside the frame edges.
-function ns.CreateBackdrop(frame, alpha)
+-- Theme-aware backdrop: 1px flat edges in Stinkie Flat, or curved metallic borders in WoW Plus.
+-- flatOnly = true forces crisp 1px edges (used for small icons and secret-sized rows like Damage Meter entries).
+function ns.CreateBackdrop(frame, alpha, flatOnly)
 	if frame.SUIBorder then return frame.SUIBorder end
-	local holder = {}
+	local th = ns.Theme and ns.Theme() or nil
+	local holder = { flatOnly = flatOnly and true or false }
 	local bg = frame:CreateTexture(nil, "BACKGROUND", nil, -7)
 	bg:SetAllPoints()
 	local c = ns.db.colors.background
 	bg:SetColorTexture(c[1], c[2], c[3], alpha or c[4])
 	holder.bg = bg
+	holder.hasBg = (alpha or c[4] or 0) > 0
 
 	local edges = {}
 	for i = 1, 4 do
@@ -25,6 +28,40 @@ function ns.CreateBackdrop(frame, alpha)
 		edges[i] = t
 	end
 	holder.edges = edges
+
+	local fw = frame.GetWidth and frame:GetWidth() or 0
+	local fh = frame.GetHeight and frame:GetHeight() or 0
+	local secretSize = issecret(fw) or issecret(fh)
+	if not flatOnly and not secretSize and th and th.edgeFile and th.borderStyle == "curved" then
+		local ok, bd = pcall(CreateFrame, "Frame", nil, frame, "BackdropTemplate")
+		if ok and bd and bd.SetBackdrop then
+			bd:SetFrameLevel((frame:GetFrameLevel() or 1) + 1)
+			-- Guard Blizzard's BackdropTemplate OnSizeChanged against Midnight secret dimensions
+			local origOnSize = bd.GetScript and bd:GetScript("OnSizeChanged")
+			if origOnSize then
+				bd:SetScript("OnSizeChanged", function(self, w, h)
+					if issecret(w) or issecret(h) then return end
+					local okSz = pcall(origOnSize, self, w, h)
+					if not okSz then self:Hide() end
+				end)
+			end
+			holder.backdrop = bd
+		end
+	end
+	if not flatOnly and th and th.borderStyle == "curved" and holder.hasBg then
+		local gloss = frame:CreateTexture(nil, "BACKGROUND", nil, -5)
+		gloss:SetPoint("TOPLEFT"); gloss:SetPoint("TOPRIGHT")
+		gloss:SetPoint("BOTTOMLEFT", frame, "LEFT", 0, 0)
+		gloss:SetPoint("BOTTOMRIGHT", frame, "RIGHT", 0, 0)
+		if gloss.SetGradient and CreateColor then
+			gloss:SetColorTexture(1, 1, 1, 1)
+			gloss:SetGradient("VERTICAL", CreateColor(1, 1, 1, 0), CreateColor(1, 0.96, 0.85, 0.08))
+		else
+			gloss:SetColorTexture(1, 0.96, 0.85, 0.04)
+		end
+		holder.gloss = gloss
+	end
+
 	frame.SUIBorder = holder
 	ns.UpdateBackdrop(frame)
 	return holder
@@ -38,8 +75,39 @@ function ns.UpdateBackdrop(frame, thickness)
 	local e = holder.edges
 	if t <= 0 then
 		for i = 1, 4 do e[i]:Hide() end
+		if holder.backdrop then holder.backdrop:Hide() end
 		return
 	end
+	local th = ns.Theme and ns.Theme() or nil
+	local fw = frame.GetWidth and frame:GetWidth() or 0
+	local fh = frame.GetHeight and frame:GetHeight() or 0
+	local secretSize = issecret(fw) or issecret(fh)
+	local useEdgeFile = (not holder.flatOnly) and (not secretSize) and holder.backdrop and th and th.edgeFile and th.borderStyle == "curved"
+	if useEdgeFile and not ((fw > 0 and fw < 28) or (fh > 0 and fh < 24)) then
+		for i = 1, 4 do e[i]:Hide() end
+		local minDim = math.min((fw > 0) and fw or 120, (fh > 0) and fh or 40)
+		local es = math.min(th.edgeSize or 14, math.max(8, math.floor(minDim * 0.45)))
+		local pad = math.max(2, math.floor(es * 0.25))
+		local bd = holder.backdrop
+		bd:ClearAllPoints()
+		bd:SetPoint("TOPLEFT", frame, "TOPLEFT", -pad, pad)
+		bd:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", pad, -pad)
+		local okBd = true
+		if holder.edgeSize ~= es or holder.edgeFile ~= th.edgeFile then
+			holder.edgeSize = es
+			holder.edgeFile = th.edgeFile
+			okBd = pcall(bd.SetBackdrop, bd, { edgeFile = th.edgeFile, edgeSize = es })
+		end
+		if okBd then
+			local bc = holder.customColor or th.borderColor or { 0.82, 0.66, 0.30, 0.98 }
+			if bd.SetBackdropBorderColor then
+				pcall(bd.SetBackdropBorderColor, bd, bc[1], bc[2], bc[3], bc[4] or 1)
+			end
+			bd:Show()
+			return
+		end
+	end
+	if holder.backdrop then holder.backdrop:Hide() end
 	for i = 1, 4 do e[i]:Show() end
 	e[1]:ClearAllPoints() -- top
 	e[1]:SetPoint("BOTTOMLEFT", frame, "TOPLEFT", -px, 0)
@@ -57,19 +125,61 @@ function ns.UpdateBackdrop(frame, thickness)
 	e[4]:SetPoint("TOPLEFT", frame, "TOPRIGHT", 0, 0)
 	e[4]:SetPoint("BOTTOMLEFT", frame, "BOTTOMRIGHT", 0, 0)
 	e[4]:SetWidth(px)
+	if th and th.borderStyle ~= "flat" and not holder.customColor then
+		local bc = th.borderColor or { 0.82, 0.66, 0.30, 0.98 }
+		for i = 1, 4 do e[i]:SetColorTexture(bc[1], bc[2], bc[3], bc[4] or 1) end
+	end
 end
 
 function ns.SetBorderColor(frame, r, g, b, a)
 	local holder = frame.SUIBorder
 	if not holder then return end
+	local th = ns.Theme and ns.Theme() or nil
+	local isDefaultReset = (not issecret(r) and not issecret(g) and not issecret(b) and r == 0 and g == 0 and b == 0)
+	if th and th.borderStyle ~= "flat" and isDefaultReset then
+		holder.customColor = nil
+		local bc = th.borderColor or { 0.82, 0.66, 0.30, 0.98 }
+		r, g, b, a = bc[1], bc[2], bc[3], bc[4] or 1
+	else
+		holder.customColor = { r, g, b, a or 1 }
+	end
 	for i = 1, 4 do holder.edges[i]:SetColorTexture(r, g, b, a or 1) end
+	if holder.backdrop and holder.backdrop.SetBackdropBorderColor then
+		pcall(holder.backdrop.SetBackdropBorderColor, holder.backdrop, r, g, b, a or 1)
+	end
 end
 
 function ns.CreateBar(parent)
 	local bar = CreateFrame("StatusBar", nil, parent)
-	bar:SetStatusBarTexture(ns.TEXTURE)
+	local tex = (ns.GetBarTexture and ns.GetBarTexture()) or ns.TEXTURE
+	bar:SetStatusBarTexture(tex)
 	bar:SetMinMaxValues(0, 1)
 	bar:SetValue(0)
+	local th = ns.Theme and ns.Theme() or nil
+	if th and th.barGloss then
+		local gloss = bar:CreateTexture(nil, "ARTWORK", nil, 2)
+		gloss:SetPoint("TOPLEFT"); gloss:SetPoint("TOPRIGHT")
+		gloss:SetPoint("BOTTOMLEFT", bar, "LEFT", 0, 0)
+		gloss:SetPoint("BOTTOMRIGHT", bar, "RIGHT", 0, 0)
+		if gloss.SetGradient and CreateColor then
+			gloss:SetColorTexture(1, 1, 1, 1)
+			gloss:SetGradient("VERTICAL", CreateColor(1, 1, 1, 0), CreateColor(1, 1, 1, 0.18))
+		else
+			gloss:SetColorTexture(1, 1, 1, 0.09)
+		end
+		local shade = bar:CreateTexture(nil, "ARTWORK", nil, 2)
+		shade:SetPoint("BOTTOMLEFT"); shade:SetPoint("BOTTOMRIGHT")
+		shade:SetPoint("TOPLEFT", bar, "LEFT", 0, 0)
+		shade:SetPoint("TOPRIGHT", bar, "RIGHT", 0, 0)
+		if shade.SetGradient and CreateColor then
+			shade:SetColorTexture(1, 1, 1, 1)
+			shade:SetGradient("VERTICAL", CreateColor(0, 0, 0, 0.22), CreateColor(0, 0, 0, 0))
+		else
+			shade:SetColorTexture(0, 0, 0, 0.10)
+		end
+		bar.SUIGloss = gloss
+		bar.SUIShade = shade
+	end
 	return bar
 end
 
@@ -106,7 +216,7 @@ function ns.CreateOOCIcon(parent, size)
 	tex:SetTexture(ns.OOC_ICON)
 	ns.ZoomIcon(tex)
 	f.tex = tex
-	ns.CreateBackdrop(f, 0)
+	ns.CreateBackdrop(f, 0, true)
 	f:Hide()
 	return f
 end
@@ -408,7 +518,7 @@ function ns.IconBorder(frame, thickness)
 	if not b then
 		b = CreateFrame("Frame", nil, frame)
 		b:SetAllPoints()
-		ns.CreateBackdrop(b, 0) -- edges only (drawn outside the icon), so it can never cover the icon
+		ns.CreateBackdrop(b, 0, true) -- crisp 1px edges outside the icon, never BackdropTemplate
 		iconBorders[frame] = b
 	end
 	ns.UpdateBackdrop(b, thickness)
@@ -416,6 +526,11 @@ function ns.IconBorder(frame, thickness)
 end
 
 function ns.ZoomIcon(texture)
+	local th = ns.Theme and ns.Theme() or nil
+	if th and th.zoomIcons == false then
+		texture:SetTexCoord(0, 1, 0, 1)
+		return
+	end
 	local z = (ns.db and ns.db.cooldowns.iconZoom) or 0.08
 	texture:SetTexCoord(z, 1 - z, z, 1 - z)
 end
@@ -491,4 +606,281 @@ end
 function ns.AssistCountdownFont(size)
 	local scale = (ns.db and ns.db.arenaAssist and ns.db.arenaAssist.countdownScale) or 1
 	return ns.GetCountdownFont(size * 0.42 * scale)
+end
+
+---------------------------------------------------------------------------
+-- Flat Stinkie close button (replaces Blizzard's ornate red X on skinned
+-- windows: Character, Options, Bags, Achievements, Talents, etc.).
+-- Weak-keyed storage only — zero fields written onto Blizzard buttons, and
+-- button size/anchors are left untouched so adjacent Blizzard buttons stay
+-- aligned and protected frames stay untainted.
+---------------------------------------------------------------------------
+local closeBtns = setmetatable({}, { __mode = "k" })
+local hiddenCloseTex = setmetatable({}, { __mode = "k" })
+
+local function HideCloseTex(tex)
+	if not (tex and tex.SetAlpha) then return end
+	tex:SetAlpha(0)
+	if not hiddenCloseTex[tex] then
+		hiddenCloseTex[tex] = true
+		hooksecurefunc(tex, "SetAlpha", function(self, a)
+			if a and a > 0 then self:SetAlpha(0) end
+		end)
+	end
+end
+
+local function CloseButtonPixel(region)
+	local eff = region and region.GetEffectiveScale and region:GetEffectiveScale()
+	local ph
+	if GetPhysicalScreenSize then
+		local _, h = GetPhysicalScreenSize()
+		ph = h
+	end
+	if type(eff) == "number" and eff > 0 and type(ph) == "number" and ph > 0 then
+		return (768 / ph / eff) * 1.08
+	end
+	return (ns.Pixel and region and ns.Pixel(region) or 1) * 1.08
+end
+
+local function SizeCloseEdges(st, btn)
+	local eff = (btn.GetEffectiveScale and btn:GetEffectiveScale()) or 1
+	if st.lastScale == eff then return end
+	st.lastScale = eff
+	local px = CloseButtonPixel(btn)
+	local e = st.edges
+	e[1]:SetHeight(px)
+	e[2]:SetHeight(px)
+	e[3]:SetWidth(px)
+	e[4]:SetWidth(px)
+end
+
+local function PaintCloseButton(btn)
+	local st = closeBtns[btn]
+	if not st then return end
+	local enabled = not btn.IsEnabled or btn:IsEnabled()
+	local th = ns.Theme and ns.Theme() or nil
+	local curved = th and th.closeButtons == "curved"
+	local e = st.edges
+	if not enabled then
+		st.bg:SetColorTexture(0.09, 0.08, 0.08, 0.70)
+		for i = 1, 4 do e[i]:SetColorTexture(0.24, 0.22, 0.20, 0.75) end
+		st.text:SetTextColor(0.45, 0.45, 0.45)
+	elseif st.down then
+		if curved then
+			st.bg:SetColorTexture(0.22, 0.16, 0.10, 1)
+			for i = 1, 4 do e[i]:SetColorTexture(0.95, 0.80, 0.34, 0.98) end
+		else
+			local pd = ns.BRAND.plumDark
+			st.bg:SetColorTexture(pd[1], pd[2], pd[3], 1)
+			for i = 1, 4 do e[i]:SetColorTexture(ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3], 0.95) end
+		end
+		local cr = ns.BRAND.cream
+		st.text:SetTextColor(cr[1], cr[2], cr[3])
+	elseif st.over then
+		if curved then
+			st.bg:SetColorTexture(0.32, 0.24, 0.14, 0.98)
+			for i = 1, 4 do e[i]:SetColorTexture(1.00, 0.86, 0.40, 1) end
+		else
+			local p = ns.BRAND.plum
+			st.bg:SetColorTexture(p[1], p[2], p[3], 0.98)
+			for i = 1, 4 do e[i]:SetColorTexture(ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3], 0.95) end
+		end
+		st.text:SetTextColor(1, 1, 1)
+	else
+		if curved then
+			st.bg:SetColorTexture(0.11, 0.10, 0.13, 0.95)
+			for i = 1, 4 do e[i]:SetColorTexture(0.76, 0.62, 0.28, 0.95) end
+		else
+			st.bg:SetColorTexture(0.13, 0.11, 0.10, 0.94)
+			for i = 1, 4 do e[i]:SetColorTexture(0.34, 0.31, 0.28, 0.92) end
+		end
+		local cr = ns.BRAND.cream
+		st.text:SetTextColor(cr[1], cr[2], cr[3])
+	end
+end
+
+function ns.SkinCloseButton(btn)
+	if not btn or type(btn) ~= "table" or issecret(btn) then return nil end
+	if btn.IsForbidden and btn:IsForbidden() then return nil end
+	if btn.GetNormalTexture then HideCloseTex(btn:GetNormalTexture()) end
+	if btn.GetPushedTexture then HideCloseTex(btn:GetPushedTexture()) end
+	if btn.GetHighlightTexture then HideCloseTex(btn:GetHighlightTexture()) end
+	if btn.GetDisabledTexture then HideCloseTex(btn:GetDisabledTexture()) end
+	if btn.GetRegions then
+		for _, r in ipairs({ btn:GetRegions() }) do
+			if r.IsObjectType and r:IsObjectType("Texture") then HideCloseTex(r) end
+		end
+	end
+	local st = closeBtns[btn]
+	if not st then
+		local box = CreateFrame("Frame", nil, btn)
+		box:SetSize(20, 20)
+		box:SetPoint("CENTER", btn, "CENTER", 0, 0)
+		box:SetFrameLevel((btn:GetFrameLevel() or 1) + 1)
+		local bg = box:CreateTexture(nil, "BACKGROUND", nil, -6)
+		bg:SetAllPoints()
+		local edges = {}
+		for i = 1, 4 do
+			local t = box:CreateTexture(nil, "BORDER", nil, 1)
+			if t.SetSnapToPixelGrid then t:SetSnapToPixelGrid(false) end
+			if t.SetTexelSnappingBias then t:SetTexelSnappingBias(0) end
+			edges[i] = t
+		end
+		edges[1]:SetPoint("TOPLEFT"); edges[1]:SetPoint("TOPRIGHT")
+		edges[2]:SetPoint("BOTTOMLEFT"); edges[2]:SetPoint("BOTTOMRIGHT")
+		edges[3]:SetPoint("TOPLEFT"); edges[3]:SetPoint("BOTTOMLEFT")
+		edges[4]:SetPoint("TOPRIGHT"); edges[4]:SetPoint("BOTTOMRIGHT")
+		local text = box:CreateFontString(nil, "OVERLAY")
+		ns.SetFont(text, 13, "OUTLINE")
+		text:SetShadowOffset(0, 0)
+		text:SetPoint("CENTER", box, "CENTER", 0, 1)
+		text:SetText("x")
+		st = { box = box, bg = bg, edges = edges, text = text, over = false, down = false }
+		closeBtns[btn] = st
+		pcall(btn.HookScript, btn, "OnEnter", function(self) st.over = true; PaintCloseButton(self) end)
+		pcall(btn.HookScript, btn, "OnLeave", function(self) st.over = false; st.down = false; PaintCloseButton(self) end)
+		pcall(btn.HookScript, btn, "OnMouseDown", function(self) st.down = true; PaintCloseButton(self) end)
+		pcall(btn.HookScript, btn, "OnMouseUp", function(self) st.down = false; PaintCloseButton(self) end)
+		pcall(btn.HookScript, btn, "OnEnable", function(self) PaintCloseButton(self) end)
+		pcall(btn.HookScript, btn, "OnDisable", function(self) st.over = false; st.down = false; PaintCloseButton(self) end)
+		pcall(btn.HookScript, btn, "OnHide", function(self) st.over = false; st.down = false; PaintCloseButton(self) end)
+		pcall(btn.HookScript, btn, "OnShow", function(self) SizeCloseEdges(st, self) end)
+	else
+		ns.SetFont(st.text, 13, "OUTLINE")
+		st.text:SetShadowOffset(0, 0)
+	end
+	SizeCloseEdges(st, btn)
+	PaintCloseButton(btn)
+	return st.box
+end
+
+function ns.GetCloseButtonSkin(btn)
+	local st = btn and closeBtns[btn]
+	return st and st.box or nil
+end
+
+function ns.RefreshCloseButtons()
+	for btn, st in pairs(closeBtns) do
+		ns.SetFont(st.text, 13, "OUTLINE")
+		st.text:SetShadowOffset(0, 0)
+		st.lastScale = nil
+		SizeCloseEdges(st, btn)
+		PaintCloseButton(btn)
+	end
+end
+
+-- Flat Stinkie arrow button (e.g. WorldMapFrame Maximize/Minimize button next to the X button).
+-- Weak-keyed storage only — matches SkinCloseButton's 20x20 box, hover plum, and fel-green accent.
+local arrowBtns = setmetatable({}, { __mode = "k" })
+local ARROW_ROT = {
+	up = 0,
+	upright = -math.pi / 4,
+	right = -math.pi / 2,
+	downright = -3 * math.pi / 4,
+	down = math.pi,
+	downleft = 3 * math.pi / 4,
+	left = math.pi / 2,
+	upleft = math.pi / 4,
+}
+
+local function PaintArrowButton(btn)
+	local st = arrowBtns[btn]
+	if not st then return end
+	local enabled = not btn.IsEnabled or btn:IsEnabled()
+	local th = ns.Theme and ns.Theme() or nil
+	local curved = th and th.closeButtons == "curved"
+	local e = st.edges
+	if not enabled then
+		st.bg:SetColorTexture(0.09, 0.08, 0.08, 0.70)
+		for i = 1, 4 do e[i]:SetColorTexture(0.24, 0.22, 0.20, 0.75) end
+		st.icon:SetVertexColor(0.45, 0.45, 0.45, 1)
+	elseif st.down then
+		if curved then
+			st.bg:SetColorTexture(0.22, 0.16, 0.10, 1)
+			for i = 1, 4 do e[i]:SetColorTexture(0.95, 0.80, 0.34, 0.98) end
+		else
+			local pd = ns.BRAND.plumDark
+			st.bg:SetColorTexture(pd[1], pd[2], pd[3], 1)
+			for i = 1, 4 do e[i]:SetColorTexture(ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3], 0.95) end
+		end
+		local cr = ns.BRAND.cream
+		st.icon:SetVertexColor(cr[1], cr[2], cr[3], 1)
+	elseif st.over then
+		if curved then
+			st.bg:SetColorTexture(0.32, 0.24, 0.14, 0.98)
+			for i = 1, 4 do e[i]:SetColorTexture(1.00, 0.86, 0.40, 1) end
+		else
+			local p = ns.BRAND.plum
+			st.bg:SetColorTexture(p[1], p[2], p[3], 0.98)
+			for i = 1, 4 do e[i]:SetColorTexture(ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3], 0.95) end
+		end
+		st.icon:SetVertexColor(1, 1, 1, 1)
+	else
+		if curved then
+			st.bg:SetColorTexture(0.11, 0.10, 0.13, 0.95)
+			for i = 1, 4 do e[i]:SetColorTexture(0.76, 0.62, 0.28, 0.95) end
+		else
+			st.bg:SetColorTexture(0.13, 0.11, 0.10, 0.94)
+			for i = 1, 4 do e[i]:SetColorTexture(0.34, 0.31, 0.28, 0.92) end
+		end
+		local cr = ns.BRAND.cream
+		st.icon:SetVertexColor(cr[1], cr[2], cr[3], 1)
+	end
+end
+
+function ns.SkinArrowButton(btn, direction)
+	if not btn or type(btn) ~= "table" or issecret(btn) then return nil end
+	if btn.IsForbidden and btn:IsForbidden() then return nil end
+	if btn.GetNormalTexture then HideCloseTex(btn:GetNormalTexture()) end
+	if btn.GetPushedTexture then HideCloseTex(btn:GetPushedTexture()) end
+	if btn.GetHighlightTexture then HideCloseTex(btn:GetHighlightTexture()) end
+	if btn.GetDisabledTexture then HideCloseTex(btn:GetDisabledTexture()) end
+	if btn.GetRegions then
+		for _, r in ipairs({ btn:GetRegions() }) do
+			if r.IsObjectType and r:IsObjectType("Texture") then HideCloseTex(r) end
+		end
+	end
+	local st = arrowBtns[btn]
+	if not st then
+		local box = CreateFrame("Frame", nil, btn)
+		box:SetSize(20, 20)
+		box:SetPoint("CENTER", btn, "CENTER", 0, 0)
+		box:SetFrameLevel((btn:GetFrameLevel() or 1) + 1)
+		local bg = box:CreateTexture(nil, "BACKGROUND", nil, -6)
+		bg:SetAllPoints()
+		local edges = {}
+		for i = 1, 4 do
+			local t = box:CreateTexture(nil, "BORDER", nil, 1)
+			if t.SetSnapToPixelGrid then t:SetSnapToPixelGrid(false) end
+			if t.SetTexelSnappingBias then t:SetTexelSnappingBias(0) end
+			edges[i] = t
+		end
+		edges[1]:SetPoint("TOPLEFT"); edges[1]:SetPoint("TOPRIGHT")
+		edges[2]:SetPoint("BOTTOMLEFT"); edges[2]:SetPoint("BOTTOMRIGHT")
+		edges[3]:SetPoint("TOPLEFT"); edges[3]:SetPoint("BOTTOMLEFT")
+		edges[4]:SetPoint("TOPRIGHT"); edges[4]:SetPoint("BOTTOMRIGHT")
+		local icon = box:CreateTexture(nil, "OVERLAY")
+		icon:SetSize(11, 11)
+		icon:SetPoint("CENTER", box, "CENTER", 0, 0)
+		icon:SetTexture(ns.MEDIA.arrow, "CLAMP", "CLAMP", "TRILINEAR")
+		st = { box = box, bg = bg, edges = edges, icon = icon, over = false, down = false }
+		arrowBtns[btn] = st
+		pcall(btn.HookScript, btn, "OnEnter", function(self) st.over = true; PaintArrowButton(self) end)
+		pcall(btn.HookScript, btn, "OnLeave", function(self) st.over = false; st.down = false; PaintArrowButton(self) end)
+		pcall(btn.HookScript, btn, "OnMouseDown", function(self) st.down = true; PaintArrowButton(self) end)
+		pcall(btn.HookScript, btn, "OnMouseUp", function(self) st.down = false; PaintArrowButton(self) end)
+		pcall(btn.HookScript, btn, "OnEnable", function(self) PaintArrowButton(self) end)
+		pcall(btn.HookScript, btn, "OnDisable", function(self) st.over = false; st.down = false; PaintArrowButton(self) end)
+		pcall(btn.HookScript, btn, "OnHide", function(self) st.over = false; st.down = false; PaintArrowButton(self) end)
+		pcall(btn.HookScript, btn, "OnShow", function(self) SizeCloseEdges(st, self) end)
+	end
+	if st.icon.SetRotation then st.icon:SetRotation(ARROW_ROT[direction] or 0) end
+	SizeCloseEdges(st, btn)
+	PaintArrowButton(btn)
+	return st.box
+end
+
+function ns.GetArrowButtonSkin(btn)
+	local st = btn and arrowBtns[btn]
+	return st and st.box or nil
 end

@@ -668,7 +668,7 @@ local function CreatePlateFrame(nameplate)
 
 	-- border lives on a container so the clipping health bar can't clip it
 	local container = CreateFrame("Frame", nil, f)
-	ns.CreateBackdrop(container)
+	ns.CreateBackdrop(container, nil, true)
 	f.HealthFrame = container
 	local health = ns.CreateBar(container)
 	health:SetAllPoints()
