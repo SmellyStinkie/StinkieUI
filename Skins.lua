@@ -2051,6 +2051,11 @@ local function ToastScale()
 	return (s and s > 0) and s or 1.25
 end
 
+local function MinorToastScale()
+	local s = tonumber(cfg().minorToastScale)
+	return (s and s > 0) and s or ToastScale()
+end
+
 local function SilenceBlizzardToastEffects(frame)
 	if not frame then return end
 	for _, k in ipairs({ "glow", "Glow", "shine", "Shine" }) do
@@ -2080,14 +2085,32 @@ local function HideToastRegions(frame, hideAllRegions)
 	local keys = { "Background", "BGAtlas", "PvPBackground", "RatedPvPBackground",
 		"GuildBorder", "GuildBanner", "dungeonArt", "raidArt", "Border", "Banner", "IconBorder",
 		"OldAchievement", "Glow", "glow", "Shine", "shine", "Background2",
-		"BaseQualityBorder", "UpgradeQualityBorder", "IconBackground" }
+		"BaseQualityBorder", "UpgradeQualityBorder", "IconBackground",
+		"BackgroundTexture", "ToastBackground", "Frame", "BannerTexture", "Ribbon",
+		"RewardBackground", "Highlight", "TopBorder", "BottomBorder", "LeftBorder", "RightBorder" }
 	for i = 1, #keys do
 		local r = frame[keys[i]]
 		if r and r.SetAlpha then r:SetAlpha(0) end
 	end
-	if hideAllRegions and frame.GetRegions then
+	if frame.GetRegions then
+		local keepIcon = frame.Icon
+		local keepIconTex = (type(keepIcon) == "table" and keepIcon.Texture) or nil
+		local keepLoot = (type(frame.lootItem) == "table" and frame.lootItem.Icon) or nil
+		local keepCheck = frame.Checkmark
 		for _, r in ipairs({ frame:GetRegions() }) do
-			if r and r.SetAlpha then r:SetAlpha(0) end
+			if r and r.SetAlpha then
+				if hideAllRegions then
+					r:SetAlpha(0)
+				elseif r.IsObjectType and r:IsObjectType("Texture")
+					and r ~= keepIcon and r ~= keepIconTex and r ~= keepLoot and r ~= keepCheck then
+					-- Hide wide Blizzard parchment/banner textures (Trading Post / Traveler's Log,
+					-- Housing Endeavor, etc.) even when anonymous or renamed, while keeping small icons.
+					local rw = r.GetWidth and r:GetWidth()
+					if type(rw) == "number" and not issecret(rw) and rw >= 120 then
+						r:SetAlpha(0)
+					end
+				end
+			end
 		end
 	end
 	if frame.Icon then
@@ -2206,7 +2229,7 @@ function SK.SkinCriteriaToast(frame, achievementID, criteriaString)
 		toastCards[frame] = card
 	end
 	ApplyToastColors(card, TOAST_COLORS.criteria, true)
-	card:SetScale(ToastScale())
+	card:SetScale(MinorToastScale())
 	card.icon:SetTexture(icon or 236681)
 	ns.ZoomIcon(card.icon)
 	card.kicker:SetText("ACHIEVEMENT PROGRESS")
@@ -2219,6 +2242,103 @@ function SK.SkinCriteriaToast(frame, achievementID, criteriaString)
 	PlayToastAnim(card, true)
 end
 
+local function RestyleToastFontString(fs, isHeader, accent)
+	if not (fs and fs.GetFont and fs.SetFont) then return end
+	local _, sz = fs:GetFont()
+	ns.SetFont(fs, (type(sz) == "number" and sz > 0) and sz or 12, "OUTLINE")
+	if fs.GetTextColor and fs.SetTextColor then
+		local ok, r, g, b, a = pcall(fs.GetTextColor, fs)
+		if ok and type(r) == "number" and type(g) == "number" and type(b) == "number"
+			and not issecret(r) and not issecret(g) and not issecret(b) then
+			-- Parchment-backed toasts (e.g. Housing Endeavor Task Completed) use dark ink text
+			-- that becomes unreadable on our dark card; brighten dark ink to crisp gold/white.
+			local lum = 0.299 * r + 0.587 * g + 0.114 * b
+			if lum < 0.45 then
+				local alpha = (type(a) == "number" and not issecret(a) and a > 0) and a or 1
+				if isHeader and accent then
+					fs:SetTextColor(accent[1] * 0.45 + 0.55, accent[2] * 0.45 + 0.55, accent[3] * 0.45 + 0.55, alpha)
+				else
+					fs:SetTextColor(0.95, 0.94, 0.90, alpha)
+				end
+			end
+		end
+	end
+end
+
+local TOAST_HEADER_KEYS = { Title = true, HeaderText = true, Label = true, Unlocked = true }
+
+local function RestyleToastFonts(frame, accent)
+	local card, achCard = otherToastCards[frame], toastCards[frame]
+	local seen = {}
+	for _, k in ipairs({ "Label", "Name", "ItemName", "Title", "Type", "Count", "QuestName", "instanceName", "Amount", "HeaderText", "SubText", "TaskName", "Description" }) do
+		local fs = frame[k]
+		if fs and not seen[fs] then
+			seen[fs] = true
+			RestyleToastFontString(fs, TOAST_HEADER_KEYS[k], accent)
+		end
+	end
+	local function scan(obj, depth)
+		if not (obj and obj ~= card and obj ~= achCard) then return end
+		if obj.GetRegions then
+			local ok, regs = pcall(function() return { obj:GetRegions() } end)
+			if ok and type(regs) == "table" then
+				for _, r in ipairs(regs) do
+					if r and not seen[r] and r.IsObjectType and r:IsObjectType("FontString") then
+						seen[r] = true
+						local isHdr = (r == frame.Title or r == frame.HeaderText or r == frame.Label or r == frame.Unlocked)
+						RestyleToastFontString(r, isHdr, accent)
+					end
+				end
+			end
+		end
+		if (depth or 0) < 3 and obj.GetChildren then
+			local okC, kids = pcall(function() return { obj:GetChildren() } end)
+			if okC and type(kids) == "table" then
+				for _, kid in ipairs(kids) do scan(kid, (depth or 0) + 1) end
+			end
+		end
+	end
+	scan(frame, 0)
+end
+
+local LOWER_STRATA = {
+	TOOLTIP = "FULLSCREEN_DIALOG",
+	FULLSCREEN_DIALOG = "FULLSCREEN",
+	FULLSCREEN = "DIALOG",
+	DIALOG = "HIGH",
+	HIGH = "MEDIUM",
+	MEDIUM = "LOW",
+	LOW = "BACKGROUND",
+}
+
+-- Keep the flat toast card strictly BEHIND Blizzard's toast frame and all its text/icons.
+-- AlertFrame:AddAlertFrame runs AFTER setUpFunction and updates frame strata/level, which
+-- bumps non-fixed child frames to parentLevel + 1 (drawing card.bg over the toast's text!).
+local function SyncOtherToastLayer(frame, card)
+	if not (frame and card) then return end
+	local strata = (frame.GetFrameStrata and frame:GetFrameStrata()) or "DIALOG"
+	local lvl = (frame.GetFrameLevel and frame:GetFrameLevel()) or 1
+	local cStrata, cLevel
+	if lvl >= 2 then
+		cStrata, cLevel = strata, lvl - 1
+	else
+		cStrata = LOWER_STRATA[strata] or "BACKGROUND"
+		cLevel = (cStrata == strata) and 0 or 999
+	end
+	if card.SetFixedFrameStrata then card:SetFixedFrameStrata(true) end
+	if card.SetFixedFrameLevel then card:SetFixedFrameLevel(true) end
+	if card.SetFrameStrata then card:SetFrameStrata(cStrata) end
+	if card.SetFrameLevel then card:SetFrameLevel(cLevel) end
+	for _, sub in ipairs({ card.glowHolder, card.flashHolder, card.shine, card.topRail, card.botRail, card.topGlide, card.botGlide }) do
+		if sub then
+			if sub.SetFixedFrameStrata then sub:SetFixedFrameStrata(true) end
+			if sub.SetFixedFrameLevel then sub:SetFixedFrameLevel(true) end
+			if sub.SetFrameStrata then sub:SetFrameStrata(cStrata) end
+			if sub.SetFrameLevel then sub:SetFrameLevel(cLevel) end
+		end
+	end
+end
+
 function SK.SkinOtherToast(frame, accent, subdued)
 	local c = cfg()
 	if not (c.enabled and c.otherToasts and frame) then
@@ -2226,6 +2346,7 @@ function SK.SkinOtherToast(frame, accent, subdued)
 		if existing then existing:Hide() end
 		return
 	end
+	local col = accent or TOAST_COLORS.loot
 	HideToastRegions(frame, false)
 	-- Restyle icon border if present on lootItem / Icon
 	if frame.lootItem then
@@ -2235,14 +2356,8 @@ function SK.SkinOtherToast(frame, accent, subdued)
 	if frame.Icon and frame.Icon.IsObjectType and frame.Icon:IsObjectType("Texture") then
 		ns.ZoomIcon(frame.Icon)
 	end
-	-- Restyle Blizzard toast fonts to Stinkie font
-	for _, k in ipairs({ "Label", "Name", "ItemName", "Title", "Type", "Count", "QuestName", "instanceName", "Amount", "HeaderText", "SubText" }) do
-		local fs = frame[k]
-		if fs and fs.GetFont and fs.SetFont then
-			local _, sz = fs:GetFont()
-			ns.SetFont(fs, (type(sz) == "number" and sz > 0) and sz or 12, "OUTLINE")
-		end
-	end
+	-- Restyle Blizzard toast fonts (and brighten dark parchment-ink text so it reads cleanly)
+	RestyleToastFonts(frame, col)
 	local card = otherToastCards[frame]
 	if not card then
 		local fw = (frame.GetWidth and frame:GetWidth()) or 280
@@ -2251,27 +2366,33 @@ function SK.SkinOtherToast(frame, accent, subdued)
 		if issecret(fh) or type(fh) ~= "number" or fh < 48 then fh = 64 end
 		card = CreateToastCard(frame, math.min(340, math.max(250, fw - 12)), math.min(84, math.max(54, fh - 10)), false)
 		card:SetPoint("CENTER", frame, "CENTER", 0, 0)
-		local lvl = (frame.GetFrameLevel and frame:GetFrameLevel()) or 2
-		local strata = (frame.GetFrameStrata and frame:GetFrameStrata()) or "DIALOG"
-		if lvl > 1 then
-			card:SetFrameStrata(strata)
-			card:SetFrameLevel(lvl - 1)
-		elseif strata == "DIALOG" then
-			card:SetFrameStrata("HIGH")
-			card:SetFrameLevel(50)
-		else
-			card:SetFrameLevel(0)
-		end
 		card:HookScript("OnHide", function() toastLastAt[frame] = nil end)
+		if frame.HookScript then
+			frame:HookScript("OnShow", function(f)
+				local oc = otherToastCards[f]
+				if oc and oc:IsShown() then SyncOtherToastLayer(f, oc) end
+			end)
+		end
 		otherToastCards[frame] = card
 	end
+	SyncOtherToastLayer(frame, card)
 	if not (InCombatLockdown and InCombatLockdown()) and frame.SetScale then
-		pcall(frame.SetScale, frame, ToastScale())
+		pcall(frame.SetScale, frame, subdued and MinorToastScale() or ToastScale())
 	end
-	ApplyToastColors(card, accent or TOAST_COLORS.loot, subdued)
+	ApplyToastColors(card, col, subdued)
 	card:Show()
 	SilenceBlizzardToastEffects(frame)
 	PlayToastAnim(card, subdued)
+	-- Re-sync layer and fonts one tick later after AlertFrame:AddAlertFrame finishes positioning & showing the toast.
+	if C_Timer and C_Timer.After then
+		C_Timer.After(0, function()
+			if card:IsShown() and frame:IsShown() then
+				SyncOtherToastLayer(frame, card)
+				HideToastRegions(frame, false)
+				RestyleToastFonts(frame, col)
+			end
+		end)
+	end
 end
 
 local function QualityFromLink(link, fallback)
@@ -2318,6 +2439,8 @@ local TOAST_SPECS = {
 		handler = function(frame) SK.SkinOtherToast(frame, TOAST_COLORS.achievement, true) end },
 	{ fn = "ScenarioAlertFrame_SetUp", sys = "ScenarioAlertSystem", tpl = "ScenarioAlertFrameTemplate",
 		handler = function(frame) SK.SkinOtherToast(frame, TOAST_COLORS.achievement, true) end },
+	{ fn = "InitiativeTaskCompleteAlertFrameSystem_SetUp", tpl = "InitiativeTaskCompleteAlertFrameTemplate",
+		handler = function(frame) SK.SkinOtherToast(frame, TOAST_COLORS.achievement, true) end },
 }
 for _, item in ipairs({
 	{ fn = "NewMountAlertFrame_SetUp", tpl = "NewMountAlertFrameTemplate" },
@@ -2327,7 +2450,6 @@ for _, item in ipairs({
 	{ fn = "NewWarbandSceneAlertFrame_SetUp", tpl = "NewWarbandSceneAlertFrameTemplate" },
 	{ fn = "HousingItemEarnedAlertFrameSystem_SetUp", tpl = "HousingItemEarnedAlertFrameTemplate" },
 	{ fn = "NewRecipeLearnedAlertFrame_SetUp", sys = "NewRecipeLearnedAlertSystem", tpl = "NewRecipeLearnedAlertFrameTemplate" },
-	{ fn = "InitiativeTaskCompleteAlertFrameSystem_SetUp", tpl = "InitiativeTaskCompleteAlertFrameTemplate" },
 }) do
 	item.handler = function(frame) SK.SkinOtherToast(frame, TOAST_COLORS.collection, true) end
 	TOAST_SPECS[#TOAST_SPECS + 1] = item
@@ -2396,14 +2518,18 @@ local function InitToastHooks()
 		if af.AddAlertFrame then
 			hooksecurefunc(af, "AddAlertFrame", function(_, frame)
 				if not frame then return end
-				-- Fallback if an achievement/criteria alert frame reached AddAlertFrame without setUpFunction hook
-				if not toastLastAt[frame] and frame.id and frame.Unlocked then
-					if frame.Shield then
-						local already = frame.OldAchievement and frame.OldAchievement.IsShown and frame.OldAchievement:IsShown() or false
-						RunToastHandler(SK.SkinAchievementToast, frame, frame.id, already)
-					elseif frame.Name then
-						local crit = frame.Name.GetText and frame.Name:GetText() or ""
-						RunToastHandler(SK.SkinCriteriaToast, frame, frame.id, crit)
+				-- Fallback if a late-loaded toast frame reached AddAlertFrame without setUpFunction hook
+				if not toastLastAt[frame] then
+					if frame.id and frame.Unlocked then
+						if frame.Shield then
+							local already = frame.OldAchievement and frame.OldAchievement.IsShown and frame.OldAchievement:IsShown() or false
+							RunToastHandler(SK.SkinAchievementToast, frame, frame.id, already)
+						elseif frame.Name then
+							local crit = frame.Name.GetText and frame.Name:GetText() or ""
+							RunToastHandler(SK.SkinCriteriaToast, frame, frame.id, crit)
+						end
+					elseif frame.perksActivityID or (frame.HeaderText and frame.Name and frame.Icon) then
+						RunToastHandler(function(f) SK.SkinOtherToast(f, TOAST_COLORS.achievement, true) end, frame)
 					end
 				end
 				if (toastCards[frame] and toastCards[frame]:IsShown())
@@ -2514,6 +2640,20 @@ local function EnsureToastAnchor()
 	local a = CreateFrame("Frame", "StinkieUI_ToastAnchor", UIParent)
 	a:SetSize(328, 72)
 	a:SetFrameStrata("DIALOG")
+	-- Subtle sample card shown while Preview Mode (unlock) is active so the toast spot is unmistakable
+	local sample = CreateToastCard(a, 328, 72, true)
+	sample:SetAllPoints()
+	ApplyToastColors(sample, TOAST_COLORS.achievement, true)
+	sample.icon:SetTexture(136245)
+	ns.ZoomIcon(sample.icon)
+	sample.kicker:SetText("ACHIEVEMENT & ALERT TOASTS")
+	sample.title:SetText("Drag to move toast position")
+	sample.sub:SetText("Toasts stack from here")
+	sample.sub:SetTextColor(1.00, 0.86, 0.35)
+	sample.sub:Show()
+	SetBadgeText(sample, "25")
+	sample:Hide()
+	a.sampleCard = sample
 	ns:RegisterMover("toasts", a, "Achievement & Alert Toasts",
 		function() return cfg().toastPoint end,
 		function(p)
@@ -2522,6 +2662,12 @@ local function EnsureToastAnchor()
 			if SK.ApplyToastAnchor then SK.ApplyToastAnchor() end
 			if ns.Options and ns.Options.SyncCurrentPage then ns.Options.SyncCurrentPage() end
 		end)
+	table.insert(ns.lockCallbacks, function(unlocked)
+		if a.sampleCard then
+			local c = cfg()
+			a.sampleCard:SetShown(unlocked and c.enabled and (c.achievementToasts or c.otherToasts) and true or false)
+		end
+	end)
 	SK.toastAnchor = a
 	return a
 end
@@ -2563,23 +2709,32 @@ end
 local function LayoutPreviewToasts()
 	local c = cfg()
 	local down = c and c.toastGrowth == "DOWN"
-	local step = 80 -- unscaled card height + gap (p is already scaled by scale)
-	local scale = ToastScale() * (ns.db.scale or 1)
+	local uiScale = ns.db.scale or 1
+	local anchorScale = ToastScale() * uiScale
 	local a = EnsureToastAnchor()
 	local useAnchor = c and c.toastMove and a
 	if useAnchor then
-		a:SetScale(scale)
+		a:SetScale(anchorScale)
 		ns:ApplyPoint(a, c.toastPoint or { "BOTTOM", 0, 145 })
 	end
 	for i, p in ipairs(activePreviews) do
-		p:SetScale(scale)
+		local pScale = (p.isMinor and MinorToastScale() or ToastScale()) * uiScale
+		p:SetScale(pScale)
 		p:ClearAllPoints()
-		local dy = (i - 1) * step * (down and -1 or 1)
-		if useAnchor then
-			local pt = down and "TOP" or "BOTTOM"
-			p:SetPoint(pt, a, pt, 0, dy)
+		if i == 1 then
+			if useAnchor then
+				local pt = down and "TOP" or "BOTTOM"
+				p:SetPoint(pt, a, pt, 0, 0)
+			else
+				p:SetPoint("BOTTOM", UIParent, "BOTTOM", 0, math.floor(130 / (pScale > 0 and pScale or 1) + 0.5))
+			end
 		else
-			p:SetPoint("BOTTOM", UIParent, "BOTTOM", 0, 130 + (i - 1) * step)
+			local prev = activePreviews[i - 1]
+			if down then
+				p:SetPoint("TOP", prev, "BOTTOM", 0, -8)
+			else
+				p:SetPoint("BOTTOM", prev, "TOP", 0, 8)
+			end
 		end
 	end
 end
@@ -2589,7 +2744,9 @@ function SK.ApplyToastAnchor()
 	local c = cfg()
 	a:SetScale(ToastScale() * (ns.db.scale or 1))
 	ns:ApplyPoint(a, c.toastPoint or { "BOTTOM", 0, 145 })
-	a.SUIActive = c.toastMove and true or false
+	-- Always available in Preview Mode whenever toast skins are enabled (dragging auto-enables toastMove)
+	a.SUIActive = (c.enabled and (c.achievementToasts or c.otherToasts)) and true or false
+	if a.sampleCard then a.sampleCard:SetShown(ns.unlocked and a.SUIActive) end
 	if c.toastMove then
 		if _G.AlertFrame and not alertAnchorHooked then
 			alertAnchorHooked = true
@@ -2645,9 +2802,57 @@ function SK.PreviewToast(kind)
 		p = CreateFrame("Button", nil, UIParent)
 		p:SetSize(328, 72)
 		p:SetFrameStrata("DIALOG")
+		p:SetMovable(true)
+		p:SetClampedToScreen(true)
+		p:RegisterForDrag("LeftButton")
+		p:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 		p.card = CreateToastCard(p, 328, 72, true)
 		p.card:SetAllPoints()
-		p:SetScript("OnClick", function(self) DismissPreviewToast(self) end)
+		p:SetScript("OnDragStart", function(self)
+			self.dragging = true
+			if self.fadeOutAG then self.fadeOutAG:Stop() end
+			self:SetAlpha(1)
+			self:StartMoving()
+		end)
+		p:SetScript("OnDragStop", function(self)
+			if not self.dragging then return end
+			self.dragging = nil
+			self:StopMovingOrSizing()
+			local pt = ns.CalculatePoint and ns.CalculatePoint(self)
+			if pt then
+				cfg().toastPoint = pt
+				cfg().toastMove = true
+				if SK.ApplyToastAnchor then SK.ApplyToastAnchor() end
+				if ns.Options and ns.Options.SyncCurrentPage then ns.Options.SyncCurrentPage() end
+			end
+		end)
+		p:SetScript("OnEnter", function(self)
+			self.hovered = true
+			if self.fadeOutAG then self.fadeOutAG:Stop() end
+			self:SetAlpha(1)
+			if GameTooltip then
+				GameTooltip:SetOwner(self, "ANCHOR_TOP")
+				GameTooltip:SetText("Toast Preview", 1, 0.85, 0.30)
+				GameTooltip:AddLine("Drag to move where toasts appear. Right-click to dismiss.", 0.9, 0.9, 0.9)
+				GameTooltip:Show()
+			end
+		end)
+		p:SetScript("OnLeave", function(self)
+			self.hovered = nil
+			if GameTooltip then GameTooltip:Hide() end
+			local tok = self.token
+			if C_Timer and C_Timer.After then
+				C_Timer.After(4.0, function()
+					if self.token == tok and self:IsShown() and not self.hovered and not self.dragging then
+						if self.fadeOutAG then self.fadeOutAG:Play() else DismissPreviewToast(self) end
+					end
+				end)
+			end
+		end)
+		p:SetScript("OnClick", function(self, btn)
+			if self.dragging then return end
+			if btn == "RightButton" or btn == "LeftButton" or btn == nil then DismissPreviewToast(self) end
+		end)
 		local ag = p:CreateAnimationGroup()
 		local fadeIn = ag:CreateAnimation("Alpha")
 		fadeIn:SetOrder(1); fadeIn:SetFromAlpha(0); fadeIn:SetToAlpha(1); fadeIn:SetDuration(0.15); fadeIn:SetSmoothing("OUT")
@@ -2687,6 +2892,7 @@ function SK.PreviewToast(kind)
 	else
 		card.badge:Hide()
 	end
+	p.isMinor = spec.subdued and true or false
 	table.insert(activePreviews, p)
 	while #activePreviews > 4 do DismissPreviewToast(activePreviews[1]) end
 	LayoutPreviewToasts()
@@ -2699,7 +2905,7 @@ function SK.PreviewToast(kind)
 	end
 	if C_Timer and C_Timer.After then
 		C_Timer.After(7.2, function()
-			if p.token == tok and p:IsShown() then
+			if p.token == tok and p:IsShown() and not p.hovered and not p.dragging then
 				if p.fadeOutAG then p.fadeOutAG:Play() else DismissPreviewToast(p) end
 			end
 		end)
@@ -3388,6 +3594,7 @@ function SK:Init()
 	for _, def in ipairs(SK.WINDOWS) do Hook(def) end
 	-- windows from load-on-demand addons appear later
 	ns:On("ADDON_LOADED", function(_, name)
+		if cfg().enabled then InitToastHooks() end
 		for _, def in ipairs(SK.WINDOWS) do
 			if def.addon == name or _G[def.frame] then HookFrame(def.frame, def) end
 			if def.extra then
@@ -3425,6 +3632,7 @@ function SK:Refresh()
 		SkinOverlayCastbar()
 	elseif SK.toastAnchor then
 		SK.toastAnchor.SUIActive = false
+		if SK.toastAnchor.sampleCard then SK.toastAnchor.sampleCard:Hide() end
 		RestoreAlertFramePoint()
 	end
 	if ns.RefreshCloseButtons then ns.RefreshCloseButtons() end

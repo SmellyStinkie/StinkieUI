@@ -163,6 +163,27 @@ ns.THEMES = {
 		borderColor = { 0.82, 0.66, 0.30, 0.98 },
 		accent = { 0.94, 0.78, 0.32 },
 	},
+	{
+		id = "blizzardTools",
+		name = "WoW Default (Tools Only)",
+		desc = "Keeps WoW's own unit frames, menus, bars, chat, and fonts untouched. Turns off visual/skin modules and keeps only PvP, Mythic+, History, and Quality of Life tools (reload to apply).",
+		toolsOnly = true,
+		borderStyle = "curved",
+		edgeFile = [[Interface\Tooltips\UI-Tooltip-Border]],
+		edgeSize = 14,
+		barTexture = [[Interface\TargetingFrame\UI-StatusBar]],
+		barGloss = true,
+		zoomIcons = false,
+		portraits = false,
+		windowSkins = "none",
+		closeButtons = "none",
+		defaultFont = nil,
+		panelBg = { 0.06, 0.055, 0.075, 0.96 },
+		headerBg = { 0.15, 0.10, 0.15, 1 },
+		headerLine = { 0.82, 0.65, 0.26, 1 },
+		borderColor = { 0.82, 0.66, 0.30, 0.98 },
+		accent = { 0.94, 0.78, 0.32 },
+	},
 }
 ns.THEMES_BY_ID = {}
 for _, t in ipairs(ns.THEMES) do ns.THEMES_BY_ID[t.id] = t end
@@ -174,6 +195,27 @@ end
 
 function ns.Theme(id)
 	return ns.THEMES_BY_ID[id or ns.ThemeId()] or ns.THEMES[1]
+end
+
+-- Switches the active theme. Choosing "blizzardTools" disables all visual/frame/skin modules
+-- while keeping PvP, Mythic+, History, and QoL tools; switching back restores the full UI.
+function ns.ApplyTheme(id)
+	if not (ns.db and ns.THEMES_BY_ID[id]) then return false end
+	local prev = ns.ThemeId()
+	ns.db.theme = id
+	ns.InvalidateFont()
+	if ns.Modules then
+		if id == "blizzardTools" then
+			ns.Modules.Apply(ns.Modules.ToolsOnlyChoices())
+			ns.db.globalFont = false
+			ns.db.worldNameFont = false
+			ns.db.combatTextFont = false
+		elseif prev == "blizzardTools" then
+			ns.Modules.Apply(ns.Modules.FullChoices())
+			ns.db.globalFont = true
+		end
+	end
+	return true
 end
 
 function ns.GetBarTexture()
@@ -744,7 +786,13 @@ ns.defaults = {
 				"5925", "5913", "53006", "61245", "59764", "60561", "179867", "105451", "101398",
 			},
 		},
-		-- Priority bar colors for enemy nameplates: casters (mana-using mobs) and a custom NPC list
+		-- Priority bar colors for enemy nameplates: M+ boss/lieutenant, casters (mana-using mobs) and custom NPC list
+		mplusPriority = {
+			boss = false,
+			bossColor = { 0.92, 0.25, 0.72 }, -- magenta/pink for bosses
+			lieutenant = false,
+			lieutenantColor = { 0.62, 0.36, 0.96 }, -- purple for M+ minibosses / lieutenants
+		},
 		casterColor = {
 			enabled = false,
 			color = { 0.35, 0.78, 1.00 }, -- light blue
@@ -1113,6 +1161,17 @@ ns.defaults = {
 			checkLust = false,
 			consumablesSize = 36,
 			consumablesPoint = { "CENTER", 0, 130 },
+			loadoutReminder = false, -- Pre-match / pre-key spec & talent loadout check (Rated PvP and Dungeons, OOC)
+			loadoutPvP = true,
+			loadoutDungeon = true,
+			loadoutSize = 36,
+			loadoutTextStyle = { size = 16, outline = "THICKOUTLINE", color = { 1.00, 0.78, 0.22 } },
+			loadoutPoint = { "CENTER", 0, 220 },
+			missingPetGlow = false,
+			loadoutGlow = false,
+			missingBuffsGlow = false,
+			soulstoneGlow = false,
+			consumablesGlow = false,
 		},
 	},
 	cursor = {
@@ -1354,7 +1413,7 @@ ns.defaults = {
 		groupLoot = true, calendar = true, macros = true, popups = true,
 		flightMap = true, dressingRoom = true,
 		worldMap = true, talents = true,
-		achievementToasts = true, achievementReward = true, otherToasts = true, toastScale = 1.25,
+		achievementToasts = true, achievementReward = true, otherToasts = true, toastScale = 1.25, minorToastScale = 1.00,
 		toastMove = false, toastPoint = { "BOTTOM", 0, 145 }, toastGrowth = "UP",
 		achievementScreenshot = false, achievementScreenshotFoSOnly = false,
 	},
@@ -2467,6 +2526,7 @@ ns.MOVER_PAGE = {
 	missingBuffs = "Quality of Life > Reminders",
 	soulstoneRaid = "Quality of Life > Reminders",
 	consumables = "Quality of Life > Reminders",
+	loadoutReminder = "Quality of Life > Reminders",
 }
 
 local function MoverDefaultPoint(key)
@@ -2499,6 +2559,7 @@ local function MoverDefaultPoint(key)
 		missingBuffs = d.misc.reminders.missingBuffsPoint,
 		soulstoneRaid = d.misc.reminders.soulstonePoint,
 		consumables = d.misc.reminders.consumablesPoint,
+		loadoutReminder = d.misc.reminders.loadoutPoint,
 	}
 	return direct[key]
 end

@@ -531,23 +531,44 @@ function ns.ApplyBorderGlow(frame, mode, baseAlpha)
 	end
 	local ag = frame.SUIBorderPulse
 	if mode == "pulse" then
+		local hi = baseAlpha or 1
+		local lo = math.max(0.20, hi * 0.35)
 		if not ag and frame.CreateAnimationGroup then
 			ag = frame:CreateAnimationGroup()
 			ag:SetLooping("BOUNCE")
-			local a = ag:CreateAnimation("Alpha")
-			a:SetFromAlpha(baseAlpha or 1)
-			a:SetToAlpha(math.max(0.20, (baseAlpha or 1) * 0.35))
-			a:SetDuration(0.45)
 			frame.SUIBorderPulse = ag
-			frame.SUIBorderPulseAnim = a
+			frame.SUIBorderPulseAnims = {}
+			-- When baseAlpha is nil (target highlights driven by SetAlphaFromBoolean), animate
+			-- the child edge textures instead of frame itself so parent alpha stays untouched.
+			if baseAlpha == nil and edges and #edges > 0 then
+				for i = 1, #edges do
+					local a = ag:CreateAnimation("Alpha")
+					if a.SetTarget then a:SetTarget(edges[i]) end
+					a:SetFromAlpha(hi)
+					a:SetToAlpha(lo)
+					a:SetDuration(0.45)
+					frame.SUIBorderPulseAnims[i] = a
+				end
+			else
+				local a = ag:CreateAnimation("Alpha")
+				a:SetFromAlpha(hi)
+				a:SetToAlpha(lo)
+				a:SetDuration(0.45)
+				frame.SUIBorderPulseAnims[1] = a
+			end
 		end
-		if frame.SUIBorderPulseAnim then
-			frame.SUIBorderPulseAnim:SetFromAlpha(baseAlpha or 1)
-			frame.SUIBorderPulseAnim:SetToAlpha(math.max(0.20, (baseAlpha or 1) * 0.35))
+		if frame.SUIBorderPulseAnims then
+			for i = 1, #frame.SUIBorderPulseAnims do
+				frame.SUIBorderPulseAnims[i]:SetFromAlpha(hi)
+				frame.SUIBorderPulseAnims[i]:SetToAlpha(lo)
+			end
 		end
 		if ag and (not ag.IsPlaying or not ag:IsPlaying()) then ag:Play() end
 	else
 		if ag and ag.Stop and (not ag.IsPlaying or ag:IsPlaying()) then ag:Stop() end
+		if edges then
+			for i = 1, #edges do edges[i]:SetAlpha(1) end
+		end
 		if baseAlpha ~= nil then frame:SetAlpha(baseAlpha) end
 	end
 end
@@ -571,7 +592,8 @@ function ns.ApplyTargetBorder(hl, frame, color, thickness, alpha, glow, outset)
 	e[2]:ClearAllPoints(); e[2]:SetPoint("BOTTOMLEFT"); e[2]:SetPoint("BOTTOMRIGHT"); e[2]:SetHeight(t)
 	e[3]:ClearAllPoints(); e[3]:SetPoint("TOPLEFT"); e[3]:SetPoint("BOTTOMLEFT"); e[3]:SetWidth(t)
 	e[4]:ClearAllPoints(); e[4]:SetPoint("TOPRIGHT"); e[4]:SetPoint("BOTTOMRIGHT"); e[4]:SetWidth(t)
-	ns.ApplyBorderGlow(hl, glow, 1)
+	-- Pass nil baseAlpha so styling the border never forces hl visible on non-targeted units.
+	ns.ApplyBorderGlow(hl, glow, nil)
 end
 
 -- Full-bar dispel color overlay over a health bar (Magic/Curse/Disease/Poison).

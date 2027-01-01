@@ -507,6 +507,7 @@ function Raid.LayoutButton(f)
 	f.PrivateHolder:SetSize(math.max(1, c.privateMax * (c.privateSize + 1)), c.privateSize)
 
 	ns.ApplyTargetBorder(f.Highlight, f, c.targetColor, c.targetThickness or 1, c.targetAlpha or 1, c.targetGlow)
+	if not f.preview then Raid.UpdateHighlight(f) end
 	LayoutBorder(f.Aggro, px * 2)
 
 	f.HealPredict:SetSize(w, h)

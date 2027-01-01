@@ -233,6 +233,27 @@ function M.FullChoices()
 	return out
 end
 
+-- Appearance / unit-frame / skin modules turned off by "WoW Default (Tools Only)".
+M.TOOLS_ONLY_OFF = {
+	unitFrames = true, party = true, partyTargets = true, raid = true, bossFrames = true,
+	classPower = true, combat = true, nameplates = true, actionBars = true, cooldowns = true,
+	chat = true, minimap = true, buffs = true, tooltip = true, objectives = true,
+	characterSheet = true, skins = true, damageMeter = true, bossWarnings = true,
+	gameFonts = true, swingTimers = true, damageText = true,
+}
+
+-- "WoW Default (Tools Only)": keeps Blizzard's unit frames, menus, bars, chat and fonts intact,
+-- loading only PvP, Mythic+, History and Quality of Life gameplay tools.
+function M.ToolsOnlyChoices()
+	local out = {}
+	for _, m in ipairs(M.LIST) do
+		if M.Available(m.id) then
+			out[m.id] = (not M.TOOLS_ONLY_OFF[m.id]) and (not M.Conflict(m.id)) and true or false
+		end
+	end
+	return out
+end
+
 ---------------------------------------------------------------------------
 -- Game settings a module forces, and putting them back once it's off
 ---------------------------------------------------------------------------

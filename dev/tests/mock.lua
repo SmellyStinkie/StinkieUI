@@ -85,10 +85,14 @@ function Frame:GetBottom() return 290 end
 function Frame:GetScale() return self._scale end
 function Frame:SetScale(s) self._scale = s end
 function Frame:GetEffectiveScale() return 1 end
-function Frame:GetFrameStrata() return "MEDIUM" end
+function Frame:GetFrameStrata() return self._strata or "MEDIUM" end
+function Frame:SetFrameStrata(s) self._strata = s end
+function Frame:SetFixedFrameStrata(v) self._fixedStrata = v end
+function Frame:SetFixedFrameLevel(v) self._fixedLevel = v end
 function Frame:SetClipsChildren(v) self._clips = v end
 function Frame:SetAlpha(a) self._alpha = a end
 function Frame:GetAlpha() return self._alpha end
+function Frame:SetAlphaFromBoolean(b, t, f) self._alpha = b and (t or 1) or (f or 0) end
 function Frame:GetFrameLevel() return self._level or 1 end
 function Frame:SetFrameLevel(n) self._level = n end
 function Frame:GetParent() return self._parent end
@@ -321,8 +325,8 @@ Enum = setmetatable({
 	EncounterEventSeverity = { Low = 0, Medium = 1, High = 2 },
 	PowerType = { Mana = 0, Rage = 1, Focus = 2, Energy = 3, ComboPoints = 4, RunicPower = 6, SoulShards = 7, LunarPower = 8, HolyPower = 9, Maelstrom = 11, Chi = 12, Insanity = 13, ArcaneCharges = 16, Fury = 17, Essence = 19 },
 }, { __index = function() return setmetatable({}, { __index = function() return 0 end }) end })
-C_ClassTalents = { GetActiveConfigID = function() return 1 end, GetActiveHeroTalentSpec = function() return 58 end }
-C_Traits = { GenerateImportString = function() return "C0PAAAAAAAAAAAAAAAAAAAAAAAAAAzMjZmZGGzMzMMDzYmZmZmZYGzMzMDAAAAAAgZbmZmZGzwMAAAAA" end, GetSubTreeInfo = function() return { name = "Diabolist" } end }
+C_ClassTalents = { GetActiveConfigID = function() return 1 end, GetActiveHeroTalentSpec = function() return 58 end, GetLastSelectedSavedConfigID = function() return nil end, GetConfigIDsBySpecID = function() return {} end }
+C_Traits = { GenerateImportString = function() return "C0PAAAAAAAAAAAAAAAAAAAAAAAAAAzMjZmZGGzMzMMDzYmZmZmZYGzMzMDAAAAAAgZbmZmZGzwMAAAAA" end, GetSubTreeInfo = function() return { name = "Diabolist" } end, GetConfigInfo = function() return nil end }
 C_SpecializationInfo = { GetNumSpecializationsForClassID = function(c) return SPECS[c] and #SPECS[c] or 0 end, GetAllSelectedPvpTalentIDs = function() return { 3508, 5379, 5386 } end,
 	GetSpecialization = function() return 3 end, GetSpecializationInfo = function() return 267, "Destruction" end }
 C_EncodingUtil = nil
@@ -368,6 +372,8 @@ function CreateColor(r, g, b, a) return { r = r, g = g, b = b, a = a, GetRGB = f
 	SetRGBA = function(self, r2, g2, b2, a2) self.r, self.g, self.b, self.a = r2, g2, b2, a2 end } end
 function UnitIsConnected() return true end
 function UnitIsPlayer(u) return u == "player" end
+function UnitIsBossMob() return false end
+function UnitIsLieutenant() return false end
 function UnitReaction() return 2 end
 NUM_CHAT_WINDOWS = 10
 setmetatable(_G, { __index = function(t, k)

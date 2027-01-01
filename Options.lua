@@ -1299,18 +1299,36 @@ local function BuildPlateAurasPage(page)
 		"One spell ID or spell name per line.")
 	page:TextList("Blacklist", 90, function() return SpellListText(cfg().auraBlacklist) end,
 		function(t) cfg().auraBlacklist = ParseSpellList(t) end)
+	local function mp() return ns.db.nameplates.mplusPriority end
 	local function caster() return ns.db.nameplates.casterColor end
 	local function custom() return ns.db.nameplates.customColors end
-	page:Header("Priority bar colors")
+	page:Header("Priority bar colors (Mythic+ / Raids)")
+	page:Button("Enable M+ Priority Preset (Boss / Lieutenant / Caster)", function()
+		local m = mp()
+		local cs = caster()
+		m.boss = true
+		m.bossColor = { 0.92, 0.25, 0.72 }
+		m.lieutenant = true
+		m.lieutenantColor = { 0.62, 0.36, 0.96 }
+		cs.enabled = true
+		cs.color = { 0.35, 0.78, 1.00 }
+		cs.players = false
+		ns:Refresh()
+		if ns.Options and ns.Options.SyncCurrentPage then ns.Options.SyncCurrentPage() end
+	end, 260)
+	page:Check("Color boss enemy nameplates", Getter(mp, "boss"), Setter(mp, "boss"))
+	page:Color("Boss color", Getter(mp, "bossColor"), Setter(mp, "bossColor"))
+	page:Check("Color lieutenant / miniboss enemy nameplates", Getter(mp, "lieutenant"), Setter(mp, "lieutenant"))
+	page:Color("Lieutenant / miniboss color", Getter(mp, "lieutenantColor"), Setter(mp, "lieutenantColor"))
 	page:Check("Color caster enemy nameplates", Getter(caster, "enabled"), Setter(caster, "enabled"))
 	page:Color("Caster color", Getter(caster, "color"), Setter(caster, "color"))
 	page:Check("Also color enemy caster players (overrides class color)", Getter(caster, "players"), Setter(caster, "players"))
-	page:Note("Colors enemy mobs that use Mana (casters / healers) so they stand out in pulls. Players keep class colors unless the box above is ticked.", 48)
+	page:Note("Uses Blizzard's native Boss, Lieutenant (M+ priority elites), and Mana-caster flags — works 100% in Midnight Mythic+ combat where NPC names and IDs are hidden. Priority: Important > Custom > Boss > Lieutenant > Caster.", 68)
 	page:Check("Custom priority color list", Getter(custom, "enabled"), Setter(custom, "enabled"))
 	page:Color("Custom color", Getter(custom, "color"), Setter(custom, "color"))
 	page:TextList("Custom color units", 90, function() return table.concat(custom().units or {}, "\n") end,
 		function(t) custom().units = SplitLines(t) end,
-		"English unit names or NPC IDs, one per line. Priority: Important > Custom > Caster.")
+		"English unit names or NPC IDs, one per line (works outside secret-identity combat).")
 
 	page:Column(2)
 	page:Header("Enemy unit types")
@@ -1639,27 +1657,81 @@ local function BuildRemindersPage(page)
 	end)
 	page:Header("Missing pet")
 	page:Check("Warn when your pet is missing (before PvP gates or inside instances)", Getter(rem, "missingPet"), Setter(rem, "missingPet"))
+	page:Check("Flash & glow alert (extra visible)", Getter(rem, "missingPetGlow"), Setter(rem, "missingPetGlow"))
 	page:Note("Checks Warlocks, Hunters (except Marksmanship) and Unholy Death Knights. When Grimoire of Sacrifice is talented, shows \"SAC A PET!\" until the Sacrifice buff is active instead of Missing Pet. Never warns about passive pets.", 62)
 	page:EditText("Alert text", Getter(rem, "missingPetText"), Setter(rem, "missingPetText"))
 	page:EditText("Grimoire of Sacrifice text", Getter(rem, "missingPetSacText"), Setter(rem, "missingPetSacText"))
 	page:Slider("Icon size", 20, 100, 2, Getter(rem, "missingPetSize"), Setter(rem, "missingPetSize"))
 	page:TextStyle("Missing pet text", function() return rem().missingPetTextStyle end, { maxSize = 100 })
 	page:Position(nil, function() return "missingPet" end)
+	page:Header("Spec & talent loadout reminder")
+	page:Check("Remind spec & talent loadout before rated PvP & dungeons", Getter(rem, "loadoutReminder"), Setter(rem, "loadoutReminder"))
+	page:Check("Flash & glow alert (extra visible)", Getter(rem, "loadoutGlow"), Setter(rem, "loadoutGlow"))
+	page:Check("In Rated PvP (before gates open)", function() return rem().loadoutPvP ~= false end, Setter(rem, "loadoutPvP"))
+	page:Check("In Dungeons / Mythic+ (before key starts)", function() return rem().loadoutDungeon ~= false end, Setter(rem, "loadoutDungeon"))
+	local specs = (ns.Reminders and ns.Reminders.CharacterSpecs and ns.Reminders.CharacterSpecs()) or {}
+	if #specs > 0 then
+		page:Note("Rated PvP — preferred loadout per spec (saved per character):", 22)
+		for _, sp in ipairs(specs) do
+			local sid = sp.specID
+			page:Dropdown(sp.name .. " (Rated PvP)",
+				function() return ns.Reminders.DropdownItemsForSpec("pvp", sid) end,
+				function() return ns.Reminders.GetSpecRuleValue("pvp", sid) end,
+				function(v) ns.Reminders.SetSpecRule("pvp", sid, v) end)
+		end
+		page:Note("Dungeons / Mythic+ — preferred loadout per spec (saved per character):", 22)
+		for _, sp in ipairs(specs) do
+			local sid = sp.specID
+			page:Dropdown(sp.name .. " (Dungeon / M+)",
+				function() return ns.Reminders.DropdownItemsForSpec("dungeon", sid) end,
+				function() return ns.Reminders.GetSpecRuleValue("dungeon", sid) end,
+				function(v) ns.Reminders.SetSpecRule("dungeon", sid, v) end)
+		end
+	end
+	page:Button("Use current loadout for Rated PvP", function()
+		if ns.Reminders and ns.Reminders.SetExpectedLoadout then
+			local saved = ns.Reminders.SetExpectedLoadout("pvp")
+			if saved then ns:Print(string.format("Saved Rated PvP loadout for %s: %s.", saved.specName or "?", saved.loadoutName or "Custom")) end
+			page:SyncAll()
+		end
+	end, 220)
+	page:Button("Use current loadout for Dungeon / M+", function()
+		if ns.Reminders and ns.Reminders.SetExpectedLoadout then
+			local saved = ns.Reminders.SetExpectedLoadout("dungeon")
+			if saved then ns:Print(string.format("Saved Dungeon / M+ loadout for %s: %s.", saved.specName or "?", saved.loadoutName or "Custom")) end
+			page:SyncAll()
+		end
+	end, 220)
+	page:Button("Reset all specs to default (always check)", function()
+		if ns.Reminders and ns.Reminders.ClearExpectedLoadout then
+			ns.Reminders.ClearExpectedLoadout("pvp")
+			ns.Reminders.ClearExpectedLoadout("dungeon")
+			ns:Print("Reset spec loadout rules for this character.")
+			page:SyncAll()
+		end
+	end, 240)
+	page:Note("Choose a saved Blizzard talent loadout for each spec, mark a spec as wrong spec, or turn reminders off per spec. Click the alert in game to dismiss.", 56)
+	page:Slider("Loadout icon size", 20, 100, 2, Getter(rem, "loadoutSize"), Setter(rem, "loadoutSize"))
+	page:TextStyle("Loadout reminder text", function() return rem().loadoutTextStyle end, { maxSize = 100 })
+	page:Position(nil, function() return "loadoutReminder" end)
 
 	page:Column(2)
 	page:Header("Missing group buffs")
 	page:Check("Show missing group buffs strip (Mythic+ and Raid only)", Getter(rem, "missingBuffs"), Setter(rem, "missingBuffs"))
+	page:Check("Flash & glow alert (extra visible)", Getter(rem, "missingBuffsGlow"), Setter(rem, "missingBuffsGlow"))
 	page:Note("Shows icons for Fortitude, Intellect, Mark of the Wild, Battle Shout, Skyfury or Blessing of the Bronze when that class is in your group and someone is missing it. Never shown in arena or PvP.", 62)
 	page:Slider("Icon size", 20, 100, 2, Getter(rem, "missingBuffsSize"), Setter(rem, "missingBuffsSize"))
 	page:Position(nil, function() return "missingBuffs" end)
 	page:Header("Raid Soulstone")
 	page:Check("Soulstone reminder (Raid only, Warlocks)", Getter(rem, "soulstoneRaid"), Setter(rem, "soulstoneRaid"))
+	page:Check("Flash & glow alert (extra visible)", Getter(rem, "soulstoneGlow"), Setter(rem, "soulstoneGlow"))
 	page:EditText("Alert text", Getter(rem, "soulstoneText"), Setter(rem, "soulstoneText"))
 	page:Slider("Icon size", 20, 100, 2, Getter(rem, "soulstoneSize"), Setter(rem, "soulstoneSize"))
 	page:TextStyle("Soulstone text", function() return rem().soulstoneTextStyle end, { maxSize = 100 })
 	page:Position(nil, function() return "soulstoneRaid" end)
 	page:Header("Pre-pull consumables & Lust")
 	page:Check("Show missing consumables strip (Mythic+ and Raid only)", Getter(rem, "consumables"), Setter(rem, "consumables"))
+	page:Check("Flash & glow alert (extra visible)", Getter(rem, "consumablesGlow"), Setter(rem, "consumablesGlow"))
 	page:Note("Out of combat only — zero combat CPU. Checks your personal buffs/enchants and Healthstone (when a Warlock is in your group).", 44)
 	page:Check("Food (Well Fed)", Getter(rem, "checkFood"), Setter(rem, "checkFood"))
 	page:Check("Flask / Phial", Getter(rem, "checkFlask"), Setter(rem, "checkFlask"))
@@ -2595,7 +2667,8 @@ local function BuildSkinsPage(page)
 	page:Check("Achievement & criteria toasts (flat card + glow sweep & sparkles)", Getter(cfg, "achievementToasts"), Setter(cfg, "achievementToasts"))
 	page:Check("Show reward / description on achievement toasts", Getter(cfg, "achievementReward"), Setter(cfg, "achievementReward"))
 	page:Check("Other toasts (Loot, Collections, World Quest)", Getter(cfg, "otherToasts"), Setter(cfg, "otherToasts"))
-	page:Slider("Toast size", 0.60, 2.00, 0.05, function() return cfg().toastScale or 1.25 end, Setter(cfg, "toastScale"))
+	page:Slider("Achievement toast size", 0.60, 2.00, 0.05, function() return cfg().toastScale or 1.25 end, Setter(cfg, "toastScale"))
+	page:Slider("Loot & minor toast size", 0.50, 2.00, 0.05, function() return cfg().minorToastScale or 1.00 end, Setter(cfg, "minorToastScale"))
 	page:Check("Move toasts (custom position)", Getter(cfg, "toastMove"), Setter(cfg, "toastMove"))
 	page:Choice("Stack direction", { { "UP", "Up" }, { "DOWN", "Down" } }, function() return cfg().toastGrowth or "UP" end, Setter(cfg, "toastGrowth"))
 	page:Position("Toast position", function() return "toasts" end)
@@ -2610,7 +2683,7 @@ local function BuildSkinsPage(page)
 			c.achievementScreenshot = (v ~= "off")
 			c.achievementScreenshotFoSOnly = (v == "fos")
 		end)
-	page:Note("Click any preview button below to compare the styled cards live (click a preview toast to dismiss it).", 36)
+	page:Note("Click any preview button below, then drag the preview toast directly to move where toasts appear (or use Preview Mode). Right-click a preview toast to dismiss.", 46)
 	page:Button("Preview: Achievement", function() if ns.Skins and ns.Skins.PreviewToast then ns.Skins.PreviewToast("achievement") end end)
 	page:Button("Preview: Feat of Strength", function() if ns.Skins and ns.Skins.PreviewToast then ns.Skins.PreviewToast("fos") end end)
 	page:Button("Preview: Guild Achievement", function() if ns.Skins and ns.Skins.PreviewToast then ns.Skins.PreviewToast("guild") end end)
@@ -3174,12 +3247,12 @@ local function BuildGeneralPage(page)
 		end
 		return items
 	end, function() return ns.ThemeId() end, function(v)
-		ns.db.theme = v
-		ns.InvalidateFont()
+		ns.ApplyTheme(v)
 		if themeNote then themeNote:SetText((ns.Theme(v) and ns.Theme(v).desc) or "") end
+		page:SyncAll()
 		MarkReload()
 	end, true)
-	themeNote = page:Note((ns.Theme() and ns.Theme().desc) or "", 42)
+	themeNote = page:Note((ns.Theme() and ns.Theme().desc) or "", 54)
 	page:Dropdown("Font (everything)", function()
 		if ns.WarmBundledFonts then ns.WarmBundledFonts(false) end
 		-- only list fonts the client can actually load (some shared-media fonts point at missing files)
@@ -4638,38 +4711,51 @@ local function BuildModulesPanel()
 	f.intro = intro
 	local welcome = Label(intro, "Stinkie UI is made of modules. Load all of them, or pick the ones you want.", 14,
 		{ cream[1], cream[2], cream[3] })
-	welcome:SetPoint("TOP", 0, -40)
+	welcome:SetPoint("TOP", 0, -24)
 	welcome:SetWidth(MOD_W - 80)
 	welcome:SetJustifyH("CENTER")
 	welcome:SetWordWrap(true)
 	local full = FlatButton(intro, "Stinkie's Full UI", 320, function()
+		if ns.ThemeId and ns.ThemeId() == "blizzardTools" then ns.db.theme = "flat" end
 		Mods.Apply(Mods.FullChoices())
 		ns.Reload()
 	end)
-	full:SetHeight(56)
+	full:SetHeight(50)
 	ns.SetFont(full.text, 20)
 	AccentFill(full)
-	full:SetPoint("TOP", welcome, "BOTTOM", 0, -40)
+	full:SetPoint("TOP", welcome, "BOTTOM", 0, -24)
 	f.fullButton = full
 	local fullNote = Label(intro, "Everything on. Reloads the UI.", 12, { 0.7, 0.7, 0.7 })
-	fullNote:SetPoint("TOP", full, "BOTTOM", 0, -8)
+	fullNote:SetPoint("TOP", full, "BOTTOM", 0, -6)
 	local healer = FlatButton(intro, "Healer Starter UI", 320, function()
+		if ns.ThemeId and ns.ThemeId() == "blizzardTools" then ns.db.theme = "flat" end
 		Mods.Apply(Mods.FullChoices())
 		ns.ApplyHealerStarter()
 		ns.Reload()
 	end)
-	healer:SetHeight(42)
+	healer:SetHeight(40)
 	ns.SetFont(healer.text, 16)
 	ns.SetBorderColor(healer, 0.25, 0.90, 0.35, 1)
-	healer:SetPoint("TOP", fullNote, "BOTTOM", 0, -22)
+	healer:SetPoint("TOP", fullNote, "BOTTOM", 0, -16)
 	f.healerButton = healer
 	local healerNote = Label(intro, "Full UI + Raid frames, dispel colors/borders and larger dispellable debuffs.", 12, { 0.7, 0.7, 0.7 })
-	healerNote:SetPoint("TOP", healer, "BOTTOM", 0, -6)
+	healerNote:SetPoint("TOP", healer, "BOTTOM", 0, -5)
+	local toolsOnly = FlatButton(intro, "WoW Default (Tools Only)", 320, function()
+		ns.ApplyTheme("blizzardTools")
+		ns.Reload()
+	end)
+	toolsOnly:SetHeight(40)
+	ns.SetFont(toolsOnly.text, 16)
+	ns.SetBorderColor(toolsOnly, 0.90, 0.74, 0.28, 1)
+	toolsOnly:SetPoint("TOP", healerNote, "BOTTOM", 0, -16)
+	f.toolsOnlyButton = toolsOnly
+	local toolsNote = Label(intro, "Keep WoW's frames, menus & look — only PvP, Mythic+, History & QoL tools.", 12, { 0.7, 0.7, 0.7 })
+	toolsNote:SetPoint("TOP", toolsOnly, "BOTTOM", 0, -5)
 	local pick = FlatButton(intro, "Choose modules", 320, function() O.ShowModules("list") end)
-	pick:SetHeight(40)
+	pick:SetHeight(38)
 	ns.SetFont(pick.text, 16)
 	ns.SetBorderColor(pick, ACCENT[1], ACCENT[2], ACCENT[3], 1)
-	pick:SetPoint("TOP", healerNote, "BOTTOM", 0, -26)
+	pick:SetPoint("TOP", toolsNote, "BOTTOM", 0, -18)
 	f.pickButton = pick
 	local later = FlatButton(intro, "Later", 120, function() f:Hide() end)
 	later:SetPoint("BOTTOM", 0, 24)
@@ -4705,16 +4791,23 @@ local function BuildModulesPanel()
 	f.applyButton = apply
 	local laterList = FlatButton(list, "Later", 100, function() f:Hide() end)
 	laterList:SetPoint("RIGHT", apply, "LEFT", -8, 0)
-	local allOn = FlatButton(list, "All on", 90, function()
+	local allOn = FlatButton(list, "All on", 80, function()
 		for id, on in pairs(Mods.FullChoices()) do f.choices[id] = on end
 		f.warn:SetText("")
 		f:Render()
 	end)
 	allOn:SetPoint("BOTTOMLEFT", 18, 18)
-	local report = FlatButton(list, "Copy report", 110, function()
+	local toolsBtn = FlatButton(list, "Tools only", 92, function()
+		for id, on in pairs(Mods.ToolsOnlyChoices()) do f.choices[id] = on end
+		f.warn:SetText("")
+		f:Render()
+	end)
+	toolsBtn:SetPoint("LEFT", allOn, "RIGHT", 6, 0)
+	f.toolsOnlyListButton = toolsBtn
+	local report = FlatButton(list, "Copy report", 104, function()
 		if ns.Report then ns.Report.Show() else ns.NeedsRestart() end
 	end)
-	report:SetPoint("LEFT", allOn, "RIGHT", 8, 0)
+	report:SetPoint("LEFT", toolsBtn, "RIGHT", 6, 0)
 	f.reportButton = report
 
 	-- ticking pulls in what a module needs; unticking drops what needs it, and says so

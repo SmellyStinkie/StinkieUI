@@ -2652,6 +2652,359 @@ function REM.MissingConsumables()
 	return missing
 end
 
+-- Spec & Talent Loadout Reminder (Rated PvP before gates & Dungeons / Mythic+ before key starts).
+-- Saved per character in StinkieUIDB.loadoutReminders[charKey] so alts keep their own PvP/M+ loadouts.
+local function LoadoutStore(create)
+	if not StinkieUIDB then return nil end
+	if create and not StinkieUIDB.loadoutReminders then StinkieUIDB.loadoutReminders = {} end
+	local map = StinkieUIDB.loadoutReminders
+	if not map then return nil end
+	local key = (ns.CharKey and ns.CharKey()) or UnitName("player") or "Player"
+	if create and not map[key] then map[key] = {} end
+	return map[key]
+end
+
+function REM.CurrentSpecAndLoadout()
+	local getSpec = (C_SpecializationInfo and C_SpecializationInfo.GetSpecialization) or _G.GetSpecialization
+	local getInfo = (C_SpecializationInfo and C_SpecializationInfo.GetSpecializationInfo) or _G.GetSpecializationInfo
+	if not (getSpec and getInfo) then return nil end
+	local ok, idx = pcall(getSpec)
+	if not (ok and type(idx) == "number" and idx > 0) then return nil end
+	local ok2, specID, specName, _, specIcon = pcall(getInfo, idx)
+	if not (ok2 and type(specID) == "number" and specID > 0) then return nil end
+	local configID, loadoutName
+	if C_ClassTalents and C_ClassTalents.GetLastSelectedSavedConfigID then
+		local okC, cid = pcall(C_ClassTalents.GetLastSelectedSavedConfigID, specID)
+		if okC and type(cid) == "number" and cid > 0 then
+			configID = cid
+			if C_Traits and C_Traits.GetConfigInfo then
+				local okI, info = pcall(C_Traits.GetConfigInfo, cid)
+				if okI and ns.istable(info) and type(info.name) == "string" and info.name ~= "" then
+					loadoutName = info.name
+				end
+			end
+		end
+	end
+	return specID, specName, specIcon, configID, loadoutName or "Starter / Custom"
+end
+
+-- Returns the player's available specs: { { index, specID, name, icon }, ... }
+function REM.CharacterSpecs()
+	local out = {}
+	local _, _, classID = UnitClass("player")
+	local numSpecs = C_SpecializationInfo and C_SpecializationInfo.GetNumSpecializationsForClassID and classID
+		and C_SpecializationInfo.GetNumSpecializationsForClassID(classID) or 0
+	if numSpecs > 0 and GetSpecializationInfoForClassID then
+		for i = 1, numSpecs do
+			local ok, sid, sname, _, sicon = pcall(GetSpecializationInfoForClassID, classID, i)
+			if ok and type(sid) == "number" and sid > 0 then
+				out[#out + 1] = { index = i, specID = sid, name = sname or ("Spec " .. i), icon = sicon or 132222 }
+			end
+		end
+	elseif GetNumSpecializations then
+		local getInfo = (C_SpecializationInfo and C_SpecializationInfo.GetSpecializationInfo) or _G.GetSpecializationInfo
+		local n = GetNumSpecializations() or 0
+		for i = 1, n do
+			local ok, sid, sname, _, sicon = pcall(getInfo, i)
+			if ok and type(sid) == "number" and sid > 0 then
+				out[#out + 1] = { index = i, specID = sid, name = sname or ("Spec " .. i), icon = sicon or 132222 }
+			end
+		end
+	end
+	return out
+end
+
+-- Returns Blizzard saved talent loadouts for specID: { { configID, name }, ... }
+function REM.SpecLoadouts(specID)
+	local out = {}
+	if not (specID and C_ClassTalents and C_ClassTalents.GetConfigIDsBySpecID) then return out end
+	local ok, ids = pcall(C_ClassTalents.GetConfigIDsBySpecID, specID)
+	if not (ok and ns.istable(ids)) then return out end
+	for _, cid in ipairs(ids) do
+		if type(cid) == "number" and cid > 0 then
+			local name
+			if C_Traits and C_Traits.GetConfigInfo then
+				local okI, info = pcall(C_Traits.GetConfigInfo, cid)
+				if okI and ns.istable(info) and type(info.name) == "string" and info.name ~= "" then
+					name = info.name
+				end
+			end
+			out[#out + 1] = { configID = cid, name = name or ("Loadout " .. cid) }
+		end
+	end
+	table.sort(out, function(a, b) return a.name < b.name end)
+	return out
+end
+
+local function SpecRuleTable(mode, create)
+	local st = LoadoutStore(create)
+	if not st then return nil end
+	if create and not st.bySpec then st.bySpec = {} end
+	if not st.bySpec then return nil end
+	if create and not st.bySpec[mode] then st.bySpec[mode] = {} end
+	return st.bySpec[mode]
+end
+
+-- Gets per-spec rule for mode ("pvp"|"dungeon"):
+-- nil / "check" | { mode = "off" } | { mode = "wrong_spec" } | { mode = "loadout", configID, loadoutName }
+function REM.GetSpecRule(mode, specID)
+	if not (specID and (mode == "pvp" or mode == "dungeon")) then return nil end
+	local by = SpecRuleTable(mode, false)
+	if by and by[specID] then return by[specID] end
+	-- Backward compat with single-entry saved expected loadout
+	local st = LoadoutStore(false)
+	local legacy = st and st[mode]
+	if legacy and legacy.specID then
+		if legacy.specID == specID then
+			return { mode = "loadout", configID = legacy.configID, loadoutName = legacy.loadoutName }
+		end
+		return { mode = "wrong_spec", expectedSpecName = legacy.specName, expectedLoadoutName = legacy.loadoutName }
+	end
+	return nil
+end
+
+function REM.GetSpecRuleValue(mode, specID)
+	local r = REM.GetSpecRule(mode, specID)
+	if not r then return "check" end
+	if r.mode == "off" then return "off" end
+	if r.mode == "wrong_spec" then return "wrong_spec" end
+	if r.mode == "loadout" then
+		if r.configID then return "cfg:" .. tostring(r.configID) end
+		if r.loadoutName then return "name:" .. tostring(r.loadoutName) end
+	end
+	return "check"
+end
+
+function REM.SetSpecRule(mode, specID, value)
+	if not (specID and (mode == "pvp" or mode == "dungeon")) then return nil end
+	local st = LoadoutStore(true)
+	if not st then return nil end
+	-- Once per-spec rules are edited, migrate away from legacy single-entry storage
+	st[mode] = nil
+	local by = SpecRuleTable(mode, true)
+	if not value or value == "" or value == "check" then
+		by[specID] = nil
+	elseif value == "off" then
+		by[specID] = { mode = "off" }
+	elseif value == "wrong_spec" then
+		by[specID] = { mode = "wrong_spec" }
+	else
+		local cidStr = type(value) == "string" and value:match("^cfg:(%d+)$")
+		local nameStr = type(value) == "string" and value:match("^name:(.+)$")
+		if cidStr then
+			local cid = tonumber(cidStr)
+			local lName
+			for _, lo in ipairs(REM.SpecLoadouts(specID)) do
+				if lo.configID == cid then lName = lo.name; break end
+			end
+			if not lName and C_Traits and C_Traits.GetConfigInfo then
+				local okI, info = pcall(C_Traits.GetConfigInfo, cid)
+				if okI and ns.istable(info) and type(info.name) == "string" then lName = info.name end
+			end
+			by[specID] = { mode = "loadout", configID = cid, loadoutName = lName or ("Loadout " .. cid) }
+		elseif nameStr then
+			by[specID] = { mode = "loadout", loadoutName = nameStr }
+		else
+			by[specID] = nil
+		end
+	end
+	REM.dismissedLoadoutKey = nil
+	REM.Update()
+	return by[specID]
+end
+
+function REM.DropdownItemsForSpec(mode, specID)
+	local items = {
+		{ "check", "Remind to check (default)" },
+		{ "off", "Off (no reminder for this spec)" },
+		{ "wrong_spec", "Warn: wrong spec" },
+	}
+	local seen = {}
+	for _, lo in ipairs(REM.SpecLoadouts(specID)) do
+		local val = "cfg:" .. tostring(lo.configID)
+		seen[val] = true
+		items[#items + 1] = { val, lo.name }
+	end
+	local cur = REM.GetSpecRuleValue(mode, specID)
+	if cur ~= "check" and cur ~= "off" and cur ~= "wrong_spec" and not seen[cur] then
+		local r = REM.GetSpecRule(mode, specID)
+		local label = (r and r.loadoutName) or cur
+		items[#items + 1] = { cur, label .. " (saved)" }
+	end
+	return items
+end
+
+function REM.GetExpectedLoadout(mode)
+	local st = LoadoutStore(false)
+	return st and st[mode] or nil
+end
+
+function REM.SetExpectedLoadout(mode)
+	if mode ~= "pvp" and mode ~= "dungeon" then return nil end
+	local specID, specName, specIcon, configID, loadoutName = REM.CurrentSpecAndLoadout()
+	if not specID then return nil end
+	local st = LoadoutStore(true)
+	if not st then return nil end
+	st[mode] = nil
+	local by = SpecRuleTable(mode, true)
+	by[specID] = { mode = "loadout", configID = configID, loadoutName = loadoutName }
+	REM.dismissedLoadoutKey = nil
+	REM.Update()
+	return { specID = specID, specName = specName, specIcon = specIcon, configID = configID, loadoutName = loadoutName }
+end
+
+function REM.ClearExpectedLoadout(mode)
+	local st = LoadoutStore(false)
+	if st then
+		st[mode] = nil
+		if st.bySpec then st.bySpec[mode] = nil end
+	end
+	REM.dismissedLoadoutKey = nil
+	REM.Update()
+end
+
+function REM.IsRatedPvP()
+	local P = C_PvP
+	if not P then return false end
+	for _, fnName in ipairs({ "IsRatedMap", "IsRatedSoloShuffle", "IsRatedSoloRBG", "IsRatedArena", "IsRatedBattleground", "IsInRatedMatchWithDeserterPenalty" }) do
+		local fn = P[fnName]
+		if fn then
+			local ok, v = pcall(fn)
+			if ok and not issecret(v) and v == true then return true end
+		end
+	end
+	return false
+end
+
+function REM.LoadoutReminderState()
+	local c = rcfg()
+	if not c.loadoutReminder then return nil end
+	if UnitAffectingCombat("player") or (UnitIsDeadOrGhost and UnitIsDeadOrGhost("player")) then return nil end
+	local instName, kind = GetInstanceInfo and GetInstanceInfo() or nil, select(2, IsInInstance())
+	if issecret(instName) then instName = nil end
+	local mode
+	if c.loadoutPvP ~= false and REM.BeforePvPGates() and REM.IsRatedPvP() then
+		mode = "pvp"
+	elseif c.loadoutDungeon ~= false and kind == "party" then
+		local activeMPlus = C_ChallengeMode and C_ChallengeMode.IsChallengeModeActive and C_ChallengeMode.IsChallengeModeActive()
+		if not activeMPlus then mode = "dungeon" end
+	end
+	if not mode then
+		REM.dismissedLoadoutKey = nil
+		return nil
+	end
+	local specID, specName, specIcon, configID, loadoutName = REM.CurrentSpecAndLoadout()
+	if not specID then return nil end
+	local ctxKey = mode .. ":" .. tostring(instName or kind or "") .. ":" .. tostring(specID) .. ":" .. tostring(configID or 0)
+	if REM.dismissedLoadoutKey == ctxKey then return nil end
+	local rule = REM.GetSpecRule(mode, specID)
+	local whereLabel = mode == "pvp" and "Rated PvP" or "Dungeon"
+	if rule then
+		if rule.mode == "off" then return nil end
+		if rule.mode == "wrong_spec" then
+			local curStr = string.format("%s (%s)", specName or "?", loadoutName or "Custom")
+			local expNote = rule.expectedSpecName
+				and string.format("\nExpected for %s: %s (%s)", whereLabel, rule.expectedSpecName, rule.expectedLoadoutName or "Custom")
+				or string.format("\n%s is marked as wrong spec for %s.", specName or "This spec", whereLabel)
+			return {
+				mode = mode, mismatch = true, ctxKey = ctxKey,
+				icon = specIcon or 132222,
+				text = string.format("WRONG %s SPEC: %s", whereLabel:upper(), specName or "?"),
+				detail = string.format("Current: %s%s\nClick to dismiss until next match/dungeon.", curStr, expNote),
+			}
+		end
+		if rule.mode == "loadout" then
+			local sameLoadout = (rule.configID and configID and rule.configID == configID)
+				or (rule.loadoutName and rule.loadoutName == loadoutName)
+			if sameLoadout then return nil end
+			local curStr = string.format("%s (%s)", specName or "?", loadoutName or "Custom")
+			local expName = rule.loadoutName or "Saved Loadout"
+			return {
+				mode = mode, mismatch = true, ctxKey = ctxKey,
+				icon = specIcon or 132222,
+				text = string.format("WRONG %s LOADOUT: %s — expected %s", whereLabel:upper(), curStr, expName),
+				detail = string.format("Current: %s\nExpected for %s (%s): %s\nClick to dismiss until next match/dungeon.", curStr, specName or "?", whereLabel, expName),
+			}
+		end
+	end
+	return {
+		mode = mode, mismatch = false, ctxKey = ctxKey,
+		icon = specIcon or 132222,
+		text = string.format("CHECK %s LOADOUT: %s — %s", whereLabel:upper(), specName or "?", loadoutName or "Custom"),
+		detail = string.format("Current: %s (%s)\nPick a preferred loadout for %s in Quality of Life > Reminders to only warn on mismatches.\nClick to dismiss.", specName or "?", loadoutName or "Custom", specName or "this spec"),
+	}
+end
+
+-- GPU-driven pulsing flash/glow aura for high-visibility reminders (zero OnUpdate CPU).
+local function SetReminderGlow(frame, on, color)
+	if not frame then return end
+	local g = frame.SUIRemGlow
+	if not on then
+		if g then
+			if g.ag and g.ag.Stop then g.ag:Stop() end
+			g:Hide()
+		end
+		return
+	end
+	local col = color or { 1.00, 0.30, 0.20 }
+	if not g then
+		g = CreateFrame("Frame", nil, frame)
+		local lvl = (frame.GetFrameLevel and frame:GetFrameLevel()) or 1
+		g:SetFrameLevel(math.max(0, lvl - 1))
+		g:SetPoint("TOPLEFT", frame, "TOPLEFT", -6, 6)
+		g:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 6, -6)
+		-- Soft outer bloom + crisp inner bright border + subtle pulsing wash, all ADD blend
+		local wash = g:CreateTexture(nil, "BACKGROUND")
+		wash:SetAllPoints()
+		wash:SetBlendMode("ADD")
+		g.wash = wash
+		local outer = {}
+		for i = 1, 4 do
+			local t = g:CreateTexture(nil, "BORDER")
+			t:SetBlendMode("ADD")
+			outer[i] = t
+		end
+		outer[1]:SetPoint("TOPLEFT", -3, 3); outer[1]:SetPoint("TOPRIGHT", 3, 3); outer[1]:SetHeight(5)
+		outer[2]:SetPoint("BOTTOMLEFT", -3, -3); outer[2]:SetPoint("BOTTOMRIGHT", 3, -3); outer[2]:SetHeight(5)
+		outer[3]:SetPoint("TOPLEFT", -3, 3); outer[3]:SetPoint("BOTTOMLEFT", -3, -3); outer[3]:SetWidth(5)
+		outer[4]:SetPoint("TOPRIGHT", 3, 3); outer[4]:SetPoint("BOTTOMRIGHT", 3, -3); outer[4]:SetWidth(5)
+		g.outer = outer
+		local inner = {}
+		for i = 1, 4 do
+			local t = g:CreateTexture(nil, "ARTWORK")
+			t:SetBlendMode("ADD")
+			inner[i] = t
+		end
+		inner[1]:SetPoint("TOPLEFT", 1, -1); inner[1]:SetPoint("TOPRIGHT", -1, -1); inner[1]:SetHeight(2)
+		inner[2]:SetPoint("BOTTOMLEFT", 1, 1); inner[2]:SetPoint("BOTTOMRIGHT", -1, 1); inner[2]:SetHeight(2)
+		inner[3]:SetPoint("TOPLEFT", 1, -1); inner[3]:SetPoint("BOTTOMLEFT", 1, 1); inner[3]:SetWidth(2)
+		inner[4]:SetPoint("TOPRIGHT", -1, -1); inner[4]:SetPoint("BOTTOMRIGHT", -1, 1); inner[4]:SetWidth(2)
+		g.inner = inner
+		if g.CreateAnimationGroup then
+			local ag = g:CreateAnimationGroup()
+			ag:SetLooping("BOUNCE")
+			local a = ag:CreateAnimation("Alpha")
+			a:SetFromAlpha(0.20)
+			a:SetToAlpha(1.00)
+			a:SetDuration(0.42)
+			a:SetSmoothing("IN_OUT")
+			g.ag = ag
+		end
+		frame:HookScript("OnHide", function()
+			if g.ag and g.ag.Stop then g.ag:Stop() end
+		end)
+		frame.SUIRemGlow = g
+	end
+	g.wash:SetColorTexture(col[1], col[2], col[3], 0.24)
+	for i = 1, 4 do
+		g.outer[i]:SetColorTexture(col[1], col[2], col[3], 0.55)
+		g.inner[i]:SetColorTexture(math.min(1, col[1] + 0.25), math.min(1, col[2] + 0.25), math.min(1, col[3] + 0.25), 0.95)
+	end
+	g:Show()
+	if g.ag and (not g.ag.IsPlaying or not g.ag:IsPlaying()) then g.ag:Play() end
+end
+REM.SetReminderGlow = SetReminderGlow
+
 local function CreateAlertBox(name, moverKey, moverLabel, pointKey, iconTex, borderCol)
 	local f = CreateFrame("Frame", name, UIParent)
 	f:SetFrameStrata("HIGH")
@@ -2709,6 +3062,7 @@ function REM.Update()
 		f.SUIActive = c.missingPet and true or false
 		local show = (REM.testing and c.missingPet) or (mode ~= nil)
 		f:SetShown(show and true or false)
+		SetReminderGlow(f, show and c.missingPetGlow, useSac and { 0.85, 0.30, 1.00 } or { 1.00, 0.22, 0.18 })
 	end
 	if REM.buffFrame then
 		local f = REM.buffFrame
@@ -2757,7 +3111,9 @@ function REM.Update()
 		f:SetSize(n * sz + (n - 1) * gap, sz)
 		ns:ApplyPoint(f, c.missingBuffsPoint)
 		f.SUIActive = c.missingBuffs and true or false
-		f:SetShown(#list > 0)
+		local showBuffs = #list > 0
+		f:SetShown(showBuffs)
+		SetReminderGlow(f, showBuffs and c.missingBuffsGlow, { 1.00, 0.28, 0.25 })
 	end
 	if REM.ssFrame then
 		local f = REM.ssFrame
@@ -2767,6 +3123,7 @@ function REM.Update()
 		f.SUIActive = c.soulstoneRaid and true or false
 		local show = (REM.testing and c.soulstoneRaid) or REM.ShouldShowSoulstone()
 		f:SetShown(show and true or false)
+		SetReminderGlow(f, show and c.soulstoneGlow, { 0.78, 0.42, 1.00 })
 	end
 	if REM.consFrame then
 		local f = REM.consFrame
@@ -2815,7 +3172,39 @@ function REM.Update()
 		f:SetSize(n * sz + (n - 1) * gap, sz)
 		ns:ApplyPoint(f, c.consumablesPoint)
 		f.SUIActive = c.consumables and true or false
-		f:SetShown(#list > 0)
+		local showCons = #list > 0
+		f:SetShown(showCons)
+		SetReminderGlow(f, showCons and c.consumablesGlow, { 1.00, 0.62, 0.15 })
+	end
+	if REM.loadoutFrame then
+		local f = REM.loadoutFrame
+		local sz = c.loadoutSize or 36
+		local st = REM.LoadoutReminderState()
+		if not st and REM.testing and c.loadoutReminder then
+			local _, sName, sIcon, _, lName = REM.CurrentSpecAndLoadout()
+			st = {
+				mismatch = false, icon = sIcon or 132222,
+				text = string.format("CHECK LOADOUT: %s — %s", sName or "Demonology", lName or "Mythic+"),
+				detail = "Preview: Spec & Talent Loadout reminder (Rated PvP before gates & Dungeons before key starts).",
+			}
+		end
+		f.loadoutState = st
+		f.SUIActive = c.loadoutReminder and true or false
+		if st then
+			f.icon:SetTexture(st.icon or 132222)
+			ns.ZoomIcon(f.icon)
+			if st.mismatch then
+				ns.SetBorderColor(f.iconBox, 1.00, 0.25, 0.25, 1)
+			else
+				ns.SetBorderColor(f.iconBox, 1.00, 0.78, 0.22, 1)
+			end
+			LayoutAlertBox(f, sz, st.text, c.loadoutTextStyle, c.loadoutPoint)
+			f:Show()
+			SetReminderGlow(f, c.loadoutGlow, st.mismatch and { 1.00, 0.25, 0.25 } or { 1.00, 0.78, 0.22 })
+		else
+			f:Hide()
+			SetReminderGlow(f, false)
+		end
 	end
 end
 
@@ -2851,6 +3240,22 @@ local function InitReminders()
 		function() return rcfg().consumablesPoint end,
 		function(p) rcfg().consumablesPoint = p end)
 	REM.consFrame:Hide()
+	REM.loadoutFrame = CreateAlertBox("StinkieUI_LoadoutReminder", "loadoutReminder", "Spec & Loadout Reminder", "loadoutPoint", 132222, { 1.00, 0.78, 0.22 })
+	REM.loadoutFrame:EnableMouse(true)
+	REM.loadoutFrame:SetScript("OnMouseUp", function(self)
+		if self.loadoutState and self.loadoutState.ctxKey then
+			REM.dismissedLoadoutKey = self.loadoutState.ctxKey
+			self:Hide()
+		end
+	end)
+	REM.loadoutFrame:SetScript("OnEnter", function(self)
+		if not (self.loadoutState and GameTooltip) then return end
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip:SetText(self.loadoutState.mismatch and "Wrong Spec / Talent Loadout" or "Check Spec / Talent Loadout", 1, 0.82, 0.25)
+		if self.loadoutState.detail then GameTooltip:AddLine(self.loadoutState.detail, 0.9, 0.9, 0.9, true) end
+		GameTooltip:Show()
+	end)
+	REM.loadoutFrame:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
 
 	-- Dedicated UNIT_AURA listener: only active out of combat when at least one reminder is on,
 	-- avoiding hundreds of wasted aura events per second during raids and M+ pulls.
@@ -2879,7 +3284,8 @@ local function InitReminders()
 
 	for _, ev in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA",
 		"UNIT_PET", "GROUP_ROSTER_UPDATE", "PVP_MATCH_STATE_CHANGED", "PLAYER_MOUNT_DISPLAY_CHANGED", "PLAYER_DEAD", "PLAYER_ALIVE",
-		"PLAYER_UNGHOST", "PLAYER_SPECIALIZATION_CHANGED", "SPELLS_CHANGED", "CHALLENGE_MODE_START" }) do
+		"PLAYER_UNGHOST", "PLAYER_SPECIALIZATION_CHANGED", "PLAYER_TALENT_UPDATE", "TRAIT_CONFIG_UPDATED",
+		"ACTIVE_COMBAT_CONFIG_CHANGED", "SPELLS_CHANGED", "CHALLENGE_MODE_START" }) do
 		ns:On(ev, QueueReminders)
 	end
 	ns:On("PLAYER_REGEN_DISABLED", function() SyncRemAuraEvent(true); QueueReminders() end)

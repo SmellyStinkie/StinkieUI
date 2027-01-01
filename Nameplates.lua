@@ -78,6 +78,40 @@ function NP.IsCustomColor(unit)
 	return false
 end
 
+-- Boss priority color: Blizzard's native UnitIsBossMob (100% secret-safe in Midnight M+ & Raids)
+-- with worldboss / skull-level fallback.
+function NP.IsBoss(unit)
+	local mp = ns.db.nameplates.mplusPriority
+	if not (mp and mp.boss and unit) then return false end
+	local isPlayer = UnitIsPlayer(unit)
+	if issecret(isPlayer) or isPlayer then return false end
+	if UnitIsBossMob then
+		local ok, b = pcall(UnitIsBossMob, unit)
+		if ok and not issecret(b) and b == true then return true end
+	end
+	local cls = UnitClassification and UnitClassification(unit)
+	if not issecret(cls) and cls == "worldboss" then return true end
+	local lvl = UnitLevel and UnitLevel(unit)
+	if not issecret(lvl) and type(lvl) == "number" and lvl == -1 then return true end
+	return false
+end
+
+-- Lieutenant / miniboss priority color: Blizzard's native UnitIsLieutenant (high-priority M+ elites /
+-- minibosses, 100% secret-safe in Midnight combat) with rareelite fallback.
+function NP.IsLieutenant(unit)
+	local mp = ns.db.nameplates.mplusPriority
+	if not (mp and mp.lieutenant and unit) then return false end
+	local isPlayer = UnitIsPlayer(unit)
+	if issecret(isPlayer) or isPlayer then return false end
+	if UnitIsLieutenant then
+		local ok, l = pcall(UnitIsLieutenant, unit)
+		if ok and not issecret(l) and l == true then return true end
+	end
+	local cls = UnitClassification and UnitClassification(unit)
+	if not issecret(cls) and cls == "rareelite" then return true end
+	return false
+end
+
 -- Caster priority color: enemy units whose active power bar is Mana (with max mana > 0).
 -- NPCs only by default so PvP enemy players keep their class colors unless opted in.
 function NP.IsCaster(unit)
@@ -153,6 +187,12 @@ local function UpdateColor(f)
 		f.Health:SetStatusBarColor(c[1], c[2], c[3])
 	elseif not f.friendly and NP.IsCustomColor(f.unit) then
 		local c = cfg.customColors.color
+		f.Health:SetStatusBarColor(c[1], c[2], c[3])
+	elseif not f.friendly and NP.IsBoss(f.unit) then
+		local c = cfg.mplusPriority.bossColor
+		f.Health:SetStatusBarColor(c[1], c[2], c[3])
+	elseif not f.friendly and NP.IsLieutenant(f.unit) then
+		local c = cfg.mplusPriority.lieutenantColor
 		f.Health:SetStatusBarColor(c[1], c[2], c[3])
 	elseif not f.friendly and NP.IsCaster(f.unit) then
 		local c = cfg.casterColor.color

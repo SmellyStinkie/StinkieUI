@@ -10226,8 +10226,8 @@ do
 		_G.Screenshot, _G.GetAchievementCategory, _G.GetCategoryInfo, _G.GetAchievementInfo = oldShot, oldCat, oldCatInfo, oldAch
 
 		-- Custom toast mover & AlertFrame anchoring
-		check("Toast mover registered and off by default",
-			SK.toastAnchor ~= nil and ns.movers.toasts ~= nil and sc.toastMove == false and SK.toastAnchor.SUIActive == false)
+		check("Toast mover registered and active in Preview Mode whenever toasts are enabled",
+			SK.toastAnchor ~= nil and ns.movers.toasts ~= nil and sc.toastMove == false and SK.toastAnchor.SUIActive == true)
 		local oldAF = _G.AlertFrame
 		local afPt, afRel
 		local fakeAF = MOCK.NewObj("Frame", nil, UIParent)
@@ -10236,7 +10236,7 @@ do
 		_G.AlertFrame = fakeAF
 		sc.toastMove, sc.toastGrowth = true, "DOWN"
 		SK:Refresh()
-		check("Enabling toastMove activates mover and anchors AlertFrame to toastAnchor",
+		check("Enabling toastMove keeps mover active and anchors AlertFrame to toastAnchor",
 			SK.toastAnchor.SUIActive == true and afRel == SK.toastAnchor and afPt == "TOP")
 		local pm = SK.PreviewToast("achievement")
 		check("PreviewToast anchors onto toastAnchor when toastMove is on", pm and pm:IsShown())
@@ -10244,7 +10244,12 @@ do
 		sc.toastMove, sc.toastGrowth = false, "UP"
 		_G.AlertFrame = oldAF
 		SK:Refresh()
-		check("Disabling toastMove deactivates mover", SK.toastAnchor.SUIActive == false)
+		check("Toast mover stays active while toast skins are on so Preview Mode can move it", SK.toastAnchor.SUIActive == true)
+		sc.achievementToasts, sc.otherToasts = false, false
+		SK:Refresh()
+		check("Disabling all toast skins deactivates toast mover", SK.toastAnchor.SUIActive == false)
+		sc.achievementToasts, sc.otherToasts = true, true
+		SK:Refresh()
 		-- Moving via SetMoverPoint automatically enables toastMove so preview toasts follow immediately
 		ns:SetMoverPoint("toasts", { "TOP", 0, -180 })
 		check("SetMoverPoint on toasts auto-enables toastMove and updates toastPoint",
@@ -11720,9 +11725,11 @@ end
 
 -- Visual theme system (Stinkie Flat / WoW Plus), secret-size backdrop safety & toast inner glow
 do
-	check("Two themes registered: flat, wowPlus (unknown falls back to flat)",
-		ns.THEMES and #ns.THEMES == 2 and ns.Theme("flat").name == "Stinkie Flat"
-		and ns.Theme("wowPlus").name == "WoW Plus" and ns.Theme("wowDefault").id == "flat")
+	check("Three themes registered: flat, wowPlus, blizzardTools (unknown falls back to flat)",
+		ns.THEMES and #ns.THEMES == 3 and ns.Theme("flat").name == "Stinkie Flat"
+		and ns.Theme("wowPlus").name == "WoW Plus"
+		and ns.Theme("blizzardTools").name == "WoW Default (Tools Only)"
+		and ns.Theme("wowDefault").id == "flat")
 
 	local origTheme = ns.db.theme
 	local origFont = ns.db.font
@@ -12327,6 +12334,358 @@ do
 			pcb.preview = nil
 			pcb:Hide()
 		end
+	end
+
+	do
+		-- 9. Parchment toasts (e.g. Housing Endeavor Task Completed) brighten dark-ink FontStrings on dark cards
+		local ef = MOCK.NewObj("Frame", nil, UIParent)
+		local eTitle = ef:CreateFontString(nil, "OVERLAY")
+		local eBody = ef:CreateFontString(nil, "OVERLAY")
+		local eTitleCol, eBodyCol = { 0.15, 0.10, 0.05, 1 }, { 0.18, 0.12, 0.08, 1 }
+		eTitle.GetTextColor = function() return eTitleCol[1], eTitleCol[2], eTitleCol[3], eTitleCol[4] end
+		eTitle.SetTextColor = function(_, r, g, b, a) eTitleCol = { r, g, b, a } end
+		eBody.GetTextColor = function() return eBodyCol[1], eBodyCol[2], eBodyCol[3], eBodyCol[4] end
+		eBody.SetTextColor = function(_, r, g, b, a) eBodyCol = { r, g, b, a } end
+		ef.Title = eTitle
+		ef.TaskName = eBody
+		ns.Skins.SkinOtherToast(ef, { 0.92, 0.72, 0.24 }, true)
+		check("SkinOtherToast brightens dark parchment-ink text on Housing Endeavor toasts",
+			eTitleCol[1] > 0.7 and eBodyCol[1] > 0.8 and eBodyCol[2] > 0.8 and eBodyCol[3] > 0.8)
+	end
+
+	do
+		-- 10. Trading Post / Traveler's Log toast hides wide Blizzard background textures while keeping icons
+		local tp = MOCK.NewObj("Frame", nil, UIParent)
+		local bgTex = tp:CreateTexture(nil, "BACKGROUND")
+		bgTex:SetSize(300, 72)
+		local iconTex = tp:CreateTexture(nil, "ARTWORK")
+		iconTex:SetSize(44, 44)
+		local tpTitle = tp:CreateFontString(nil, "OVERLAY")
+		local tpCol = { 0.12, 0.08, 0.04, 1 }
+		tpTitle.GetTextColor = function() return tpCol[1], tpCol[2], tpCol[3], tpCol[4] end
+		tpTitle.SetTextColor = function(_, r, g, b, a) tpCol = { r, g, b, a } end
+		tp.Title = tpTitle
+		tp.GetRegions = function() return bgTex, iconTex, tpTitle end
+		ns.Skins.SkinOtherToast(tp, { 0.92, 0.72, 0.24 }, true)
+		check("SkinOtherToast hides wide Trading Post background texture but preserves small icon",
+			(bgTex:GetAlpha() == 0 or not bgTex:IsShown()) and iconTex:GetAlpha() > 0)
+		check("SkinOtherToast brightens dark ink on Trading Post toast", tpCol[1] > 0.7)
+
+		-- 10b. SkinOtherToast locks its card strictly BEHIND Blizzard's toast (even at lvl=1 on HIGH/DIALOG)
+		local lowToast = MOCK.NewObj("Frame", nil, UIParent)
+		lowToast:SetFrameStrata("HIGH")
+		lowToast:SetFrameLevel(1)
+		local hiToast = MOCK.NewObj("Frame", nil, UIParent)
+		hiToast:SetFrameStrata("DIALOG")
+		hiToast:SetFrameLevel(5)
+		local captured = {}
+		local origCreate = _G.CreateFrame
+		_G.CreateFrame = function(kind, name, parent, tpl)
+			local f = origCreate(kind, name, parent, tpl)
+			if parent == lowToast or parent == hiToast then captured[parent] = captured[parent] or f end
+			return f
+		end
+		ns.Skins.SkinOtherToast(lowToast, { 0.92, 0.72, 0.24 }, true)
+		ns.Skins.SkinOtherToast(hiToast, { 0.92, 0.72, 0.24 }, true)
+		_G.CreateFrame = origCreate
+		for i = #MOCK.timers, 1, -1 do
+			local t = MOCK.timers[i]
+			if t and t.fn then table.remove(MOCK.timers, i); t.fn() end
+		end
+		local lowCard, hiCard = captured[lowToast], captured[hiToast]
+		check("SkinOtherToast places lvl=1 HIGH toast card on fixed MEDIUM strata behind Blizzard text",
+			lowCard and lowCard._fixedStrata == true and lowCard._fixedLevel == true and lowCard:GetFrameStrata() == "MEDIUM")
+		check("SkinOtherToast places lvl=5 DIALOG toast card on fixed DIALOG lvl 4 behind Blizzard text",
+			hiCard and hiCard._fixedStrata == true and hiCard._fixedLevel == true
+				and hiCard:GetFrameStrata() == "DIALOG" and hiCard:GetFrameLevel() == 4)
+
+		-- 11. Preview Mode toast sample card & directly draggable preview toast
+		local SK = ns.Skins
+		local sc = ns.db.skins
+		sc.toastMove, sc.toastPoint = false, { "BOTTOM", 0, 145 }
+		SK:Refresh()
+		ns:SetLocked(false)
+		check("Toast mover shows sample preview card in Preview Mode",
+			SK.toastAnchor and SK.toastAnchor.sampleCard and SK.toastAnchor.sampleCard:IsShown())
+		ns:SetLocked(true)
+		check("Toast mover hides sample preview card when locked",
+			SK.toastAnchor and SK.toastAnchor.sampleCard and not SK.toastAnchor.sampleCard:IsShown())
+		local pv = SK.PreviewToast("achievement")
+		check("Preview toast is directly draggable", pv and pv:GetScript("OnDragStart") ~= nil and pv:GetScript("OnDragStop") ~= nil)
+		if pv and pv:GetScript("OnDragStop") then
+			pv.GetCenter = function() return 960, 820 end
+			pv:GetScript("OnDragStart")(pv)
+			pv:GetScript("OnDragStop")(pv)
+			check("Dragging a preview toast auto-enables toastMove and updates toastPoint",
+				sc.toastMove == true and sc.toastPoint ~= nil)
+			if pv:GetScript("OnClick") then pv:GetScript("OnClick")(pv) end
+		end
+		sc.toastMove, sc.toastPoint = false, { "BOTTOM", 0, 145 }
+		SK:Refresh()
+
+		-- 11b. Minor/loot toast scale is separate from achievement toast scale
+		check("minorToastScale defaults to 1.00", sc.minorToastScale == 1.00)
+		local oldToastScale, oldMinorScale = sc.toastScale, sc.minorToastScale
+		sc.toastScale, sc.minorToastScale = 1.30, 0.75
+		local minorToast = MOCK.NewObj("Frame", nil, UIParent)
+		local majorToast = MOCK.NewObj("Frame", nil, UIParent)
+		SK.SkinOtherToast(minorToast, { 0.75, 0.35, 1.00 }, true)
+		SK.SkinOtherToast(majorToast, { 1.00, 0.55, 0.15 }, false)
+		check("SkinOtherToast uses minorToastScale for subdued/loot toasts and toastScale for major toasts",
+			minorToast:GetScale() == 0.75 and majorToast:GetScale() == 1.30)
+		local pvAch = SK.PreviewToast("achievement")
+		local pvLoot = SK.PreviewToast("loot")
+		local uiScale = ns.db.scale or 1
+		check("PreviewToast applies separate scales to achievement vs loot previews",
+			pvAch and pvLoot and math.abs(pvAch:GetScale() - 1.30 * uiScale) < 0.001
+				and math.abs(pvLoot:GetScale() - 0.75 * uiScale) < 0.001)
+		sc.minorToastScale = 0.65
+		SK:Refresh()
+		check("Updating minorToastScale live-updates open loot preview toast scale",
+			math.abs(pvLoot:GetScale() - 0.65 * uiScale) < 0.001)
+		if pvAch and pvAch:GetScript("OnClick") then pvAch:GetScript("OnClick")(pvAch) end
+		if pvLoot and pvLoot:GetScript("OnClick") then pvLoot:GetScript("OnClick")(pvLoot) end
+		sc.toastScale, sc.minorToastScale = oldToastScale, oldMinorScale
+		SK:Refresh()
+	end
+
+	do
+		-- 12. Nameplates M+ priority colors (Boss / Lieutenant via native Midnight flags)
+		local NP = ns.Nameplates
+		local npCfg = ns.db.nameplates
+		local oldBoss, oldLt, oldClass, oldLvl = _G.UnitIsBossMob, _G.UnitIsLieutenant, _G.UnitClassification, _G.UnitLevel
+		check("M+ priority boss and lieutenant colors default off",
+			npCfg.mplusPriority.boss == false and npCfg.mplusPriority.lieutenant == false)
+		_G.UnitIsBossMob = function(u) return u == "nameplate1" end
+		_G.UnitIsLieutenant = function(u) return u == "nameplate2" end
+		_G.UnitClassification = function(u) return u == "nameplate3" and "rareelite" or "elite" end
+		_G.UnitLevel = function() return 90 end
+		check("NP.IsBoss returns false when disabled", NP.IsBoss("nameplate1") == false)
+		check("NP.IsLieutenant returns false when disabled", NP.IsLieutenant("nameplate2") == false)
+		npCfg.mplusPriority.boss = true
+		npCfg.mplusPriority.lieutenant = true
+		check("NP.IsBoss detects UnitIsBossMob non-player NPC", NP.IsBoss("nameplate1") == true and NP.IsBoss("player") == false)
+		check("NP.IsLieutenant detects UnitIsLieutenant and rareelite fallback",
+			NP.IsLieutenant("nameplate2") == true and NP.IsLieutenant("nameplate3") == true and NP.IsLieutenant("player") == false)
+		npCfg.mplusPriority.boss, npCfg.mplusPriority.lieutenant = false, false
+		_G.UnitIsBossMob, _G.UnitIsLieutenant, _G.UnitClassification, _G.UnitLevel = oldBoss, oldLt, oldClass, oldLvl
+	end
+
+	do
+		-- 13. Spec & Talent Loadout Reminder (Rated PvP and Dungeons, OOC)
+		local REM = ns.Reminders
+		local rc = ns.db.misc.reminders
+		local oldCombat = _G.UnitAffectingCombat
+		local oldInst = _G.IsInInstance
+		local oldInstInfo = _G.GetInstanceInfo
+		local oldRated = C_PvP.IsRatedMap
+		local oldCM = C_ChallengeMode and C_ChallengeMode.IsChallengeModeActive
+		local oldSpec = C_SpecializationInfo.GetSpecialization
+		local oldSpecInfo = C_SpecializationInfo.GetSpecializationInfo
+		local oldLastCfg = C_ClassTalents.GetLastSelectedSavedConfigID
+		local oldCfgInfo = C_Traits.GetConfigInfo
+		local oldBeforeGates = REM.BeforePvPGates
+
+		local curSpec, curCfg, curLoadout = 266, 101, "M+ Demo"
+		_G.UnitAffectingCombat = function() return false end
+		_G.IsInInstance = function() return true, "party" end
+		_G.GetInstanceInfo = function() return "Altar of Fangs", "party" end
+		C_PvP.IsRatedMap = function() return false end
+		if C_ChallengeMode then C_ChallengeMode.IsChallengeModeActive = function() return false end end
+		C_SpecializationInfo.GetSpecialization = function() return 2 end
+		C_SpecializationInfo.GetSpecializationInfo = function()
+			return curSpec, (curSpec == 266 and "Demonology" or "Destruction"), "", 136172
+		end
+		C_ClassTalents.GetLastSelectedSavedConfigID = function() return curCfg end
+		C_Traits.GetConfigInfo = function(id) return id == curCfg and { name = curLoadout } or nil end
+		REM.BeforePvPGates = function() return false end
+
+		check("Loadout reminder defaults off", rc.loadoutReminder == false)
+		check("LoadoutReminderState returns nil when disabled", REM.LoadoutReminderState() == nil)
+		rc.loadoutReminder = true
+		REM.ClearExpectedLoadout("dungeon")
+		REM.ClearExpectedLoadout("pvp")
+		REM.dismissedLoadoutKey = nil
+
+		local st1 = REM.LoadoutReminderState()
+		check("Dungeon pre-key shows CHECK reminder when no preferred loadout is saved",
+			st1 ~= nil and st1.mode == "dungeon" and st1.mismatch == false and st1.text:find("CHECK DUNGEON LOADOUT"))
+
+		REM.SetExpectedLoadout("dungeon")
+		check("Matching saved dungeon spec+loadout hides reminder", REM.LoadoutReminderState() == nil)
+
+		curLoadout = "Raid Single Target"; curCfg = 102
+		local st2 = REM.LoadoutReminderState()
+		check("Mismatched dungeon loadout shows WRONG warning",
+			st2 ~= nil and st2.mode == "dungeon" and st2.mismatch == true and st2.text:find("WRONG DUNGEON LOADOUT"))
+
+		-- Clicking dismiss hides for this dungeon context
+		REM.dismissedLoadoutKey = st2.ctxKey
+		check("Dismissed loadout reminder stays hidden for same context", REM.LoadoutReminderState() == nil)
+		REM.dismissedLoadoutKey = nil
+
+		-- Active M+ hides reminder
+		if C_ChallengeMode then
+			C_ChallengeMode.IsChallengeModeActive = function() return true end
+			check("Active M+ key hides loadout reminder", REM.LoadoutReminderState() == nil)
+			C_ChallengeMode.IsChallengeModeActive = function() return false end
+		end
+
+		-- Rated PvP before gates
+		_G.IsInInstance = function() return true, "arena" end
+		_G.GetInstanceInfo = function() return "Nagrand Arena", "arena" end
+		REM.BeforePvPGates = function() return true end
+		C_PvP.IsRatedMap = function() return true end
+		local st3 = REM.LoadoutReminderState()
+		check("Rated PvP before gates shows CHECK reminder when no PvP loadout saved",
+			st3 ~= nil and st3.mode == "pvp" and st3.mismatch == false and st3.text:find("CHECK RATED PVP LOADOUT"))
+		REM.SetExpectedLoadout("pvp")
+		check("Matching saved PvP loadout hides reminder", REM.LoadoutReminderState() == nil)
+		curCfg = 199; curLoadout = "M+ AoE"
+		local st4 = REM.LoadoutReminderState()
+		check("Wrong loadout in Rated PvP shows WRONG warning",
+			st4 ~= nil and st4.mode == "pvp" and st4.mismatch == true and st4.text:find("WRONG RATED PVP LOADOUT"))
+
+		-- Cleanup
+		REM.ClearExpectedLoadout("dungeon")
+		REM.ClearExpectedLoadout("pvp")
+		REM.dismissedLoadoutKey = nil
+		rc.loadoutReminder = false
+		_G.UnitAffectingCombat = oldCombat
+		_G.IsInInstance = oldInst
+		_G.GetInstanceInfo = oldInstInfo
+		C_PvP.IsRatedMap = oldRated
+		if C_ChallengeMode then C_ChallengeMode.IsChallengeModeActive = oldCM end
+		C_SpecializationInfo.GetSpecialization = oldSpec
+		C_SpecializationInfo.GetSpecializationInfo = oldSpecInfo
+		C_ClassTalents.GetLastSelectedSavedConfigID = oldLastCfg
+		C_Traits.GetConfigInfo = oldCfgInfo
+		REM.BeforePvPGates = oldBeforeGates
+		REM.Update()
+	end
+
+	do
+		-- 14. Arena / Party target border fix: ApplyTargetBorder must NEVER force Highlight alpha to 1
+		local hl = MOCK.NewObj("Frame", nil, UIParent)
+		hl.edges = {}
+		for i = 1, 4 do hl.edges[i] = hl:CreateTexture(nil, "OVERLAY") end
+		hl:SetAlpha(0)
+		ns.ApplyTargetBorder(hl, UIParent, { 1, 1, 1 }, 2, 1, "none")
+		check("ApplyTargetBorder keeps non-targeted highlight at alpha 0", hl:GetAlpha() == 0)
+		ns.ApplyTargetBorder(hl, UIParent, { 1, 1, 1 }, 2, 1, "pulse")
+		check("ApplyTargetBorder with pulse glow keeps parent highlight alpha 0", hl:GetAlpha() == 0)
+		-- Party Refresh with no target leaves all non-targeted party frames at Highlight alpha 0
+		local oldUIS = _G.UnitIsUnit
+		_G.UnitIsUnit = function() return false end
+		ns.Party:Refresh()
+		local allZero = true
+		for _, pf in ipairs(ns.Party.frames or {}) do
+			if pf.Highlight and pf.Highlight:GetAlpha() ~= 0 then allZero = false end
+		end
+		check("Party:Refresh does not show target border on non-targeted party frames", allZero)
+		_G.UnitIsUnit = oldUIS
+	end
+
+	do
+		-- 15. Per-reminder pulsing glow option
+		local REM = ns.Reminders
+		local rc = ns.db.misc.reminders
+		check("Reminder glow options default off",
+			rc.missingPetGlow == false and rc.loadoutGlow == false and rc.missingBuffsGlow == false
+				and rc.soulstoneGlow == false and rc.consumablesGlow == false)
+		local oldPet, oldPetGlow = rc.missingPet, rc.missingPetGlow
+		rc.missingPet, rc.missingPetGlow = true, true
+		REM.SetTestMode(true)
+		check("Enabling missingPetGlow shows pulsing glow overlay when pet reminder is visible",
+			REM.petFrame and REM.petFrame.SUIRemGlow and REM.petFrame.SUIRemGlow:IsShown())
+		rc.missingPetGlow = false
+		REM.Update()
+		check("Disabling missingPetGlow hides glow overlay",
+			REM.petFrame and REM.petFrame.SUIRemGlow and not REM.petFrame.SUIRemGlow:IsShown())
+		REM.SetTestMode(false)
+		rc.missingPet, rc.missingPetGlow = oldPet, oldPetGlow
+		REM.Update()
+	end
+
+	do
+		-- 16. Per-spec loadout dropdown rules (Rated PvP & Dungeon / M+)
+		local REM = ns.Reminders
+		local rc = ns.db.misc.reminders
+		local oldCombat = _G.UnitAffectingCombat
+		local oldInst, oldInstInfo = _G.IsInInstance, _G.GetInstanceInfo
+		local oldSpec, oldSpecInfo = C_SpecializationInfo.GetSpecialization, C_SpecializationInfo.GetSpecializationInfo
+		local oldLastCfg, oldBySpec = C_ClassTalents.GetLastSelectedSavedConfigID, C_ClassTalents.GetConfigIDsBySpecID
+		local oldCfgInfo = C_Traits.GetConfigInfo
+		local oldCM = C_ChallengeMode and C_ChallengeMode.IsChallengeModeActive
+
+		local specs = REM.CharacterSpecs()
+		check("REM.CharacterSpecs returns all Warlock specs in mock", #specs == 3 and specs[1].specID == 265 and specs[2].specID == 266)
+		C_ClassTalents.GetConfigIDsBySpecID = function(sid) return sid == 266 and { 201, 202 } or { 301 } end
+		C_Traits.GetConfigInfo = function(cid)
+			local names = { [201] = "M+ Demo", [202] = "Raid Demo", [301] = "Arena Destro" }
+			return names[cid] and { name = names[cid] } or nil
+		end
+		local items266 = REM.DropdownItemsForSpec("dungeon", 266)
+		check("DropdownItemsForSpec includes default choices plus saved Blizzard loadouts", #items266 == 5)
+
+		_G.UnitAffectingCombat = function() return false end
+		_G.IsInInstance = function() return true, "party" end
+		_G.GetInstanceInfo = function() return "Murder Row", "party" end
+		if C_ChallengeMode then C_ChallengeMode.IsChallengeModeActive = function() return false end end
+		local activeSpec, activeCfg = 266, 201
+		C_SpecializationInfo.GetSpecialization = function() return 2 end
+		C_SpecializationInfo.GetSpecializationInfo = function()
+			return activeSpec, (activeSpec == 266 and "Demonology" or "Destruction"), "", 136172
+		end
+		C_ClassTalents.GetLastSelectedSavedConfigID = function() return activeCfg end
+		rc.loadoutReminder = true
+		REM.ClearExpectedLoadout("dungeon")
+		REM.SetSpecRule("dungeon", 266, "cfg:201")
+		REM.SetSpecRule("dungeon", 267, "wrong_spec")
+		REM.SetSpecRule("dungeon", 265, "off")
+		check("Per-spec dungeon loadout hides reminder when matching", REM.LoadoutReminderState() == nil)
+		activeCfg = 202
+		local stBad = REM.LoadoutReminderState()
+		check("Per-spec dungeon loadout warns on mismatched loadout", stBad ~= nil and stBad.mismatch == true and stBad.text:find("M%+ Demo"))
+		activeSpec, activeCfg = 267, 301
+		local stWrong = REM.LoadoutReminderState()
+		check("Per-spec wrong_spec rule warns when entering on disallowed spec", stWrong ~= nil and stWrong.mismatch == true and stWrong.text:find("WRONG DUNGEON SPEC"))
+		activeSpec = 265
+		check("Per-spec off rule suppresses reminder for that spec", REM.LoadoutReminderState() == nil)
+
+		REM.ClearExpectedLoadout("dungeon")
+		rc.loadoutReminder = false
+		_G.UnitAffectingCombat = oldCombat
+		_G.IsInInstance, _G.GetInstanceInfo = oldInst, oldInstInfo
+		C_SpecializationInfo.GetSpecialization, C_SpecializationInfo.GetSpecializationInfo = oldSpec, oldSpecInfo
+		C_ClassTalents.GetLastSelectedSavedConfigID, C_ClassTalents.GetConfigIDsBySpecID = oldLastCfg, oldBySpec
+		C_Traits.GetConfigInfo = oldCfgInfo
+		if C_ChallengeMode then C_ChallengeMode.IsChallengeModeActive = oldCM end
+		REM.Update()
+	end
+
+	do
+		-- 17. "WoW Default (Tools Only)" theme disables visual/frame/skin modules and keeps PvP/M+/QoL tools
+		local oldTheme = ns.db.theme
+		local oldGlobalFont = ns.db.globalFont
+		local oldMods = {}
+		for k, v in pairs(ns.db.modules) do oldMods[k] = v end
+		check("blizzardTools theme is registered", ns.THEMES_BY_ID.blizzardTools ~= nil)
+		ns.ApplyTheme("blizzardTools")
+		check("WoW Default (Tools Only) turns off unit frames, nameplates, skins, chat, actionBars, gameFonts",
+			ns.db.modules.unitFrames == false and ns.db.modules.party == false and ns.db.modules.raid == false
+				and ns.db.modules.nameplates == false and ns.db.modules.skins == false and ns.db.modules.chat == false
+				and ns.db.modules.actionBars == false and ns.db.modules.gameFonts == false and ns.db.globalFont == false)
+		check("WoW Default (Tools Only) keeps PvP, M+, History, and QoL tools on",
+			ns.db.modules.misc == true and ns.db.modules.matchHistory == true and ns.db.modules.pvpAssist == true
+				and ns.db.modules.bgTimers == true and ns.db.modules.queueInfo == true and ns.db.modules.windowMover == true
+				and ns.db.modules.combatLog == true and ns.db.modules.errors == true)
+		ns.ApplyTheme("flat")
+		check("Switching back from blizzardTools to flat restores full UI modules",
+			ns.db.modules.unitFrames == true and ns.db.modules.skins == true and ns.db.modules.nameplates == true)
+		ns.db.theme = oldTheme
+		ns.db.globalFont = oldGlobalFont
+		ns.db.modules = oldMods
 	end
 
 	flushErrors("Audit fixes, DK runes, and new PvE features")

@@ -239,6 +239,11 @@ function Party.Visible(f)
 end
 
 function Party.UpdateTargetHighlight(f)
+	if not f.Highlight then return end
+	if f.preview then
+		f.Highlight:SetAlpha(0)
+		return
+	end
 	f.Highlight:SetAlphaFromBoolean(UnitIsUnit(f.unit, "target"), 1, 0)
 end
 
@@ -272,6 +277,7 @@ local function CreateHighlight(f)
 		edges[i] = t
 	end
 	hl.edges = edges
+	hl:SetAlpha(0)
 	f.Highlight = hl
 	return hl
 end
@@ -280,6 +286,7 @@ local function LayoutHighlight(f)
 	-- the outline on your target (thickness, color, opacity, glow)
 	local cfg = ns.db.party
 	ns.ApplyTargetBorder(f.Highlight, f, cfg.targetColor, cfg.targetThickness or 1, cfg.targetAlpha or 1, cfg.targetGlow)
+	Party.UpdateTargetHighlight(f)
 end
 
 -- party1-4 show while that unit exists; your own frame only while you're in a group
