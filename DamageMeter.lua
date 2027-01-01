@@ -70,7 +70,7 @@ local function SkinEntry(frame)
 		ns.CreateBackdrop(border, 0, true) -- crisp 1px edges outside secret-sized meter rows (never BackdropTemplate)
 		barBorders[frame.StatusBar] = border
 		if frame.Icon then ns.IconBorder(frame.Icon) end
-		if frame.UpdateStyle then hooksecurefunc(frame, "UpdateStyle", StyleEntry) end
+		if frame.UpdateStyle then hooksecurefunc(frame, "UpdateStyle", function(self) pcall(StyleEntry, self) end) end
 	end
 	StyleEntry(frame)
 end
@@ -97,7 +97,7 @@ local function StyleWindow(win)
 		-- Edit Mode's "background opacity" still sets this texture's alpha
 		Flat(mc.Background, c.backgroundColor, 1)
 	end
-	if mc and mc.ScrollBar then mc.ScrollBar:SetShown(not c.hideScrollBar) end
+	if mc and mc.ScrollBar then mc.ScrollBar:SetAlpha(c.hideScrollBar and 0 or 1) end
 	if mc and mc.ResizeButton then
 		-- keep Blizzard's resize handle usable but quiet
 		mc.ResizeButton:SetAlpha(0)
@@ -133,10 +133,10 @@ local function SkinWindow(win)
 		edge:SetAllPoints()
 		ns.CreateBackdrop(edge, 0)
 		winEdges[win] = edge
-		if win.InitEntry then hooksecurefunc(win, "InitEntry", function(_, frame) SkinEntry(frame) end) end
+		if win.InitEntry then hooksecurefunc(win, "InitEntry", function(_, frame) pcall(SkinEntry, frame) end) end
 		local src = win.MinimizeContainer and win.MinimizeContainer.SourceWindow
-		if src and src.InitEntry then hooksecurefunc(src, "InitEntry", function(_, frame) SkinEntry(frame) end) end
-		if win.RefreshLayout then hooksecurefunc(win, "RefreshLayout", function(self) StyleWindow(self) end) end
+		if src and src.InitEntry then hooksecurefunc(src, "InitEntry", function(_, frame) pcall(SkinEntry, frame) end) end
+		if win.RefreshLayout then hooksecurefunc(win, "RefreshLayout", function(self) pcall(StyleWindow, self) end) end
 	end
 	StyleWindow(win)
 end

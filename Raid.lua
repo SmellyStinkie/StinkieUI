@@ -809,7 +809,7 @@ end
 local function HideBlizzardNow()
 	local container = _G.CompactRaidFrameContainer
 	if not (container and container:IsShown() and Raid.HidesBlizzard()) then return end
-	ns:RunOOC(function()
+	ns:RunOOC("raidHideBlizz", function()
 		if Raid.HidesBlizzard() and container:IsShown() then container:Hide() end
 	end)
 end
@@ -837,7 +837,7 @@ end
 function Raid:UpdateVisibility()
 	local holder = Raid.holder
 	if not holder then return end
-	ns:RunOOC(function()
+	ns:RunOOC("raidVis", function()
 		local c = cfg()
 		local _, t = IsInInstance()
 		local hide = (c.hideInArena and t == "arena") or (c.hideInBattlegrounds and t == "pvp")
@@ -886,14 +886,24 @@ end
 
 local function OnRoster()
 	Each(function(f)
-		local role = RoleOf(f)
-		Raid.UpdatePower(f, WantPower(f))
-		Raid.UpdateRole(f, role)
-		Raid.UpdateCenter(f)
+		if f.preview then
+			local role = RoleOf(f)
+			Raid.UpdatePower(f, WantPower(f))
+			Raid.UpdateRole(f, role)
+			Raid.UpdateCenter(f)
+			return
+		end
+		local prevUnit = f.unit
+		Raid.Resolve(f)
+		-- When raid slots shift onto the same unit token ("raid3"), Resolve returns early because
+		-- f.unit didn't change — still refresh full unit state so the new player doesn't keep stale data.
+		if f.unit and f.unit == prevUnit and f:IsShown() then
+			UF.SafeUpdateAll(f)
+		end
 	end)
 	if not Raid.holder then return end
 	SyncRangeDriver()
-	ns:RunOOC(function()
+	ns:RunOOC("raidRoster", function()
 		-- buttons the header had to make in a fight get their look now
 		for i = 1, MAX_GROUPS do Raid.Adopt(Raid.headers[i]) end
 		Raid.Adopt(Raid.headers.tanks)
@@ -967,7 +977,7 @@ end
 function Raid:Refresh()
 	local holder = Raid.holder
 	if not holder then return end
-	ns:RunOOC(function()
+	ns:RunOOC("raidRefresh", function()
 		holder:SetScale(ns.db.scale)
 		ns:ApplyPoint(holder, cfg().point)
 		Raid.Build()

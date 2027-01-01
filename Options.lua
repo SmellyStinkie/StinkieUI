@@ -27,10 +27,29 @@ local function QueueRefresh()
 	end)
 end
 
+local function SyncReloadButton()
+	local b = O.reloadButton
+	if not b then return end
+	if needsReload then
+		b:SetWidth(146)
+		b.text:SetText("Reload to apply *")
+		b.bg:SetColorTexture(BRAND.orange[1] * 0.75, BRAND.orange[2] * 0.75, BRAND.orange[3] * 0.75, 1)
+		ns.SetBorderColor(b, BRAND.orange[1], BRAND.orange[2], BRAND.orange[3], 1)
+	else
+		b:SetWidth(76)
+		b.text:SetText("Reload")
+		b.bg:SetColorTexture(0, 0, 0, 0)
+		ns.SetBorderColor(b, ACCENT[1], ACCENT[2], ACCENT[3], 1)
+	end
+	b.text:SetTextColor(BRAND.cream[1], BRAND.cream[2], BRAND.cream[3])
+	b:Show()
+end
+
 local function MarkReload()
 	needsReload = true
-	if O.reloadButton then O.reloadButton:Show() end
+	SyncReloadButton()
 end
+O.MarkReload = MarkReload
 
 local function Changed(reload)
 	if reload then MarkReload() else QueueRefresh() end
@@ -248,6 +267,30 @@ function PageMixin:Add(w)
 	return w
 end
 
+-- Crisp inside 1px checkbox outline (never sub-pixel clipped on bottom at fractional UI scales).
+local function AddCheckOutline(box)
+	local t = math.max(1, ns.Pixel and ns.Pixel(box) or 1)
+	local edges = {}
+	for i = 1, 4 do
+		local e = box:CreateTexture(nil, "OVERLAY")
+		if e.SetSnapToPixelGrid then e:SetSnapToPixelGrid(false) end
+		if e.SetTexelSnappingBias then e:SetTexelSnappingBias(0) end
+		edges[i] = e
+	end
+	edges[1]:SetPoint("TOPLEFT"); edges[1]:SetPoint("TOPRIGHT"); edges[1]:SetHeight(t)
+	edges[2]:SetPoint("BOTTOMLEFT"); edges[2]:SetPoint("BOTTOMRIGHT"); edges[2]:SetHeight(t)
+	edges[3]:SetPoint("TOPLEFT"); edges[3]:SetPoint("BOTTOMLEFT"); edges[3]:SetWidth(t)
+	edges[4]:SetPoint("TOPRIGHT"); edges[4]:SetPoint("BOTTOMRIGHT"); edges[4]:SetWidth(t)
+	box.checkEdges = edges
+end
+
+local function PaintCheckOutline(box, alpha)
+	if not box.checkEdges then return end
+	for i = 1, 4 do
+		box.checkEdges[i]:SetColorTexture(ACCENT[1], ACCENT[2], ACCENT[3], alpha or 0.72)
+	end
+end
+
 function PageMixin:Check(text, get, set, reload)
 	local x, y = self:Next()
 	local b = CreateFrame("Button", nil, self)
@@ -257,14 +300,20 @@ function PageMixin:Check(text, get, set, reload)
 	box:SetSize(14, 14)
 	box:SetPoint("LEFT")
 	Flat(box, 0.12, 0.11, 0.09, 1)
-	ns.CreateBackdrop(box, 0)
+	AddCheckOutline(box)
 	local fill = box:CreateTexture(nil, "ARTWORK")
 	fill:SetPoint("TOPLEFT", 3, -3)
 	fill:SetPoint("BOTTOMRIGHT", -3, 3)
 	fill:SetColorTexture(ACCENT[1], ACCENT[2], ACCENT[3], 1)
 	local fs = Label(b, text .. (reload and " |cff888888*|r" or ""), 13)
 	fs:SetPoint("LEFT", box, "RIGHT", 8, 0)
-	local function sync() fill:SetShown(get() and true or false) end
+	local function sync()
+		local on = get() and true or false
+		fill:SetShown(on)
+		PaintCheckOutline(box, on and 1 or 0.72)
+	end
+	b:SetScript("OnEnter", function() PaintCheckOutline(box, 1) end)
+	b:SetScript("OnLeave", sync)
 	b:SetScript("OnClick", function()
 		set(not get())
 		sync()
@@ -1166,6 +1215,9 @@ local function BuildPlateEnemyPage(page)
 	page:Slider("Extra click area, top/bottom", 0, 20, 1, Getter(cfg, "clickPadY"), Setter(cfg, "clickPadY"))
 	page:Column(2)
 	page:TextStyle("Name", function() return cfg().nameStyle end, { classColor = true })
+	page:Header("Arena 1 / 2 / 3 numbers")
+	page:Check("Show 1 / 2 / 3 above enemy nameplates in Arena", Getter(cfg, "arenaNumbers"), Setter(cfg, "arenaNumbers"))
+	page:Slider("Arena number size", 10, 40, 1, Getter(cfg, "arenaNumberSize"), Setter(cfg, "arenaNumberSize"))
 	page:TextStyle("Health text", function() return cfg().healthStyle end)
 	page:TextStyle("Castbar text", function() return cfg().castStyle end)
 end
@@ -1665,10 +1717,11 @@ local function BuildRemindersPage(page)
 	page:TextStyle("Missing pet text", function() return rem().missingPetTextStyle end, { maxSize = 100 })
 	page:Position(nil, function() return "missingPet" end)
 	page:Header("Spec & talent loadout reminder")
-	page:Check("Remind spec & talent loadout before rated PvP & dungeons", Getter(rem, "loadoutReminder"), Setter(rem, "loadoutReminder"))
+	page:Check("Remind spec & talent loadout before rated PvP, dungeons & raids", Getter(rem, "loadoutReminder"), Setter(rem, "loadoutReminder"))
 	page:Check("Flash & glow alert (extra visible)", Getter(rem, "loadoutGlow"), Setter(rem, "loadoutGlow"))
 	page:Check("In Rated PvP (before gates open)", function() return rem().loadoutPvP ~= false end, Setter(rem, "loadoutPvP"))
 	page:Check("In Dungeons / Mythic+ (before key starts)", function() return rem().loadoutDungeon ~= false end, Setter(rem, "loadoutDungeon"))
+	page:Check("In Raids (before first pull)", function() return rem().loadoutRaid ~= false end, Setter(rem, "loadoutRaid"))
 	local specs = (ns.Reminders and ns.Reminders.CharacterSpecs and ns.Reminders.CharacterSpecs()) or {}
 	if #specs > 0 then
 		page:Note("Rated PvP — preferred loadout per spec (saved per character):", 22)
@@ -1687,6 +1740,14 @@ local function BuildRemindersPage(page)
 				function() return ns.Reminders.GetSpecRuleValue("dungeon", sid) end,
 				function(v) ns.Reminders.SetSpecRule("dungeon", sid, v) end)
 		end
+		page:Note("Raids — preferred loadout per spec (saved per character):", 22)
+		for _, sp in ipairs(specs) do
+			local sid = sp.specID
+			page:Dropdown(sp.name .. " (Raid)",
+				function() return ns.Reminders.DropdownItemsForSpec("raid", sid) end,
+				function() return ns.Reminders.GetSpecRuleValue("raid", sid) end,
+				function(v) ns.Reminders.SetSpecRule("raid", sid, v) end)
+		end
 	end
 	page:Button("Use current loadout for Rated PvP", function()
 		if ns.Reminders and ns.Reminders.SetExpectedLoadout then
@@ -1702,10 +1763,18 @@ local function BuildRemindersPage(page)
 			page:SyncAll()
 		end
 	end, 220)
+	page:Button("Use current loadout for Raid", function()
+		if ns.Reminders and ns.Reminders.SetExpectedLoadout then
+			local saved = ns.Reminders.SetExpectedLoadout("raid")
+			if saved then ns:Print(string.format("Saved Raid loadout for %s: %s.", saved.specName or "?", saved.loadoutName or "Custom")) end
+			page:SyncAll()
+		end
+	end, 220)
 	page:Button("Reset all specs to default (always check)", function()
 		if ns.Reminders and ns.Reminders.ClearExpectedLoadout then
 			ns.Reminders.ClearExpectedLoadout("pvp")
 			ns.Reminders.ClearExpectedLoadout("dungeon")
+			ns.Reminders.ClearExpectedLoadout("raid")
 			ns:Print("Reset spec loadout rules for this character.")
 			page:SyncAll()
 		end
@@ -1714,6 +1783,12 @@ local function BuildRemindersPage(page)
 	page:Slider("Loadout icon size", 20, 100, 2, Getter(rem, "loadoutSize"), Setter(rem, "loadoutSize"))
 	page:TextStyle("Loadout reminder text", function() return rem().loadoutTextStyle end, { maxSize = 100 })
 	page:Position(nil, function() return "loadoutReminder" end)
+	page:Header("Missing PvP trinket")
+	page:Check("Remind if no PvP Medallion / CC-breaker trinket before gates open", Getter(rem, "pvpTrinket"), Setter(rem, "pvpTrinket"))
+	page:Check("Flash & glow alert (extra visible)", Getter(rem, "pvpTrinketGlow"), Setter(rem, "pvpTrinketGlow"))
+	page:Slider("PvP trinket icon size", 20, 100, 2, Getter(rem, "pvpTrinketSize"), Setter(rem, "pvpTrinketSize"))
+	page:TextStyle("PvP trinket text", function() return rem().pvpTrinketTextStyle end, { maxSize = 100 })
+	page:Position(nil, function() return "pvpTrinket" end)
 
 	page:Column(2)
 	page:Header("Missing group buffs")
@@ -1937,14 +2012,29 @@ local function BuildArenaPage(page)
 	page:Note("Rated arena hides enemy roles, so 'Healers' falls back to mana users there (healers plus some casters).", 36)
 	page:Slider("Power height", 1, 20, 1, Getter(cfg, "powerHeight"), Setter(cfg, "powerHeight"))
 	page:Check("Castbar", Getter(ccfg, "enabled"), Setter(ccfg, "enabled"), true)
+	page:Dropdown("Castbar position", {
+		{ "BELOW", "Below" },
+		{ "OVERLAY", "On frame" },
+		{ "LEFT", "Left of frame" },
+		{ "RIGHT", "Right of frame" },
+		{ "DETACHED", "Detached (move separately)" },
+	}, function() return ccfg().position or "BELOW" end, Setter(ccfg, "position"))
+	page:Slider("Castbar width (Left / Right / Detached)", 60, 320, 2,
+		function() return ccfg().width or 140 end, Setter(ccfg, "width"))
 	page:Slider("Castbar height", 4, 30, 1, Getter(ccfg, "height"), Setter(ccfg, "height"))
-	page:Choice("Castbar position", { { "BELOW", "Below" }, { "OVERLAY", "On frame" } },
-		function() return ccfg().position or "BELOW" end, Setter(ccfg, "position"))
+	page:Slider("Castbar X offset (Left / Right)", -150, 150, 1,
+		function() return ccfg().offsetX or 0 end, Setter(ccfg, "offsetX"))
+	page:Slider("Castbar Y offset (Left / Right)", -60, 60, 1,
+		function() return ccfg().offsetY or 0 end, Setter(ccfg, "offsetY"))
+	page:Slider("Detached castbar spacing", 0, 60, 1,
+		function() return ccfg().spacing or 6 end, Setter(ccfg, "spacing"))
 	page:Check("Reserve space below for castbar",
 		function() return ccfg().reserveSpace ~= false end, Setter(ccfg, "reserveSpace"))
-	page:Note("For zero vertical gap between arena frames, set Spacing to 0 and turn off Reserve space (or put the castbar On frame).", 42)
+	page:Note("Left / Right attaches next to the Spec / Trinket icons. Detached adds an 'Arena Castbars' mover you can drag in Preview mode or position below.", 48)
+	page:Position("Detached castbars position", function() return "arenaCastbars" end)
 	page:Header("Icons")
 	page:Check("Spec icon", Getter(cfg, "specIcon"), Setter(cfg, "specIcon"))
+	page:Check("Replace enemy names with 1 / 2 / 3", Getter(cfg, "arenaNumbers"), Setter(cfg, "arenaNumbers"))
 	page:Check("Healer icon", Getter(cfg, "healerIcon"), Setter(cfg, "healerIcon"))
 	page:Slider("Healer cross size", 6, 100, 1, Getter(cfg, "healerSize"), Setter(cfg, "healerSize"))
 	page:Dropdown("Healer cross corner", { { "TOPLEFT", "Top left" }, { "TOPRIGHT", "Top right" }, { "BOTTOMLEFT", "Bottom left" }, { "BOTTOMRIGHT", "Bottom right" } },
@@ -2169,7 +2259,7 @@ local function BuildBGTimersPage(page)
 	local function cfg() return ns.db.bgTimers end
 	page:Column(1)
 	page:Header("BG Timers")
-	page:Note("Bars for assaulted bases, the predicted winner and your next resurrection. Battlegrounds and Blitz only.", 36)
+	page:Note("Bars for assaulted bases, the predicted winner and your next resurrection. Shift-click any timer bar to call it in instance chat. Battlegrounds and Blitz only.", 44)
 	page:Check("Enabled", Getter(cfg, "enabled"), Setter(cfg, "enabled"))
 	page:Button("Test mode on / off", function() ns.BGTimers:SetTestMode(not ns.BGTimers.testMode) end)
 	page:Header("Timers")
@@ -2205,11 +2295,12 @@ end
 local function BuildMatchHistoryPage(page)
 	local function cfg() return ns.db.matchHistory end
 	page:Column(1)
-	page:Header("History (PvP, Mythic+ & Raid)")
-	page:Note("Saves your PvP matches, Mythic+ runs and raid pulls automatically, with full player scoreboards, stats, charts and Hall of Fame in /mh.", 50)
+	page:Header("History (PvP, Mythic+, Raid & Delves)")
+	page:Note("Saves your PvP matches, Mythic+ runs, raid pulls and Delves automatically, with full player scoreboards, top-spell recaps, stats, charts and Hall of Fame in /mh.", 54)
 	page:Button("Open PvP History (/sh)", function() ns.MatchRecorder.Open("matches", "pvp") end, 220)
 	page:Button("Open Mythic+ History (/sh m+)", function() ns.MatchRecorder.Open("matches", "mplus") end, 220)
 	page:Button("Open Raid History (/sh raid)", function() ns.MatchRecorder.Open("matches", "raid") end, 220)
+	page:Button("Open Delves History (/sh delves)", function() ns.MatchRecorder.Open("matches", "delves") end, 220)
 	page:Check("Save history", Getter(cfg, "enabled"), Setter(cfg, "enabled"))
 	page:Check("One chat line after each match, run or boss", Getter(cfg, "announce"), Setter(cfg, "announce"))
 	page:Check("Save my talent loadout with each entry", Getter(cfg, "talents"), Setter(cfg, "talents"))
@@ -2224,12 +2315,13 @@ local function BuildMatchHistoryPage(page)
 	page:Check("Unrated Solo Shuffle and Blitz", Getter(cfg, "unrated"), Setter(cfg, "unrated"))
 	page:Check("Brawls", Getter(cfg, "brawl"), Setter(cfg, "brawl"))
 	page:Column(2)
-	page:Header("Mythic+ & Raids")
+	page:Header("Mythic+, Raids & Delves")
 	page:Check("Mythic+ runs", Getter(cfg, "mplus"), Setter(cfg, "mplus"))
 	page:Check("Abandoned keys (when abandon vote passes)", Getter(cfg, "mplusAbandoned"), Setter(cfg, "mplusAbandoned"))
 	page:Check("Raid boss kills", Getter(cfg, "raid"), Setter(cfg, "raid"))
 	page:Check("Raid wipes (track pull progress)", Getter(cfg, "raidWipes"), Setter(cfg, "raidWipes"))
-	page:Note("Mythic+ saves key level, timed/depleted/abandoned, score, timer, party deaths and everyone's damage, healing, interrupts and dispels. Raids save difficulty, boss, kill/wipe, length, deaths and raid stats.", 76)
+	page:Check("Delves & ? / ?? final boss attempts", Getter(cfg, "delves"), Setter(cfg, "delves"))
+	page:Note("Mythic+ saves key level, affixes, timed/depleted/abandoned, score, timer, party deaths and everyone's damage, healing, interrupts and dispels. Raids and Delves save kills, wipes and ? / ?? Nemesis boss attempt counts, plus your top damage and healing abilities.", 84)
 	page:Header("Import & Export")
 	page:Note("Bring in your Rated Tracker PvP history (Rated Tracker has to be enabled for that session; duplicates are skipped).", 44)
 	page:Button("Import Rated Tracker history", function() ns.MatchRecorder.Import() end, 240)
@@ -2242,7 +2334,7 @@ local function BuildMatchHistoryPage(page)
 	page:Slider("Window loads the last ... months (0 = all)", 0, 60, 1, Getter(cfg, "loadMonths"), Setter(cfg, "loadMonths"))
 	page:Note("Older entries stay saved; the window's Load all button brings them in for that session. The history window is load-on-demand (StinkieUI_History) and releases decoded data when closed.", 62)
 	page:Header("Stats & Charts")
-	page:Note("Separate PvP, Mythic+ and Raid modes in /sh: rating / M+ score / boss DPS trend charts, momentum & sessions, Day & Time heatmaps, Key Levels, Boss Progress, Shuffle Stats, Blitz Maps and tailored 16-card Hall of Fame.", 78)
+	page:Note("Separate PvP, Mythic+, Raid and Delves modes in /sh: rating / M+ score / boss DPS trend charts, 8-dungeon season matrix, affix filter, Nemesis ? / ?? boss tracker, Day & Time heatmaps and tailored 16-card Hall of Fame.", 82)
 end
 
 local function BuildQueueInfoPage(page)
@@ -2534,14 +2626,22 @@ local function BuildMythicPlusPage(page)
 
 	page:Column(2)
 	page:Header("Mythic+ Timer & Forces HUD")
-	page:Check("Show flat Mythic+ key timer & enemy forces HUD", Getter(function() return ns.db.misc.mplusTimer end, "enabled"), Setter(function() return ns.db.misc.mplusTimer end, "enabled"))
+	local function mt() return ns.db.misc.mplusTimer end
+	page:Check("Show flat Mythic+ key timer & enemy forces HUD", Getter(mt, "enabled"), Setter(mt, "enabled"))
 	page:Button("Test M+ timer on / off", function()
 		if ns.MPlusTimer then ns.MPlusTimer.SetTestMode(not ns.MPlusTimer.testMode) end
 	end)
-	page:Slider("Timer width", 180, 340, 2, Getter(function() return ns.db.misc.mplusTimer end, "width"), Setter(function() return ns.db.misc.mplusTimer end, "width"))
-	page:Check("Show +3 / +2 / +1 split times", Getter(function() return ns.db.misc.mplusTimer end, "showSplits"), Setter(function() return ns.db.misc.mplusTimer end, "showSplits"))
-	page:Check("Show death counter & time lost", Getter(function() return ns.db.misc.mplusTimer end, "showDeaths"), Setter(function() return ns.db.misc.mplusTimer end, "showDeaths"))
-	page:Check("Show boss checklist", Getter(function() return ns.db.misc.mplusTimer end, "showBosses"), Setter(function() return ns.db.misc.mplusTimer end, "showBosses"))
+	page:Slider("Scale", 0.60, 2.00, 0.05, Getter(mt, "scale"), Setter(mt, "scale"))
+	page:Slider("Timer width", 180, 420, 2, Getter(mt, "width"), Setter(mt, "width"))
+	page:Slider("Timer bar height", 8, 24, 1, Getter(mt, "barHeight"), Setter(mt, "barHeight"))
+	page:Slider("Title font size", 9, 28, 1, Getter(mt, "headerSize"), Setter(mt, "headerSize"))
+	page:Slider("Clock font size", 10, 36, 1, Getter(mt, "timerSize"), Setter(mt, "timerSize"))
+	page:Slider("Text & boss font size", 8, 24, 1, Getter(mt, "textSize"), Setter(mt, "textSize"))
+	page:Choice("Text outline", { { "NONE", "None" }, { "OUTLINE", "Thin" }, { "THICKOUTLINE", "Thick" } },
+		Getter(mt, "outline"), Setter(mt, "outline"))
+	page:Check("Show +3 / +2 / +1 split times & bar lines", Getter(mt, "showSplits"), Setter(mt, "showSplits"))
+	page:Check("Show death counter & time lost", Getter(mt, "showDeaths"), Setter(mt, "showDeaths"))
+	page:Check("Show boss checklist", Getter(mt, "showBosses"), Setter(mt, "showBosses"))
 	page:Position("Timer position", function() return "mplusTimer" end)
 	page:Header("Keystone")
 	page:Check("Auto-insert Mythic+ keystone at the Font of Power", Getter(auto, "autoKeystone"), Setter(auto, "autoKeystone"))
@@ -2557,12 +2657,18 @@ local function BuildUtilityBarPage(page)
 	page:Button("Test utility bar on / off", function()
 		if ns.UtilityBar then ns.UtilityBar.SetTestMode(not ns.UtilityBar.testMode) end
 	end)
-	page:Note("Compact bar for Ready Check, Pull Countdown (left-click to start, right-click to cancel), Target Markers 1–8, and World Markers 1–8 / Clear.", 56)
-	page:Choice("Show in", {
+	page:Note("Compact bar for Ready Check, Pull Countdown (left-click to start, right-click to cancel), Target Markers 1–8, and World Markers 1–8 / Clear. Choosing Never (hidden) also hides Blizzard's left-side Party / Raid control bar.", 64)
+	page:Dropdown("Show in", {
+		{ "never", "Never (hidden)" },
 		{ "pve", "Dungeons & Raids" },
-		{ "group", "Any group" },
+		{ "mplusRaid", "Mythic+ & Raids" },
+		{ "group", "Any party or raid" },
 		{ "always", "Always" },
 	}, Getter(ub, "where"), Setter(ub, "where"))
+	page:Choice("Orientation", {
+		{ "HORIZONTAL", "Horizontal" },
+		{ "VERTICAL", "Vertical" },
+	}, Getter(ub, "orientation"), Setter(ub, "orientation"))
 	page:Slider("Pull timer seconds", 3, 30, 1, Getter(ub, "pullSeconds"), Setter(ub, "pullSeconds"))
 	page:Slider("Button size", 18, 36, 1, Getter(ub, "buttonSize"), Setter(ub, "buttonSize"))
 
@@ -2648,6 +2754,12 @@ local function BuildSkinsPage(page)
 	page:Note("Blizzard's other windows in the Character Sheet's flat look: no frame art or portrait, a flat background with a 1px border, flat tabs. Each window is restyled once when it first opens, so it costs nothing while you play.", 62)
 	page:Check("Enabled", Getter(cfg, "enabled"), Setter(cfg, "enabled"), true)
 	page:Slider("Background opacity", 0, 1, 0.05, Getter(cfg, "alpha"), Setter(cfg, "alpha"))
+	page:Check("Hide Party / Raid Control Bar (left side)", Getter(cfg, "hideRaidManager"), Setter(cfg, "hideRaidManager"))
+	page:Header("Bags — Gold & Currency")
+	page:Check("Show bag gold & currency info bar", Getter(cfg, "bagInfo"), Setter(cfg, "bagInfo"))
+	page:Check("Include Warband Bank gold", Getter(cfg, "bagWarbandGold"), Setter(cfg, "bagWarbandGold"))
+	page:Slider("Bag gold font size", 8, 28, 1, function() return cfg().bagGoldSize or 13 end, Setter(cfg, "bagGoldSize"))
+	page:Slider("Bag currency font size", 8, 28, 1, function() return cfg().bagCurrencySize or 12 end, Setter(cfg, "bagCurrencySize"))
 	page:Note("Background color is the Character Sheet's window color. Turning a window off restores Blizzard's look after a /reload.", 36)
 	local wins = ns.Skins.WINDOWS
 	local split = math.ceil(#wins / 2) - 2
@@ -3020,6 +3132,11 @@ local function BuildCombatLogPage(page)
 	page:Check("Mythic+ (starts when entering a Mythic dungeon)", Getter(cfg, "mplus"), Setter(cfg, "mplus"))
 	page:Check("Other dungeons (normal, heroic, mythic 0)", Getter(cfg, "dungeon"), Setter(cfg, "dungeon"))
 	page:Check("Raids", Getter(cfg, "raid"), Setter(cfg, "raid"))
+	page:Check("  Raid: LFR", Getter(cfg, "raidLFR"), Setter(cfg, "raidLFR"))
+	page:Check("  Raid: Normal", function() return cfg().raidNormal ~= false end, Setter(cfg, "raidNormal"))
+	page:Check("  Raid: Heroic", function() return cfg().raidHeroic ~= false end, Setter(cfg, "raidHeroic"))
+	page:Check("  Raid: Mythic", function() return cfg().raidMythic ~= false end, Setter(cfg, "raidMythic"))
+	page:Check("Delves (including ? / ?? bosses)", Getter(cfg, "delves"), Setter(cfg, "delves"))
 	page:Header("Options")
 	page:Check("Turn on Advanced Combat Logging", Getter(cfg, "advanced"), Setter(cfg, "advanced"))
 	page:Check("No chat messages", Getter(cfg, "quiet"), Setter(cfg, "quiet"))
@@ -3349,6 +3466,52 @@ local function BuildGeneralPage(page)
 		if v ~= "" then ns.ShowDialog("DELETE_PROFILE", v, nil, v) end
 	end)
 	page:Note("New characters use Default. Profile changes reload the UI.", 22)
+	page:Header("Saved snapshots")
+	local function snapshotItems()
+		local items = {}
+		for _, n in ipairs(ns:GetSnapshotNames()) do
+			local s = ns:GetProfileSnapshot(n)
+			local label = (s and s.savedAt and s.savedAt ~= "") and (n .. "  (" .. s.savedAt .. ")") or n
+			table.insert(items, { n, label })
+		end
+		if #items == 0 then items[1] = { "", "(no snapshots saved)" } end
+		return items
+	end
+	do
+		local x, y = page:Next(30)
+		local row = CreateFrame("Frame", nil, page)
+		row:SetSize(COL_W - 24, 24)
+		row:SetPoint("TOPLEFT", x, y)
+		local eb = EditBox(row, COL_W - 148)
+		eb:SetPoint("LEFT", 0, 0)
+		local hint = Label(eb, "Snapshot name (optional)...", 11, { 0.50, 0.48, 0.44 })
+		hint:SetPoint("LEFT", 6, 0)
+		eb:SetScript("OnTextChanged", function(self) hint:SetShown((self:GetText() or "") == "") end)
+		local function DoSave()
+			local typed = eb:GetText() or ""
+			local ok, _, savedName = ns:SaveProfileSnapshot(typed)
+			if ok then
+				eb:SetText("")
+				eb:ClearFocus()
+				ns:Print("Saved snapshot \"" .. tostring(savedName) .. "\".")
+				page:SyncAll()
+			end
+		end
+		eb:SetScript("OnEnterPressed", DoSave)
+		local saveBtn = FlatButton(row, "Save snapshot", 116, DoSave)
+		saveBtn:SetPoint("LEFT", eb, "RIGHT", 8, 0)
+		page:Add(row)
+	end
+	page:Dropdown("Load saved snapshot", snapshotItems, function() return "" end, function(v)
+		if v == "" then return end
+		local snap = ns:GetProfileSnapshot(v)
+		local when = (snap and snap.savedAt and snap.savedAt ~= "") and snap.savedAt or "saved backup"
+		ns.ShowDialog("RESTORE_SNAPSHOT", v, when, v)
+	end)
+	page:Dropdown("Delete saved snapshot", snapshotItems, function() return "" end, function(v)
+		if v ~= "" then ns.ShowDialog("DELETE_SNAPSHOT", v, nil, v) end
+	end)
+	page:Note("Save named snapshots before trying new layouts, themes, or settings so you can switch back anytime.", 36)
 	page:Header("Profile per spec")
 	local specs = ns.SpecList()
 	if #specs == 0 then
@@ -4010,14 +4173,17 @@ local function CreateWindow()
 	revertPreview:Hide()
 	O.revertPreviewButton = revertPreview
 
-	reload = FlatButton(w, "Reload to apply *", 150, function() ns.Reload() end)
+	reload = FlatButton(w, "Reload", 76, function() ns.Reload() end)
 	reload:SetPoint("RIGHT", preview, "LEFT", -8, 0)
 	reload:SetFrameLevel(btnLevel)
-	reload.bg:SetColorTexture(BRAND.orange[1] * 0.75, BRAND.orange[2] * 0.75, BRAND.orange[3] * 0.75, 1)
-	reload:SetScript("OnEnter", nil)
-	reload:SetScript("OnLeave", nil)
-	reload:SetShown(needsReload)
+	reload:SetScript("OnEnter", function(self)
+		if not needsReload then
+			self.bg:SetColorTexture(BRAND.plum[1] * 0.6, BRAND.plum[2] * 0.6, BRAND.plum[3] * 0.6, 1)
+		end
+	end)
+	reload:SetScript("OnLeave", function() SyncReloadButton() end)
 	O.reloadButton = reload
+	SyncReloadButton()
 	O.SyncPreviewButton = SyncPreviewButton
 	SyncPreviewButton()
 	if not O.lockHooked then
@@ -4648,7 +4814,8 @@ local function CheckBox(parent, onClick)
 	local b = CreateFrame("Button", nil, parent)
 	b:SetSize(18, 18)
 	Flat(b, 0.12, 0.11, 0.09, 1)
-	ns.CreateBackdrop(b, 0)
+	AddCheckOutline(b)
+	PaintCheckOutline(b, 0.72)
 	b.tick = b:CreateTexture(nil, "ARTWORK")
 	b.tick:SetPoint("TOPLEFT", 4, -4)
 	b.tick:SetPoint("BOTTOMRIGHT", -4, 4)
@@ -4656,7 +4823,10 @@ local function CheckBox(parent, onClick)
 	function b:SetChecked(on)
 		self.checked = on and true or false
 		self.tick:SetShown(self.checked)
+		PaintCheckOutline(self, self.checked and 1 or 0.72)
 	end
+	b:SetScript("OnEnter", function(self) PaintCheckOutline(self, 1) end)
+	b:SetScript("OnLeave", function(self) PaintCheckOutline(self, self.checked and 1 or 0.72) end)
 	b:SetScript("OnClick", function(self) onClick(not self.checked) end)
 	return b
 end
@@ -4716,7 +4886,7 @@ local function BuildModulesPanel()
 	welcome:SetJustifyH("CENTER")
 	welcome:SetWordWrap(true)
 	local full = FlatButton(intro, "Stinkie's Full UI", 320, function()
-		if ns.ThemeId and ns.ThemeId() == "blizzardTools" then ns.db.theme = "flat" end
+		if ns.ThemeId and ns.ThemeId() == "blizzardTools" then ns.ApplyTheme("flat") end
 		Mods.Apply(Mods.FullChoices())
 		ns.Reload()
 	end)
@@ -4728,7 +4898,7 @@ local function BuildModulesPanel()
 	local fullNote = Label(intro, "Everything on. Reloads the UI.", 12, { 0.7, 0.7, 0.7 })
 	fullNote:SetPoint("TOP", full, "BOTTOM", 0, -6)
 	local healer = FlatButton(intro, "Healer Starter UI", 320, function()
-		if ns.ThemeId and ns.ThemeId() == "blizzardTools" then ns.db.theme = "flat" end
+		if ns.ThemeId and ns.ThemeId() == "blizzardTools" then ns.ApplyTheme("flat") end
 		Mods.Apply(Mods.FullChoices())
 		ns.ApplyHealerStarter()
 		ns.Reload()
@@ -4783,6 +4953,10 @@ local function BuildModulesPanel()
 	f.warn:SetPoint("BOTTOMRIGHT", -18, 52)
 	f.warn:SetWordWrap(true)
 	local apply = FlatButton(list, "Apply & Reload", 160, function()
+		if f.pendingTheme then
+			ns.ApplyTheme(f.pendingTheme)
+			f.pendingTheme = nil
+		end
 		Mods.Apply(f.choices)
 		ns.Reload()
 	end)
@@ -4793,12 +4967,14 @@ local function BuildModulesPanel()
 	laterList:SetPoint("RIGHT", apply, "LEFT", -8, 0)
 	local allOn = FlatButton(list, "All on", 80, function()
 		for id, on in pairs(Mods.FullChoices()) do f.choices[id] = on end
+		if ns.ThemeId and ns.ThemeId() == "blizzardTools" then f.pendingTheme = "flat" else f.pendingTheme = nil end
 		f.warn:SetText("")
 		f:Render()
 	end)
 	allOn:SetPoint("BOTTOMLEFT", 18, 18)
 	local toolsBtn = FlatButton(list, "Tools only", 92, function()
 		for id, on in pairs(Mods.ToolsOnlyChoices()) do f.choices[id] = on end
+		f.pendingTheme = "blizzardTools"
 		f.warn:SetText("")
 		f:Render()
 	end)
@@ -4883,6 +5059,7 @@ local function BuildModulesPanel()
 			end
 		end
 	end
+	f:HookScript("OnHide", function() f.pendingTheme = nil end)
 	f:Hide()
 	return f
 end
@@ -4895,6 +5072,7 @@ function O.ShowModules(view)
 	-- fresh choices unless we're just stepping from the picker to the list
 	if not f.choices or not (view == "list" and f:IsShown()) then
 		f.choices = {}
+		f.pendingTheme = nil
 		for _, m in ipairs(Mods.LIST) do
 			if Mods.Available(m.id) then f.choices[m.id] = Mods.FeatureOn(m.id) end
 		end

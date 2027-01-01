@@ -8,10 +8,12 @@ ns.CombatLog = CL
 
 CL.labels = {
 	arena = "Arena", shuffle = "Solo Shuffle", blitz = "Blitz", battleground = "Battleground",
-	mplus = "Mythic+", dungeon = "Dungeon", raid = "Raid",
+	mplus = "Mythic+", dungeon = "Dungeon", raid = "Raid", delves = "Delve",
 }
 local MYTHIC_KEYSTONE = 8 -- DifficultyUtil.ID.DungeonChallenge
 local MYTHIC_DUNGEON = 23 -- DifficultyUtil.ID.DungeonMythic (entered dungeon before inserting key)
+local RAID_DIFF_KEY = { [17] = "raidLFR", [14] = "raidNormal", [15] = "raidHeroic", [16] = "raidMythic" }
+local DELVE_DIFF = 208
 
 local function call(fn)
 	return fn and fn() or false
@@ -46,7 +48,30 @@ function CL.MatchType()
 		return "dungeon"
 	elseif instanceType == "raid" then
 		return "raid"
+	elseif instanceType == "scenario" then
+		local instName, _, difficultyID = GetInstanceInfo()
+		if ns.issecret(difficultyID) then difficultyID = nil end
+		local D = C_DelvesUI
+		local PI = C_PartyInfo
+		local SI = C_ScenarioInfo
+		local lowName = (type(instName) == "string" and not ns.issecret(instName)) and instName:lower() or ""
+		local isDelve = (difficultyID == DELVE_DIFF)
+			or (D and ((D.HasActiveDelve and D.HasActiveDelve()) or (D.HasActiveTale and D.HasActiveTale())
+				or (D.IsInLair and D.IsInLair()) or (D.HasActiveLair and D.HasActiveLair()) or (D.HasActiveLFGLair and D.HasActiveLFGLair())))
+			or (PI and PI.IsDelveInProgress and PI.IsDelveInProgress())
+			or (SI and SI.IsTieredEntranceScenario and SI.IsTieredEntranceScenario())
+			or lowName:find("labyrinth", 1, true) ~= nil
+			or lowName:find("kindo", 1, true) ~= nil
+		if isDelve then return "delves" end
 	end
+end
+
+function CL.RaidDifficultyWanted(cfg, difficultyID)
+	if not (cfg and cfg.raid) then return false end
+	if ns.issecret(difficultyID) or not difficultyID or difficultyID == 0 then return false end
+	local key = RAID_DIFF_KEY[difficultyID]
+	if key then return cfg[key] ~= false end
+	return true
 end
 
 local function Say(msg)
@@ -64,10 +89,16 @@ function CL:Evaluate()
 	local cfg = ns.db.combatLog
 	local match = CL.MatchType()
 	local want = cfg.enabled and match and cfg[match]
+	if want and match == "raid" then
+		local difficultyID = select(3, GetInstanceInfo())
+		if ns.issecret(difficultyID) then difficultyID = nil end
+		want = CL.RaidDifficultyWanted(cfg, difficultyID)
+	end
 	-- Mythic 0 uses difficulty 23 (same as entering a dungeon before inserting a keystone);
 	-- if Mythic+ logging is off but Other dungeons is on, still log Mythic 0.
 	if not want and cfg.enabled and match == "mplus" and cfg.dungeon then
 		local difficultyID = select(3, GetInstanceInfo())
+		if ns.issecret(difficultyID) then difficultyID = nil end
 		local keystone = C_ChallengeMode and C_ChallengeMode.IsChallengeModeActive and C_ChallengeMode.IsChallengeModeActive()
 		if difficultyID == MYTHIC_DUNGEON and not keystone then
 			want = true
@@ -130,7 +161,7 @@ function CL:Init()
 	local f = CreateFrame("Frame")
 	for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "PVP_MATCH_ACTIVE", "PVP_MATCH_STATE_CHANGED",
 		"CHALLENGE_MODE_START", "CHALLENGE_MODE_KEYSTONE_SLOTTED", "CHALLENGE_MODE_KEYSTONE_RECEPTABLE_OPEN",
-		"PLAYER_DIFFICULTY_CHANGED", "UPDATE_INSTANCE_INFO" }) do
+		"PLAYER_DIFFICULTY_CHANGED", "UPDATE_INSTANCE_INFO", "SCENARIO_UPDATE" }) do
 		f:RegisterEvent(e)
 	end
 	f:SetScript("OnEvent", function(_, event)

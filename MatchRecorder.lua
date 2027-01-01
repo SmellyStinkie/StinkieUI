@@ -415,7 +415,8 @@ function R.Read(statNames, heroNames)
 	if not me then return nil, "you aren't on the scoreboard yet" end
 	if not MyName() then return nil, "your name is hidden" end
 	local mine = players[me]
-	local myTeam = GetBattlefieldArenaFaction and GetBattlefieldArenaFaction() or mine.team
+	local rawTeam = GetBattlefieldArenaFaction and GetBattlefieldArenaFaction()
+	local myTeam = (readable(rawTeam) and rawTeam) or mine.team
 	if bracket == "arena" or bracket == "skirmish" then
 		local size = 0
 		for _, p in ipairs(players) do if p.team == mine.team then size = size + 1 end end
@@ -458,19 +459,24 @@ function R.Read(statNames, heroNames)
 	end)
 	local hero
 	pcall(function()
-		hero = C_ClassTalents.GetActiveHeroTalentSpec()
-		if hero and heroNames and C_Traits and C_Traits.GetSubTreeInfo then
-			local info = C_Traits.GetSubTreeInfo(C_ClassTalents.GetActiveConfigID(), hero)
-			if info and readable(info.name) and info.name ~= "" then heroNames[hero] = info.name end
+		local h = C_ClassTalents.GetActiveHeroTalentSpec()
+		if readable(h) and h then
+			hero = h
+			if heroNames and C_Traits and C_Traits.GetSubTreeInfo then
+				local info = C_Traits.GetSubTreeInfo(C_ClassTalents.GetActiveConfigID(), hero)
+				if info and readable(info.name) and info.name ~= "" then heroNames[hero] = info.name end
+			end
 		end
 	end)
+	local rawDur = C_PvP.GetActiveMatchDuration and C_PvP.GetActiveMatchDuration()
+	local rawSeason = GetCurrentArenaSeason and GetCurrentArenaSeason()
 	local m = {
 		t = time(),
 		char = MyName() .. "-" .. MyRealm(),
 		bracket = bracket,
 		map = readable(instName) and instName or "?",
 		mapID = readable(instanceID) and instanceID or nil,
-		dur = C_PvP.GetActiveMatchDuration and math.floor(C_PvP.GetActiveMatchDuration() or 0) or nil,
+		dur = (readable(rawDur) and type(rawDur) == "number") and math.floor(rawDur) or nil,
 		result = result,
 		rating = mine.rating, ratingAfter = (mine.rating and mine.rchg) and (mine.rating + mine.rchg) or nil,
 		mmr = mine.mmr, mmrAfter = mine.mmrpost or ((mine.mmr and mine.mmrchg) and (mine.mmr + mine.mmrchg)) or nil,
@@ -480,7 +486,7 @@ function R.Read(statNames, heroNames)
 		loadout = MyLoadout(),
 		pvpTalents = MyPvpTalents(),
 		rounds = rounds,
-		season = GetCurrentArenaSeason and GetCurrentArenaSeason() or nil,
+		season = readable(rawSeason) and rawSeason or nil,
 		me = me,
 		team = myTeam,
 		winner = winner,
@@ -1094,6 +1100,92 @@ function R.AttachDamageMeterStats(m, guidToIdx)
 			end
 		end
 	end
+	if not m._recap and R.CapturePersonalRecap then
+		local ok, rec = pcall(R.CapturePersonalRecap, R.state and R.state.matchDmBefore, Enum.DamageMeterSessionType and Enum.DamageMeterSessionType.Current)
+		if ok and rec then m._recap = rec end
+	end
+end
+
+-- Captures your personal top damage & healing abilities from C_DamageMeter once a match, key,
+-- raid pull, or delve finishes (out of combat; secret-safe).
+function R.CapturePersonalRecap(dmBefore, fallbackType)
+	local dm = C_DamageMeter
+	local T = Enum and Enum.DamageMeterType
+	local ST = Enum and Enum.DamageMeterSessionType
+	if not (dm and T) then return nil end
+	local myGUID = UnitGUID and UnitGUID("player")
+	if not (readable(myGUID) and type(myGUID) == "string" and myGUID ~= "") then return nil end
+	local sids = dmBefore and NewDamageMeterSessions(dmBefore)
+	local useType = not (sids and #sids > 0)
+	if useType and not (dm.GetCombatSessionSourceFromType and ST) then return nil end
+	if not useType and not dm.GetCombatSessionSourceFromID then return nil end
+	local sessType = fallbackType or (ST and ST.Current)
+
+	local function spellNameFor(id, rawName)
+		if readable(rawName) and type(rawName) == "string" and rawName ~= "" then return rawName end
+		if C_Spell then
+			if C_Spell.GetSpellName then
+				local ok, n = pcall(C_Spell.GetSpellName, id)
+				if ok and readable(n) and type(n) == "string" and n ~= "" then return n end
+			end
+			if C_Spell.GetSpellInfo then
+				local ok, info = pcall(C_Spell.GetSpellInfo, id)
+				if ok and ns.istable(info) and readable(info.name) and info.name ~= "" then return info.name end
+			end
+		end
+		return "Spell " .. tostring(id)
+	end
+
+	local function collectMetric(metric)
+		if metric == nil then return nil end
+		local bySpell, total = {}, 0
+		local function ingest(src)
+			if not ns.istable(src) then return end
+			local list = ns.istable(src.combatSpells) and src.combatSpells or (ns.istable(src.spells) and src.spells or nil)
+			if not list then return end
+			for _, sp in ipairs(list) do
+				if ns.istable(sp) and readable(sp.spellID) and readable(sp.totalAmount) then
+					local id = tonumber(sp.spellID)
+					local amt = tonumber(sp.totalAmount)
+					if id and id > 0 and amt and amt > 0 then
+						amt = math.floor(amt + 0.5)
+						total = total + amt
+						local cur = bySpell[id]
+						if cur then
+							cur.a = cur.a + amt
+						else
+							bySpell[id] = { id = id, n = spellNameFor(id, sp.name), a = amt }
+						end
+					end
+				end
+			end
+		end
+		if useType then
+			local ok, src = pcall(dm.GetCombatSessionSourceFromType, sessType, metric, myGUID)
+			if ok then ingest(src) end
+		else
+			for _, sid in ipairs(sids) do
+				local ok, src = pcall(dm.GetCombatSessionSourceFromID, sid, metric, myGUID)
+				if ok then ingest(src) end
+			end
+		end
+		if total <= 0 then return nil end
+		local rows = {}
+		for _, entry in pairs(bySpell) do rows[#rows + 1] = entry end
+		table.sort(rows, function(x, y) return x.a > y.a end)
+		local out = {}
+		for i = 1, math.min(6, #rows) do
+			local r = rows[i]
+			r.p = math.floor((r.a / total) * 1000 + 0.5) / 10
+			out[i] = r
+		end
+		return #out > 0 and out or nil
+	end
+
+	local dmg = collectMetric(T.DamageDone)
+	local heal = collectMetric(T.HealingDone)
+	if not (dmg or heal) then return nil end
+	return { d = dmg, h = heal }
 end
 
 ---------------------------------------------------------------------------
@@ -1105,21 +1197,29 @@ local function Inbox()
 	box.records = box.records or {}
 	box.statNames = box.statNames or {}
 	box.heroNames = box.heroNames or {}
+	box.recaps = box.recaps or {}
 	return box
 end
 R.Inbox = Inbox
 
+-- Stable key shared with StinkieUI_History/Data.lua (D.MatchKey) for sidecar metadata/recaps.
+function R.MatchKey(m)
+	if not m then return nil end
+	return tostring(m.t or 0) .. "|" .. tostring(m.char or "") .. "|" .. tostring(m.bracket or "")
+end
+
 local BRACKET_LABEL = { ["2v2"] = "2v2", ["3v3"] = "3v3", shuffle = "Solo Shuffle", ["shuffle-u"] = "Shuffle (unrated)",
 	blitz = "Blitz", ["blitz-u"] = "Blitz (unrated)", rbg = "Rated BG", skirmish = "Skirmish", bg = "Battleground", brawl = "Brawl",
 	["shuffle-round"] = "Shuffle round",
-	mplus = "Mythic+", ["raid-lfr"] = "LFR", ["raid-normal"] = "Normal", ["raid-heroic"] = "Heroic", ["raid-mythic"] = "Mythic", raid = "Raid" }
+	mplus = "Mythic+", ["raid-lfr"] = "LFR", ["raid-normal"] = "Normal", ["raid-heroic"] = "Heroic", ["raid-mythic"] = "Mythic", raid = "Raid",
+	delve = "Delve", ["delve-q"] = "? Boss", ["delve-qq"] = "?? Boss" }
 R.BRACKET_LABEL = BRACKET_LABEL
 
 -- Latest MMR and rating per character and bracket, for the queue display (StinkieUIDB.lastMMR).
 -- Matches can arrive in any order (imports), so only a newer match replaces the stored one.
 function R.RememberMMR(m)
 	if not (m and m.char and m.bracket and StinkieUIDB) then return end
-	if m.bracket == "mplus" or m.bracket:find("^raid") then return end
+	if m.bracket == "mplus" or m.bracket:find("^raid") or m.bracket:find("^delve") then return end
 	local mmr = m.mmrAfter or m.mmr
 	if not (mmr or m.ratingAfter) then return end
 	StinkieUIDB.lastMMR = StinkieUIDB.lastMMR or {}
@@ -1166,12 +1266,19 @@ function R.Save(m)
 	end
 	local box = Inbox()
 	local line = C.Encode(m)
+	local recapKey = m._recap and R.MatchKey(m) or nil
+	local recap = m._recap
 	if R.receiver then
 		-- the history window is loaded: hand it over directly
-		local ok, err = pcall(R.receiver, line, box.statNames, box.heroNames)
-		if not ok then ns.Error(err); table.insert(box.records, line) end
+		local ok, err = pcall(R.receiver, line, box.statNames, box.heroNames, recapKey, recap)
+		if not ok then
+			ns.Error(err)
+			table.insert(box.records, line)
+			if recapKey and recap then box.recaps[recapKey] = recap end
+		end
 	else
 		table.insert(box.records, line)
+		if recapKey and recap then box.recaps[recapKey] = recap end
 	end
 	if cfg().announce then
 		local link = m.t and string.format(" |Haddon:StinkieUIMH:%d|h|cff%s[View]|r|h", m.t, ns.ACCENT_HEX or "bfcc29") or ""
@@ -1194,6 +1301,16 @@ function R.Save(m)
 			local res = m.result == "W" and "|cff55ff55kill|r" or "|cffff5555wipe|r"
 			local dur = m.dur and string.format(", %d:%02d", math.floor(m.dur / 60), m.dur % 60) or ""
 			ns:Print(string.format("Raid saved: %s %s (%s), %s%s.%s", BRACKET_LABEL[m.bracket] or "Raid", m.boss or "?", m.map or "?", res, dur, link))
+		elseif m.bracket == "delve-q" or m.bracket == "delve-qq" then
+			local diffLbl = m.bracket == "delve-qq" and "??" or "?"
+			local res = m.result == "W" and "|cff55ff55kill|r" or "|cffff5555wipe|r"
+			local dur = m.dur and string.format(", %d:%02d", math.floor(m.dur / 60), m.dur % 60) or ""
+			ns:Print(string.format("Delve saved: %s %s, %s%s.%s", diffLbl, m.boss or m.map or "Nemesis Boss", res, dur, link))
+		elseif m.bracket == "delve" then
+			local tierStr = m.keyLevel and ("Tier " .. m.keyLevel .. " ") or ""
+			local res = m.result == "W" and "|cff55ff55cleared|r" or "|cffff5555failed|r"
+			local dur = m.dur and string.format(", %d:%02d", math.floor(m.dur / 60), m.dur % 60) or ""
+			ns:Print(string.format("Delve saved: %s%s, %s%s.%s", tierStr, m.map or "Delve", res, dur, link))
 		else
 			local res = (m.result == "W" and "|cff55ff55win|r") or (m.result == "L" and "|cffff5555loss|r") or (m.result == "D" and "draw") or "done"
 			if m.rounds then res = res .. " (" .. m.rounds .. "-" .. (6 - m.rounds) .. ")" end
@@ -1455,9 +1572,13 @@ function R.AttachPvEDamageMeter(m, guidToIdx, dmBefore, fallbackType, petToIdx)
 			p.spec = SpecIDFromClassRole(p.class, p.role)
 		end
 	end
+	if not m._recap and R.CapturePersonalRecap then
+		local ok, rec = pcall(R.CapturePersonalRecap, dmBefore, fallbackType)
+		if ok and rec then m._recap = rec end
+	end
 end
 
-local pve = { mplus = nil, raid = nil }
+local pve = { mplus = nil, raid = nil, delve = nil, delveBoss = nil }
 R.pve = pve
 
 local function CurrentPvESeason()
@@ -1652,28 +1773,257 @@ function R.OnMPlusAbandonVoteFinished(votePassed)
 end
 
 function R.OnEncounterStart(encounterID, encounterName, difficultyID, groupSize)
-	if not (cfg().enabled and cfg().raid) then return end
 	local instName, instType, _, _, _, _, _, instID = GetInstanceInfo()
-	if instType ~= "raid" then return end
-	if ns.Roles and ns.Roles.RequestGroup then ns.Roles.RequestGroup() end
-	pve.raid = {
-		id = encounterID, boss = readable(encounterName) and encounterName or nil,
-		diff = difficultyID, size = groupSize,
-		map = readable(instName) and instName or nil, mapID = instID,
-		startT = GetTime(), dmBefore = DamageMeterSessionSet(),
-		startSpecs = SnapshotGroupSpecs(),
+	if instType == "raid" then
+		if not (cfg().enabled and cfg().raid) then return end
+		if ns.Roles and ns.Roles.RequestGroup then ns.Roles.RequestGroup() end
+		pve.raid = {
+			id = readable(encounterID) and encounterID or nil, boss = readable(encounterName) and encounterName or nil,
+			diff = readable(difficultyID) and difficultyID or nil, size = readable(groupSize) and groupSize or nil,
+			map = readable(instName) and instName or nil, mapID = readable(instID) and instID or nil,
+			startT = GetTime(), dmBefore = DamageMeterSessionSet(),
+			startSpecs = SnapshotGroupSpecs(),
+		}
+		return
+	end
+	if not (cfg().enabled and cfg().delves) then return end
+	local ctx = R.DetectDelveContext()
+	if not ctx then return end
+	local bossName = readable(encounterName) and encounterName or nil
+	if pve.delve and bossName then pve.delve.lastBoss = bossName end
+	local isKindo = bossName and bossName:lower():find("kindo", 1, true) ~= nil
+	if ctx.isLair or isKindo then
+		local bBracket = ctx.bracket
+		if bBracket == "delve" then
+			bBracket = (ctx.tier and ctx.tier >= 11) and "delve-qq" or "delve-q"
+		end
+		pve.delveBoss = {
+			id = readable(encounterID) and encounterID or nil,
+			boss = bossName,
+			bracket = bBracket,
+			tier = ctx.tier,
+			isLabyrinth = ctx.isLabyrinth,
+			map = ctx.map or (readable(instName) and instName or nil),
+			mapID = ctx.mapID or (readable(instID) and instID or nil),
+			startT = GetTime(),
+			dmBefore = DamageMeterSessionSet(),
+			season = ctx.season,
+			startSpecs = SnapshotGroupSpecs(),
+		}
+	end
+end
+
+---------------------------------------------------------------------------
+-- Delve, Labyrinth of Kindo'jan & ? / ?? Nemesis final boss recording
+---------------------------------------------------------------------------
+local function CurrentDelveSeason()
+	if C_DelvesUI and C_DelvesUI.GetCurrentDelvesSeasonNumber then
+		local ok, s = pcall(C_DelvesUI.GetCurrentDelvesSeasonNumber)
+		if ok and readable(s) and type(s) == "number" and s > 0 then return s end
+	end
+	return CurrentPvESeason()
+end
+
+-- Detects whether the player is currently in a standard Delve, Labyrinth of Kindo'jan (mega-delve),
+-- or a ? / ?? Nemesis boss lair.
+function R.DetectDelveContext()
+	local instName, instType, diffID, diffName, _, _, _, instID = GetInstanceInfo()
+	if not readable(instType) or instType ~= "scenario" then return nil end
+	if not readable(instName) then instName = nil end
+	if not readable(diffName) then diffName = nil end
+	if not readable(instID) then instID = nil end
+	if not readable(diffID) then diffID = nil end
+	local scenName
+	if C_ScenarioInfo and C_ScenarioInfo.GetScenarioInfo then
+		local ok, sinfo = pcall(C_ScenarioInfo.GetScenarioInfo)
+		if ok and type(sinfo) == "table" and readable(sinfo.name) and sinfo.name ~= "" then scenName = sinfo.name end
+	end
+	local lowCheck = (tostring(instName or "") .. " " .. tostring(scenName or "")):lower()
+	local isLabyrinth = lowCheck:find("labyrinth", 1, true) ~= nil or lowCheck:find("kindo", 1, true) ~= nil
+
+	local inLair = false
+	if C_DelvesUI then
+		if C_DelvesUI.IsInLair then
+			local ok, v = pcall(C_DelvesUI.IsInLair)
+			if ok and readable(v) and v then inLair = true end
+		end
+		if not inLair and C_DelvesUI.HasActiveLair then
+			local ok, v = pcall(C_DelvesUI.HasActiveLair)
+			if ok and readable(v) and v then inLair = true end
+		end
+		if not inLair and C_DelvesUI.HasActiveLFGLair then
+			local ok, v = pcall(C_DelvesUI.HasActiveLFGLair)
+			if ok and readable(v) and v then inLair = true end
+		end
+	end
+	local inDelve = inLair or isLabyrinth
+	if not inDelve and C_DelvesUI then
+		if C_DelvesUI.HasActiveDelve then
+			local ok, v = pcall(C_DelvesUI.HasActiveDelve)
+			if ok and readable(v) and v then inDelve = true end
+		end
+		if not inDelve and C_DelvesUI.HasActiveTale then
+			local ok, v = pcall(C_DelvesUI.HasActiveTale)
+			if ok and readable(v) and v then inDelve = true end
+		end
+	end
+	if not inDelve and C_PartyInfo and C_PartyInfo.IsDelveInProgress then
+		local ok, v = pcall(C_PartyInfo.IsDelveInProgress)
+		if ok and readable(v) and v then inDelve = true end
+	end
+	if not inDelve and C_ScenarioInfo and C_ScenarioInfo.IsTieredEntranceScenario then
+		local ok, v = pcall(C_ScenarioInfo.IsTieredEntranceScenario)
+		if ok and readable(v) and v then inDelve = true end
+	end
+	if not inDelve and instType == "scenario" and diffID == 208 then
+		inDelve = true
+	end
+	if not inDelve then return nil end
+
+	local tier
+	if C_DelvesUI and C_DelvesUI.GetActiveDelveTier then
+		local ok, t = pcall(C_DelvesUI.GetActiveDelveTier)
+		if ok and readable(t) and type(t) == "number" and t > 0 then tier = t end
+	end
+	local checkStr = tostring(diffName or "")
+	local bracket = "delve"
+	if checkStr:find("%?%?") then
+		inLair = true
+		bracket = "delve-qq"
+	elseif checkStr:find("%?") then
+		inLair = true
+		bracket = "delve-q"
+	elseif inLair then
+		-- Lair tiers: tier 2 (or 11+) is ??, tier 1 (or 8) is ?
+		bracket = (tier and (tier == 2 or tier >= 11)) and "delve-qq" or "delve-q"
+	end
+	return {
+		isLair = inLair,
+		isLabyrinth = isLabyrinth,
+		bracket = bracket,
+		tier = tier,
+		map = instName or scenName or "Delve",
+		mapID = instID,
+		season = CurrentDelveSeason(),
 	}
 end
 
-function R.RecordRaid(encounterID, encounterName, difficultyID, groupSize, success)
-	local st = pve.raid
-	pve.raid = nil
+function R.OnDelveEnter()
+	if not (cfg().enabled and cfg().delves) then pve.delve = nil; pve.delveBoss = nil; return end
+	local ctx = R.DetectDelveContext()
+	if not ctx then
+		pve.delve = nil
+		pve.delveBoss = nil
+		return
+	end
+	if C_PartyInfo and C_PartyInfo.IsDelveComplete then
+		local ok, done = pcall(C_PartyInfo.IsDelveComplete)
+		if ok and readable(done) and done then
+			if pve.delve then pve.delve.completed = true end
+			return
+		end
+	end
+	if pve.delve and pve.delve.mapID == ctx.mapID and pve.delve.map == ctx.map then
+		if pve.delve.completed then return end
+		-- Refresh tier/lair info when SCENARIO_UPDATE populates late
+		if ctx.tier then pve.delve.tier = ctx.tier end
+		if ctx.isLair then pve.delve.isLair = true; pve.delve.bracket = ctx.bracket end
+		if ctx.isLabyrinth then pve.delve.isLabyrinth = true end
+		return
+	end
+	pve.delve = {
+		map = ctx.map, mapID = ctx.mapID, tier = ctx.tier,
+		isLair = ctx.isLair, isLabyrinth = ctx.isLabyrinth, bracket = ctx.bracket,
+		startT = GetTime(), dmBefore = DamageMeterSessionSet(),
+		season = ctx.season, startSpecs = SnapshotGroupSpecs(),
+		recordedBossKill = false, completed = false,
+	}
+end
+
+-- Records every attempt (both kills and wipes) on ? and ?? Nemesis final delve bosses.
+function R.RecordDelveBoss(encounterID, encounterName, difficultyID, groupSize, success, snapState)
+	local st = snapState or pve.delveBoss
+	if not snapState then pve.delveBoss = nil end
+	if not (cfg().enabled and cfg().delves) then return nil end
+	local ctx = R.DetectDelveContext()
+	if not st and not (ctx and ctx.isLair) then return nil end
+	if not readable(encounterID) then encounterID = nil end
+	local killed = readable(success) and (success == 1 or success == true) or false
+	local bracket = (st and (st.bracket == "delve-qq" or st.bracket == "delve-q") and st.bracket)
+		or (ctx and (ctx.bracket == "delve-qq" or ctx.bracket == "delve-q") and ctx.bracket)
+		or "delve-q"
+	local boss = (readable(encounterName) and encounterName ~= "" and encounterName)
+		or (st and st.boss) or ("Nemesis Boss " .. tostring(encounterID or "?"))
+	local mapName = (st and st.map) or (ctx and ctx.map) or "Delve Lair"
+	local mapID = (st and st.mapID) or (ctx and ctx.mapID)
+	local tier = (st and st.tier) or (ctx and ctx.tier) or (bracket == "delve-qq" and 2 or 1)
+	local dur = st and st.startT and math.max(1, math.floor(GetTime() - st.startT + 0.5)) or nil
+	local box = Inbox()
+	local mySpec, myHero = CurrentHeroAndSpec(box.heroNames)
+	local players, guidToIdx, meIdx, petToIdx = CapturePvERoster(mySpec, st and st.startSpecs)
+	local m = {
+		t = time(), char = R.MyChar(), bracket = bracket, map = mapName, mapID = mapID,
+		dur = dur, result = killed and "W" or "L",
+		spec = mySpec, hero = myHero, loadout = MyLoadout(),
+		season = (st and st.season) or (ctx and ctx.season) or CurrentDelveSeason(),
+		me = meIdx, team = 0, keyLevel = tier, boss = boss, players = players,
+	}
+	local ST = Enum and Enum.DamageMeterSessionType
+	pcall(R.AttachPvEDamageMeter, m, guidToIdx, st and st.dmBefore, ST and ST.Current, petToIdx)
+	local sumD = 0
+	for _, p in ipairs(players) do sumD = sumD + (p.deaths or 0) end
+	if not killed and sumD == 0 then sumD = 1 end
+	m.pveDeaths = sumD
+	-- Only suppress SCENARIO_COMPLETED for pure single-boss lairs (keep Labyrinth of Kindo'jan run completion too)
+	if killed and pve.delve and not (st and st.isLabyrinth) then pve.delve.recordedBossKill = true end
+	R.Save(m)
+	return m
+end
+
+-- Records a completed standard Delve run (Tiers 1-11).
+function R.RecordDelve(snapState)
+	local st = snapState or pve.delve
+	if not snapState then pve.delve = nil end
+	if not (cfg().enabled and cfg().delves) then return nil end
+	local ctx = R.DetectDelveContext()
+	if not st and not ctx then return nil end
+	-- Lair boss kills are already recorded per-attempt by RecordDelveBoss (Labyrinth of Kindo'jan records both)
+	if (st and ((st.isLair and not st.isLabyrinth) or st.recordedBossKill)) or (ctx and ctx.isLair and not ctx.isLabyrinth) then return nil end
+	local mapName = (st and st.map) or (ctx and ctx.map) or "Delve"
+	local mapID = (st and st.mapID) or (ctx and ctx.mapID)
+	local tier = (ctx and ctx.tier) or (st and st.tier)
+	local dur = st and st.startT and math.max(1, math.floor(GetTime() - st.startT + 0.5)) or nil
+	local box = Inbox()
+	local mySpec, myHero = CurrentHeroAndSpec(box.heroNames)
+	local players, guidToIdx, meIdx, petToIdx = CapturePvERoster(mySpec, st and st.startSpecs)
+	local m = {
+		t = time(), char = R.MyChar(), bracket = "delve", map = mapName, mapID = mapID,
+		dur = dur, result = "W",
+		spec = mySpec, hero = myHero, loadout = MyLoadout(),
+		season = (st and st.season) or (ctx and ctx.season) or CurrentDelveSeason(),
+		me = meIdx, team = 0, keyLevel = tier, boss = st and st.lastBoss or nil, players = players,
+	}
+	local ST = Enum and Enum.DamageMeterSessionType
+	pcall(R.AttachPvEDamageMeter, m, guidToIdx, st and st.dmBefore, ST and ST.Overall, petToIdx)
+	local sumD = 0
+	for _, p in ipairs(players) do sumD = sumD + (p.deaths or 0) end
+	m.pveDeaths = sumD
+	R.Save(m)
+	return m
+end
+
+function R.RecordRaid(encounterID, encounterName, difficultyID, groupSize, success, snapState)
+	local st = snapState or pve.raid
+	if not snapState then pve.raid = nil end
 	if not (cfg().enabled and cfg().raid) then return end
 	local instName, instType, _, _, _, _, _, instID = GetInstanceInfo()
-	if instType ~= "raid" then return end
-	if st and st.mapID and instID and st.mapID ~= instID then st = nil end
+	if not readable(instID) then instID = nil end
+	if not readable(encounterID) then encounterID = nil end
+	if not readable(difficultyID) then difficultyID = nil end
+	if instType ~= "raid" and not st then return end
+	if instType == "raid" and st and st.mapID and instID and st.mapID ~= instID then st = nil end
 	if st and st.id and encounterID and st.id ~= encounterID then st = nil end
-	local killed = (success == 1 or success == true)
+	local killed = readable(success) and (success == 1 or success == true) or false
 	if not killed and not cfg().raidWipes then return end
 	local diff = difficultyID or (st and st.diff)
 	local bracket = RAID_DIFF[diff] or "raid"
@@ -1766,6 +2116,9 @@ TryRecord = function()
 	R.Note("retrying", nil, why)
 	if state.tries < R.MAX_TRIES then
 		ScheduleTryRecord()
+	elseif state.candidate then
+		-- Timed out waiting for late rating deltas: save the valid scoreboard candidate rather than losing the match.
+		Finish(state.candidate)
 	else
 		state.pending = false
 		R.Note("unreadable", nil, why)
@@ -1817,12 +2170,29 @@ function R:Init()
 		else
 			pve.mplus = nil
 		end
+		R.OnDelveEnter()
 		MaybeInspectPvEGroup()
+	end)
+	ns:On("SCENARIO_UPDATE", function()
+		local ok, err = pcall(R.OnDelveEnter)
+		if not ok then ns.Error(err) end
+	end)
+	ns:On("SCENARIO_COMPLETED", function()
+		if not (cfg().enabled and cfg().delves) then return end
+		local snapDelve = pve.delve
+		if not snapDelve or (snapDelve.isLair and not snapDelve.isLabyrinth) or snapDelve.recordedBossKill or snapDelve.completed then return end
+		snapDelve.completed = true
+		C_Timer.After(1.2, function()
+			local ok, err = pcall(R.RecordDelve, snapDelve)
+			if not ok then ns.Error(err) end
+		end)
 	end)
 	ns:On("CHALLENGE_MODE_START", function() R.OnMPlusStart() end)
 	ns:On("CHALLENGE_MODE_COMPLETED", function()
 		if not (cfg().enabled and cfg().mplus) then return end
+		local snapMPlus = pve.mplus
 		C_Timer.After(1.5, function()
+			if snapMPlus and not pve.mplus then pve.mplus = snapMPlus end
 			local ok, err = pcall(R.RecordMPlus)
 			if not ok then ns.Error(err) end
 		end)
@@ -1836,11 +2206,34 @@ function R:Init()
 		if not ok then ns.Error(err) end
 	end)
 	ns:On("ENCOUNTER_END", function(_, id, name, diff, size, success)
-		if not (cfg().enabled and cfg().raid) then pve.raid = nil return end
-		C_Timer.After(1.2, function()
-			local ok, err = pcall(R.RecordRaid, id, name, diff, size, success)
-			if not ok then ns.Error(err) end
-		end)
+		local _, instType = GetInstanceInfo()
+		if pve.raid or (readable(instType) and instType == "raid") then
+			if not (cfg().enabled and cfg().raid) then pve.raid = nil return end
+			local snapRaid = pve.raid
+			pve.raid = nil
+			C_Timer.After(1.2, function()
+				local ok, err = pcall(R.RecordRaid, id, name, diff, size, success, snapRaid)
+				if not ok then ns.Error(err) end
+			end)
+			return
+		end
+		local isKindo = readable(name) and type(name) == "string" and name:lower():find("kindo", 1, true) ~= nil
+		local ctx = (cfg().enabled and cfg().delves) and R.DetectDelveContext() or nil
+		if pve.delveBoss or (ctx and (ctx.isLair or isKindo)) then
+			local snapDB = pve.delveBoss
+			pve.delveBoss = nil
+			local killed = readable(success) and (success == 1 or success == true) or false
+			-- Mark before SCENARIO_COMPLETED fires on the same frame (except Labyrinth, which records both)
+			if killed and pve.delve and not ((snapDB and snapDB.isLabyrinth) or pve.delve.isLabyrinth) then
+				pve.delve.recordedBossKill = true
+			end
+			C_Timer.After(1.0, function()
+				local ok, err = pcall(R.RecordDelveBoss, id, name, diff, size, success, snapDB)
+				if not ok then ns.Error(err) end
+			end)
+			return
+		end
+		pve.raid = nil
 	end)
 	ns:On("PVP_MATCH_COMPLETE", function()
 		if not cfg().enabled or state.done or state.pending then return end
@@ -1922,6 +2315,15 @@ function R.ExportCSV()
 	local csv = D.CSV(D.summaries or {}, specName)
 	local count = #(D.summaries or {})
 	D.loadAll = prevLoadAll
+	local uiWin = _G.StinkieUI_MatchHistory
+	local uiShown = uiWin and uiWin:IsShown()
+	if not uiShown and D.Release then
+		D.Release()
+	elseif uiShown and not prevLoadAll then
+		D.summaries = nil
+		D.BuildSummaries()
+		if StinkieUI_History and StinkieUI_History.Refresh then StinkieUI_History.Refresh() end
+	end
 	return csv, nil, count
 end
 
@@ -1948,6 +2350,7 @@ SlashCmdList.STINKIEMH = function(msg)
 	if msg == "import" then R.Import() return end
 	if msg == "mplus" or msg == "m+" or msg == "mythic+" or msg == "keys" then R.Open("matches", "mplus") return end
 	if msg == "raid" or msg == "raids" or msg == "bosses" then R.Open("matches", "raid") return end
+	if msg == "delve" or msg == "delves" or msg == "nemesis" then R.Open("matches", "delves") return end
 	if msg == "pvp" then R.Open("matches", "pvp") return end
 	R.Open((msg == "stats" or msg == "charts") and msg or nil)
 end

@@ -189,6 +189,15 @@ local function ResultText(s)
 		if s.result == "W" then return "|cff55ff55Kill|r" end
 		if s.result == "L" then return "|cffff5555Wipe|r" end
 		return "-"
+	elseif mode == "delves" then
+		if s.bracket == "delve-q" or s.bracket == "delve-qq" then
+			if s.result == "W" then return "|cff55ff55Kill|r" end
+			if s.result == "L" then return "|cffff5555Wipe|r" end
+			return "-"
+		end
+		if s.result == "W" then return "|cff55ff55Cleared|r" end
+		if s.result == "L" then return "|cffff5555Failed|r" end
+		return "-"
 	end
 	if s.rounds and (s.bracket == "shuffle" or s.bracket == "shuffle-u") then
 		local col = s.rounds > 3 and "55ff55" or s.rounds == 3 and "dddddd" or "ff5555"
@@ -203,6 +212,7 @@ end
 local RAID_DIFF_COLOR = {
 	["raid-mythic"] = "c77dff", ["raid-heroic"] = "55aaff",
 	["raid-normal"] = "55ff77", ["raid-lfr"] = "aaaaaa",
+	["delve-qq"] = "ffd233", ["delve-q"] = "ff9944", delve = "66d9ff",
 }
 local function DiffText(bracket)
 	local lbl = BRACKET_LABEL[bracket] or bracket or "Raid"
@@ -228,7 +238,8 @@ function GroupLabel(by, key)
 	if by == "bracket" then return BRACKET_LABEL[key] or key end
 	if by == "mmrBand" then return key .. "-" .. (key + 99) end
 	if by == "season" then return D.SeasonName(key, CurrentMode()) end
-	if by == "keyLevel" then return "+" .. tostring(key) end
+	if by == "keyLevel" then return CurrentMode() == "delves" and ("Tier " .. tostring(key)) or ("+" .. tostring(key)) end
+	if by == "affix" then return D.AffixName(key) end
 	if by == "upgrade" then
 		if key == "Abandoned" then return "|cffffaa44Abandoned|r" end
 		if key == "Depleted" then return "|cffff5555Depleted|r" end
@@ -330,7 +341,7 @@ local function CurrentFilter()
 		bracket = filters.bracket, map = filters.map, char = filters.char, role = filters.role,
 		season = season, seasonIsCurrent = seasonIsCurrent, currentSeasonMinT = currentSeasonMinT,
 		result = filters.result, spec = filters.spec, starred = filters.starred,
-		keyMin = filters.keyMin, boss = filters.boss,
+		keyMin = filters.keyMin, affix = filters.affix, boss = filters.boss,
 		drillBy = filters.drillBy, drillKey = filters.drillKey, tMin = filters.tMin, tMax = filters.tMax,
 	}
 	local now = time()
@@ -358,11 +369,16 @@ local RAID_DIFFS = {
 	{ nil, "All diffs" }, { "raid-mythic", "Mythic" }, { "raid-heroic", "Heroic" },
 	{ "raid-normal", "Normal" }, { "raid-lfr", "LFR" },
 }
+local DELVE_DIFFS = {
+	{ nil, "All delves" }, { "delveBoss", "Nemesis (? / ??)" }, { "delve-qq", "?? Boss" },
+	{ "delve-q", "? Boss" }, { "delve", "Delves (T1-11)" },
+}
 
 local function PrimaryFilterItems()
 	local m = CurrentMode()
 	if m == "mplus" then return KEY_LEVEL_FILTERS end
 	if m == "raid" then return RAID_DIFFS end
+	if m == "delves" then return DELVE_DIFFS end
 	return BRACKETS
 end
 
@@ -370,6 +386,7 @@ local function ResultFilterItems()
 	local m = CurrentMode()
 	if m == "mplus" then return { { nil, "All" }, { "NO_A", "Completed" }, { "W", "Timed" }, { "L", "Depleted" }, { "A", "Abandoned" } } end
 	if m == "raid" then return { { nil, "All" }, { "W", "Kills" }, { "L", "Wipes" } } end
+	if m == "delves" then return { { nil, "All" }, { "W", "Clears / Kills" }, { "L", "Wipes / Fails" } } end
 	return { { nil, "All" }, { "W", "Wins" }, { "L", "Losses" } }
 end
 
@@ -418,10 +435,21 @@ local function MapItems()
 	end
 	table.sort(list)
 	local m = CurrentMode()
-	local allLbl = m == "mplus" and "All dungeons" or (m == "raid" and "All raids" or "All maps")
+	local allLbl = m == "mplus" and "All dungeons" or (m == "raid" and "All raids" or (m == "delves" and "All delves" or "All maps"))
 	local items = { { nil, allLbl } }
 	for _, name in ipairs(list) do items[#items + 1] = { name, name } end
 	c.maps = items
+	return items
+end
+
+local function AffixItems()
+	local c = DropdownCache()
+	if c.affixes then return c.affixes end
+	local items = { { nil, "All affixes" } }
+	for _, a in ipairs(D.Affixes(ModeSummaries())) do
+		items[#items + 1] = { a.id, a.name }
+	end
+	c.affixes = items
 	return items
 end
 
@@ -446,7 +474,7 @@ local function SeasonItems()
 end
 
 function H.SetMode(mode, skipSave)
-	if mode ~= "pvp" and mode ~= "mplus" and mode ~= "raid" then mode = "pvp" end
+	if mode ~= "pvp" and mode ~= "mplus" and mode ~= "raid" and mode ~= "delves" then mode = "pvp" end
 	if not skipSave then
 		local a = D.Archive()
 		a.window = a.window or {}
@@ -457,7 +485,7 @@ function H.SetMode(mode, skipSave)
 		return
 	end
 	view.mode = mode
-	filters.bracket, filters.keyMin, filters.map, filters.boss = nil, nil, nil, nil
+	filters.bracket, filters.keyMin, filters.affix, filters.map, filters.boss = nil, nil, nil, nil, nil
 	if type(filters.season) == "number" then filters.season = "current" end
 	if mode ~= "mplus" and (filters.result == "A" or filters.result == "NO_A") then filters.result = nil end
 	filters.drillBy, filters.drillKey, filters.drillLabel = nil, nil, nil
@@ -469,6 +497,9 @@ function H.SetMode(mode, skipSave)
 		view.groupBy = "map"
 		view.chartMode = "score"
 	elseif mode == "raid" then
+		view.groupBy = "boss"
+		view.chartMode = "dps"
+	elseif mode == "delves" then
 		view.groupBy = "boss"
 		view.chartMode = "dps"
 	else
@@ -494,6 +525,10 @@ local COLUMNS_BY_MODE = {
 	raid = {
 		{ "Date", 92 }, { "Diff", 60 }, { "Boss", 168 }, { "Result", 54 }, { "Raid", 136 }, { "Size", 42 },
 		{ "Length", 52 }, { "Deaths", 50 }, { "Me", 30 }, { "Damage", 76 }, { "DPS", 76 }, { "Healing", 78 },
+	},
+	delves = {
+		{ "Date", 92 }, { "Tier / Diff", 66 }, { "Delve / Boss", 184 }, { "Result", 60 }, { "Location", 126 }, { "Deaths", 46 },
+		{ "Length", 52 }, { "Me", 30 }, { "Group", 56 }, { "Damage", 68 }, { "DPS", 66 }, { "Healing", 68 },
 	},
 }
 
@@ -648,6 +683,20 @@ function H.RenderMatches()
 				c[10]:SetText(Short(s.dmg))
 				c[11]:SetText((s.dmg and s.dur and s.dur > 0) and Short(math.floor(s.dmg / s.dur)) or "")
 				c[12]:SetText(Short(s.heal))
+			elseif mode == "delves" then
+				local isBoss = s.bracket == "delve-q" or s.bracket == "delve-qq"
+				local diffStr = isBoss and DiffText(s.bracket) or (s.keyLevel and ("|cff66d9ffTier " .. s.keyLevel .. "|r") or DiffText("delve"))
+				c[2]:SetText(diffStr)
+				c[3]:SetText(((isBoss and (s.boss or s.map)) or s.map or "Delve") .. noteMark)
+				c[4]:SetText(ResultText(s))
+				c[5]:SetText(isBoss and (s.map or "") or (s.boss or ""))
+				c[6]:SetText(s.pveDeaths ~= nil and tostring(s.pveDeaths) or (s.deaths ~= nil and tostring(s.deaths) or "-"))
+				c[7]:SetText(Clock(s.dur))
+				c[8]:SetText(SpecIcon(s.spec, 16))
+				c[9]:SetText(s.groupSize and s.groupSize > 1 and (s.groupSize .. "p") or "Solo")
+				c[10]:SetText(Short(s.dmg))
+				c[11]:SetText((s.dmg and s.dur and s.dur > 0) and Short(math.floor(s.dmg / s.dur)) or "")
+				c[12]:SetText(Short(s.heal))
 			else
 				c[2]:SetText(BRACKET_LABEL[s.bracket] or s.bracket or "")
 				c[3]:SetText((s.map or "") .. noteMark)
@@ -680,10 +729,12 @@ function H.RenderMatches()
 	if modeTotal == 0 then
 		if mode == "mplus" then emptyMsg = "No Mythic+ runs saved yet. Finish a keystone and it's recorded automatically."
 		elseif mode == "raid" then emptyMsg = "No raid pulls saved yet. Boss kills and wipes are recorded automatically."
+		elseif mode == "delves" then emptyMsg = "No Delve runs or ? / ?? boss attempts saved yet. Clears and Nemesis boss pulls are recorded automatically."
 		else emptyMsg = "No PvP matches saved yet. They're saved automatically when a match ends." end
 	else
 		emptyMsg = mode == "mplus" and "No Mythic+ runs match these filters."
-			or (mode == "raid" and "No raid pulls match these filters." or "No matches match these filters.")
+			or (mode == "raid" and "No raid pulls match these filters."
+				or (mode == "delves" and "No Delve runs match these filters." or "No matches match these filters."))
 	end
 	p.empty:SetText(total == 0 and emptyMsg or "")
 	if total > LIST_ROWS then
@@ -873,6 +924,44 @@ local function BuildDetail(parent)
 		p.rows[i] = r
 	end
 	p.teamTotals = { CreateTeamTotalRow(p), CreateTeamTotalRow(p) }
+
+	-- Post-run personal spell recap panel (top Damage & Healing abilities from C_DamageMeter)
+	local rp = CreateFrame("Frame", nil, p)
+	rp:SetPoint("BOTTOMLEFT", 0, 0)
+	rp:SetPoint("BOTTOMRIGHT", 0, 0)
+	rp:SetHeight(114)
+	Flat(rp, 0.08, 0.07, 0.05, 0.96)
+	SUI.CreateBackdrop(rp, 0)
+	local colW = math.floor((WIN_W - 52) / 2)
+	local function makeRecapCol(xOff, titleText, barR, barG, barB)
+		local hdr = Text(rp, 11, "LEFT", ACCENT)
+		hdr:SetPoint("TOPLEFT", xOff, -6)
+		hdr:SetText(titleText)
+		local rows = {}
+		for i = 1, 5 do
+			local row = CreateFrame("Frame", nil, rp)
+			row:SetSize(colW - 6, 17)
+			row:SetPoint("TOPLEFT", xOff, -22 - (i - 1) * 18)
+			row.bar = row:CreateTexture(nil, "BORDER")
+			row.bar:SetPoint("TOPLEFT", 0, -1)
+			row.bar:SetPoint("BOTTOMLEFT", 0, 1)
+			row.bar:SetColorTexture(barR, barG, barB, 0.28)
+			row.name = Text(row, 11, "LEFT", BRAND.cream)
+			row.name:SetPoint("LEFT", 4, 0)
+			row.name:SetWidth(colW - 118)
+			row.val = Text(row, 11, "RIGHT", { 0.88, 0.86, 0.80 })
+			row.val:SetPoint("RIGHT", -4, 0)
+			row.val:SetWidth(106)
+			row:Hide()
+			rows[i] = row
+		end
+		return hdr, rows
+	end
+	rp.dmgHdr, rp.dmgRows = makeRecapCol(8, "My Top Damage Abilities", 0.88, 0.56, 0.22)
+	rp.healHdr, rp.healRows = makeRecapCol(colW + 18, "My Top Healing Abilities", 0.25, 0.78, 0.42)
+	rp.colW = colW - 6
+	rp:Hide()
+	p.recapPanel = rp
 	return p
 end
 
@@ -899,6 +988,11 @@ function H.ShowPlayerCard(anchor, playerName, classFile, specId)
 			"Kills / wipes together: |cff55ff55%s|r\nShared raid pulls: %d   ·   Last pull: %s",
 			wStr, h2h.matches, lastStr))
 		card.viewBtn.text:SetText("View shared pulls")
+	elseif m == "delves" then
+		card.body:SetText(string.format(
+			"Clears / kills together: |cff55ff55%s|r\nShared delves: %d   ·   Last run: %s",
+			wStr, h2h.matches, lastStr))
+		card.viewBtn.text:SetText("View shared delves")
 	else
 		card.body:SetText(string.format(
 			"With on your team: |cff55ff55%s|r\nAgainst you: |cffff8888%s|r\nShared matches: %d   ·   Last met: %s",
@@ -988,11 +1082,17 @@ function H.ShowDetail(summary, returnTab)
 	p.loadingNote = nil
 
 	local mode = summary.mode or D.ModeOf(m.bracket)
-	local pve = mode == "mplus" or mode == "raid"
+	local pve = mode == "mplus" or mode == "raid" or mode == "delves"
 	if mode == "mplus" then
 		p.title:SetText(string.format("%s  ·  %s  ·  %s", m.keyLevel and ("+" .. m.keyLevel) or "Mythic+", D.NormalizeMap(m.map) or "?", date("%a %b %d, %H:%M", m.t)))
 	elseif mode == "raid" then
 		p.title:SetText(string.format("%s  ·  %s (%s)  ·  %s", BRACKET_LABEL[m.bracket] or "Raid", m.boss or "Boss", D.NormalizeMap(m.map) or "?", date("%a %b %d, %H:%M", m.t)))
+	elseif mode == "delves" then
+		if m.bracket == "delve-q" or m.bracket == "delve-qq" then
+			p.title:SetText(string.format("%s  ·  %s  ·  %s", BRACKET_LABEL[m.bracket] or "? Boss", m.boss or m.map or "Nemesis Boss", date("%a %b %d, %H:%M", m.t)))
+		else
+			p.title:SetText(string.format("%s  ·  %s  ·  %s", m.keyLevel and ("Tier " .. m.keyLevel) or "Delve", D.NormalizeMap(m.map) or "?", date("%a %b %d, %H:%M", m.t)))
+		end
 	else
 		p.title:SetText(string.format("%s  ·  %s  ·  %s", BRACKET_LABEL[m.bracket] or m.bracket, D.NormalizeMap(m.map) or "?", date("%a %b %d, %H:%M", m.t)))
 	end
@@ -1019,6 +1119,18 @@ function H.ShowDetail(summary, returnTab)
 		parts[#parts + 1] = "Length " .. Clock(m.dur)
 		parts[#parts + 1] = "Raid size: " .. #(m.players or {})
 		if m.pveDeaths ~= nil then parts[#parts + 1] = "Raid deaths: " .. m.pveDeaths end
+	elseif mode == "delves" then
+		parts[#parts + 1] = "Length " .. Clock(m.dur)
+		if m.bracket == "delve-q" or m.bracket == "delve-qq" then
+			local attIdx, attTot = D.DelveAttemptInfo(ModeSummaries(), summary)
+			if attIdx and attTot then
+				parts[#parts + 1] = string.format("Attempt #%d of %d", attIdx, attTot)
+			end
+			if m.map and m.map ~= "" and m.map ~= m.boss then parts[#parts + 1] = m.map end
+		elseif m.boss and m.boss ~= "" then
+			parts[#parts + 1] = "Boss: " .. m.boss
+		end
+		if m.pveDeaths ~= nil then parts[#parts + 1] = "Deaths: " .. m.pveDeaths end
 	else
 		parts[#parts + 1] = "Length " .. Clock(m.dur)
 		if m.rating and m.ratingAfter then parts[#parts + 1] = string.format("Rating %d > %d (%s)", m.rating, m.ratingAfter, Signed(m.ratingAfter - m.rating)) end
@@ -1282,14 +1394,19 @@ function H.ShowDetail(summary, returnTab)
 	end
 
 	for _, tr in ipairs(p.teamTotals) do tr:Hide() end
+	local recap = D.GetRecap(m)
+	local hasRecap = recap and ((recap.d and #recap.d > 0) or (recap.h and #recap.h > 0))
+	local bottomLimit = hasRecap and -434 or -550
 	local y = hasRounds and -148 or -124
 	local lastTeam
 	local showTotals = (teamOf ~= nil and #list <= 18) or (pve and #list > 0 and #list <= 22)
 	for ri, r in ipairs(p.rows) do
 		local pl = list[ri]
-		if pl then
-			local team = teamOf and teamOf(pl) or 0
-			if lastTeam ~= nil and team ~= lastTeam then
+		local team = pl and (teamOf and teamOf(pl) or 0) or nil
+		local switched = pl and (lastTeam ~= nil and team ~= lastTeam) or false
+		local needH = 18 + (switched and ((showTotals and 20 or 0) + 6) or 0)
+		if pl and (y - needH) >= bottomLimit then
+			if switched then
 				if showTotals then y = PaintTotalRow(p.teamTotals[1], "My Team Total", totals[0], y, false) end
 				y = y - 6
 			end
@@ -1392,12 +1509,47 @@ function H.ShowDetail(summary, returnTab)
 			r:Hide()
 		end
 	end
-	if showTotals and pve then
-		PaintTotalRow(p.teamTotals[1], mode == "mplus" and "Party Total" or "Raid Total", totals[0], y, false)
-	elseif showTotals and lastTeam == 1 then
+	if showTotals and pve and (y - 20) >= bottomLimit then
+		local totLabel = mode == "mplus" and "Party Total" or (mode == "delves" and "Delve Total" or "Raid Total")
+		PaintTotalRow(p.teamTotals[1], totLabel, totals[0], y, false)
+	elseif showTotals and lastTeam == 1 and (y - 20) >= bottomLimit then
 		PaintTotalRow(p.teamTotals[2], "Enemy Team Total", totals[1], y, true)
-	elseif showTotals and lastTeam == 0 then
+	elseif showTotals and lastTeam == 0 and (y - 20) >= bottomLimit then
 		PaintTotalRow(p.teamTotals[1], "My Team Total", totals[0], y, false)
+	end
+
+	-- Post-run personal spell breakdown (Damage & Healing top abilities)
+	local rp = p.recapPanel
+	if rp then
+		if hasRecap then
+			local function spellIconPrefix(id)
+				if id and C_Spell and C_Spell.GetSpellTexture then
+					local ok, tex = pcall(C_Spell.GetSpellTexture, id)
+					if ok and tex then return string.format("|T%s:13:13:0:0:64:64:5:59:5:59|t ", tostring(tex)) end
+				end
+				return ""
+			end
+			local function paintCol(hdr, rows, arr, emptyTitle, fullTitle)
+				local maxAmt = (arr and arr[1] and arr[1].a) or 0
+				hdr:SetText((arr and #arr > 0) and fullTitle or emptyTitle)
+				for i, row in ipairs(rows) do
+					local sp = arr and arr[i]
+					if sp and maxAmt > 0 then
+						row.name:SetText(spellIconPrefix(sp.id) .. tostring(sp.n or ("Spell " .. tostring(sp.id))))
+						row.val:SetText(string.format("%s  |cffaaaaaa(%.1f%%)|r", Short(sp.a), sp.p or 0))
+						row.bar:SetWidth(math.max(2, rp.colW * (sp.a / maxAmt)))
+						row:Show()
+					else
+						row:Hide()
+					end
+				end
+			end
+			paintCol(rp.dmgHdr, rp.dmgRows, recap.d, "My Top Damage Abilities  |cff777777(none)|r", "My Top Damage Abilities")
+			paintCol(rp.healHdr, rp.healRows, recap.h, "My Top Healing Abilities  |cff777777(none)|r", "My Top Healing Abilities")
+			rp:Show()
+		else
+			rp:Hide()
+		end
 	end
 end
 
@@ -1412,7 +1564,7 @@ local GROUP_ITEMS_BY_MODE = {
 		{ "bracket", "Bracket" }, { "char", "Character" }, { "season", "Season" },
 	},
 	mplus = {
-		{ "map", "Dungeon" }, { "keyLevel", "Key level" }, { "upgrade", "Key upgrade" }, { "teammate", "Party member" },
+		{ "map", "Dungeon" }, { "keyLevel", "Key level" }, { "affix", "Affix" }, { "upgrade", "Key upgrade" }, { "teammate", "Party member" },
 		{ "allyComp", "Party comp" }, { "mySpec", "My spec" }, { "hero", "My hero talents" },
 		{ "length", "Run length" }, { "hour", "Time of day" }, { "weekday", "Day of week" },
 		{ "char", "Character" }, { "season", "Season" },
@@ -1423,6 +1575,12 @@ local GROUP_ITEMS_BY_MODE = {
 		{ "length", "Pull length" }, { "hour", "Time of day" }, { "weekday", "Day of week" },
 		{ "char", "Character" }, { "season", "Season" },
 	},
+	delves = {
+		{ "boss", "Nemesis / Boss" }, { "map", "Delve" }, { "bracket", "Difficulty / Type" }, { "keyLevel", "Tier" },
+		{ "mySpec", "My spec" }, { "hero", "My hero talents" },
+		{ "length", "Run length" }, { "hour", "Time of day" }, { "weekday", "Day of week" },
+		{ "char", "Character" }, { "season", "Season" },
+	},
 }
 local GROUP_HEADER = {
 	map = "Map", comp = "Against (comp)", enemySpec = "Against (spec)", enemyClass = "Against (class)", allyComp = "My team comp",
@@ -1430,7 +1588,7 @@ local GROUP_HEADER = {
 	mySpec = "My spec", hero = "Hero talent (spec)", mmrBand = "MMR range",
 	length = "Match length", hour = "Time of day", weekday = "Day of week",
 	bracket = "Bracket", char = "Character", season = "Season",
-	boss = "Boss", keyLevel = "Key level", upgrade = "Upgrade",
+	boss = "Boss", keyLevel = "Key level", upgrade = "Upgrade", affix = "Affix",
 }
 local ORDERED_GROUP = { weekday = true, hour = true, length = true, mmrBand = true, season = true, keyLevel = true, upgrade = true }
 local LENGTH_ORDER = { ["0-2 min"] = 1, ["3-5 min"] = 2, ["6-9 min"] = 3, ["10-14 min"] = 4, ["15+ min"] = 5 }
@@ -1463,11 +1621,14 @@ function H.DrillDown(by, key, label)
 		filters.season = key
 	elseif by == "bracket" then
 		filters.bracket = key
+	elseif by == "affix" then
+		filters.affix = tonumber(key) or key
 	else
 		local plain = tostring(label or key):gsub("|T.-|t", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
 		plain = plain:match("^%s*(.-)%s*$") or plain
 		filters.drillBy, filters.drillKey = by, key
-		filters.drillLabel = (GROUP_HEADER[by] or by) .. ": " .. plain
+		local hdr = (by == "keyLevel" and CurrentMode() == "delves") and "Tier" or (GROUP_HEADER[by] or by)
+		filters.drillLabel = hdr .. ": " .. plain
 	end
 	filters.tMin, filters.tMax, filters.sessionLabel = nil, nil, nil
 	view.tab = "matches"
@@ -1633,14 +1794,14 @@ local SORT_VALUE = {
 	function(r) return r.winRate or -1 end,
 	function(r) return r.lo or -1 end,
 	function(r) return r.w - r.l end,
-	function(r) return CurrentMode() == "raid" and GroupAvgDPS(r) or (r.avgNet or -math.huge) end,
+	function(r) return (CurrentMode() == "raid" or CurrentMode() == "delves") and GroupAvgDPS(r) or (r.avgNet or -math.huge) end,
 	function(r) return r.avgDmg or -1 end,
 	function(r) return r.avgHeal or -1 end,
 	function(r) return r.avgDur or -1 end,
 	function(r)
 		local m = CurrentMode()
 		if m == "mplus" then return GroupAvgDPS(r) end
-		if m == "raid" then return GroupAvgHPS(r) end
+		if m == "raid" or m == "delves" then return GroupAvgHPS(r) end
 		return r.avgQueue or -1
 	end,
 }
@@ -1679,9 +1840,11 @@ function H.PaintHeaders()
 	local m = CurrentMode()
 	local firstLbl = GROUP_HEADER[view.groupBy] or "Group"
 	if view.groupBy == "map" then
-		firstLbl = m == "mplus" and "Dungeon" or (m == "raid" and "Raid" or "Map")
-	elseif view.groupBy == "bracket" and m == "raid" then
-		firstLbl = "Difficulty"
+		firstLbl = m == "mplus" and "Dungeon" or (m == "raid" and "Raid" or (m == "delves" and "Delve" or "Map"))
+	elseif view.groupBy == "bracket" and (m == "raid" or m == "delves") then
+		firstLbl = m == "delves" and "Difficulty / Type" or "Difficulty"
+	elseif view.groupBy == "keyLevel" and m == "delves" then
+		firstLbl = "Tier"
 	elseif view.groupBy == "allyComp" and m == "mplus" then
 		firstLbl = "Party comp"
 	end
@@ -1689,7 +1852,9 @@ function H.PaintHeaders()
 		and { firstLbl, "Runs", "Timed %", "95% range", "T-D", "Score/run", "Avg damage", "Avg healing", "Avg time", "Avg DPS" }
 		or (m == "raid"
 			and { firstLbl, "Pulls", "Kill %", "95% range", "K-W", "Avg DPS", "Avg damage", "Avg healing", "Avg length", "Avg HPS" }
-			or { firstLbl, "Games", "Win %", "95% range", "W-L", "Rating/game", "Avg damage", "Avg healing", "Avg length", "Avg queue" })
+			or (m == "delves"
+				and { firstLbl, "Runs", "Clear %", "95% range", "W-L", "Avg DPS", "Avg damage", "Avg healing", "Avg length", "Avg HPS" }
+				or { firstLbl, "Games", "Win %", "95% range", "W-L", "Rating/game", "Avg damage", "Avg healing", "Avg length", "Avg queue" }))
 	for ci, b in ipairs(p.headers) do
 		b.label = labels[ci] or b.label
 		local active = (view.sortCol or 2) == ci
@@ -1734,7 +1899,7 @@ local function DrawChart(chart, points, mode)
 			for _, pt in ipairs(pts) do if pt.keyLevel and pt.keyLevel > 0 then vals[#vals + 1] = { v = pt.keyLevel, pt = pt } end end
 			kind = "keyLevel"
 		end
-	elseif mode == "raid" then
+	elseif mode == "raid" or mode == "delves" then
 		local pts = D.PvETrendPoints(points)
 		for _, pt in ipairs(pts) do if pt.dps and pt.dps > 0 then vals[#vals + 1] = { v = pt.dps, pt = pt } end end
 		kind = "dps"
@@ -1846,19 +2011,22 @@ function H.RenderStats()
 	local cards = p.statCards
 	if all.games == 0 then
 		local emptyText = mode == "mplus" and "No Mythic+ runs with these filters."
-			or (mode == "raid" and "No raid pulls with these filters." or "No matches with these filters.")
+			or (mode == "raid" and "No raid pulls with these filters."
+				or (mode == "delves" and "No Delve runs with these filters." or "No matches with these filters."))
 		p.summary:SetText(emptyText)
 		p.summary:Show()
 		if cards then for i = 1, 3 do cards[i]:Hide() end end
 	else
 		local shuffleOnly = mode == "pvp" and (filters.bracket == "shuffle" or filters.bracket == "shuffleAll")
-		local countLabel = mode == "mplus" and "RUNS" or (mode == "raid" and "PULLS" or "MATCHES")
-		local rateLabel = mode == "mplus" and "TIMED RATE" or (mode == "raid" and "KILL RATE" or (shuffleOnly and "ROUND WIN RATE" or "WIN RATE"))
+		local countLabel = mode == "mplus" and "RUNS" or (mode == "raid" and "PULLS" or (mode == "delves" and "DELVES / PULLS" or "MATCHES"))
+		local rateLabel = mode == "mplus" and "TIMED RATE" or (mode == "raid" and "KILL RATE" or (mode == "delves" and "CLEAR / KILL %" or (shuffleOnly and "ROUND WIN RATE" or "WIN RATE")))
 		local recordSub
 		if mode == "mplus" then
 			recordSub = string.format("%d timed · %d depleted%s", all.w, all.l, all.a > 0 and (" · " .. all.a .. " abnd") or "")
 		elseif mode == "raid" then
 			recordSub = string.format("%d kills · %d wipes", all.w, all.l)
+		elseif mode == "delves" then
+			recordSub = string.format("%d clears/kills · %d wipes/fails", all.w, all.l)
 		else
 			recordSub = string.format("%dW · %dL%s", all.w, all.l, all.d > 0 and (" · " .. all.d .. "D") or "")
 		end
@@ -1910,6 +2078,8 @@ function H.RenderStats()
 			p.note:SetText("95% range: statistical timed-rate confidence band based on runs played. Click any row to filter Runs.")
 		elseif mode == "raid" then
 			p.note:SetText("95% range: statistical kill-rate confidence band based on pulls recorded. Click any row to filter Bosses.")
+		elseif mode == "delves" then
+			p.note:SetText("95% range: clear/kill rate confidence band based on recorded Delves and ? / ?? boss attempts. Click any row to filter.")
 		else
 			p.note:SetText("95% range: where your true win rate likely is, given the games played. Ranges that overlap aren't a real difference yet. Solo Shuffle counts rounds.")
 		end
@@ -1942,7 +2112,7 @@ function H.RenderStats()
 			c[3]:SetText(Pct(g.winRate))
 			c[4]:SetText(g.lo and (Pct(g.lo) .. " - " .. Pct(g.hi)) or "")
 			c[5]:SetText((mode == "mplus" and g.a and g.a > 0) and (g.w .. "-" .. g.l .. "-" .. g.a) or (g.w .. "-" .. g.l))
-			if mode == "raid" then
+			if mode == "raid" or mode == "delves" then
 				local dps = GroupAvgDPS(g)
 				c[6]:SetText(dps > 0 and (Short(math.floor(dps)) .. "/s") or "")
 			else
@@ -1954,7 +2124,7 @@ function H.RenderStats()
 			if mode == "mplus" then
 				local dps = GroupAvgDPS(g)
 				c[10]:SetText(dps > 0 and (Short(math.floor(dps)) .. "/s") or "")
-			elseif mode == "raid" then
+			elseif mode == "raid" or mode == "delves" then
 				local hps = GroupAvgHPS(g)
 				c[10]:SetText(hps > 0 and (Short(math.floor(hps)) .. "/s") or "")
 			else
@@ -2364,11 +2534,12 @@ local function BuildCharts(parent)
 			GameTooltip:SetOwner(self, "ANCHOR_TOP")
 			GameTooltip:SetText(self.tipData.title, 1, 1, 1)
 			for _, ln in ipairs(self.tipData.lines) do GameTooltip:AddLine(ln, 0.9, 0.88, 0.82) end
-			GameTooltip:AddLine("Click to filter Matches to this map", ACCENT[1], ACCENT[2], ACCENT[3])
+			GameTooltip:AddLine(self.drillTip or "Click to filter Matches to this map", ACCENT[1], ACCENT[2], ACCENT[3])
 			GameTooltip:Show()
 		end)
 		r:SetScript("OnLeave", function(self) self.hl:Hide(); GameTooltip:Hide() end)
 		r:SetScript("OnClick", function(self)
+			if self.drillBracket then filters.bracket = self.drillBracket end
 			if self.drillBy and self.drillKey then H.DrillDown(self.drillBy, self.drillKey, self.drillKey)
 			elseif self.mapName then H.DrillDown("map", self.mapName, self.mapName) end
 		end)
@@ -2382,6 +2553,62 @@ local function BuildCharts(parent)
 	maps.empty = Text(maps, 13, "CENTER", { 0.6, 0.58, 0.52 })
 	maps.empty:SetPoint("CENTER")
 	dist.maps = maps
+
+	-- 3e. Mythic+ 8-Dungeon Season Matrix (2 columns x 4 rows of compact dungeon cards)
+	local matrix = CreateFrame("Frame", nil, dist)
+	matrix:SetAllPoints()
+	matrix.cards = {}
+	for i = 1, 8 do
+		local col = (i - 1) % 2
+		local row = math.floor((i - 1) / 2)
+		local c = CreateFrame("Button", nil, matrix)
+		c:SetSize(474, 54)
+		c:SetPoint("TOPLEFT", 14 + col * 484, -34 - row * 60)
+		c.bg = Flat(c, 0.11, 0.10, 0.08, 1)
+		SUI.CreateBackdrop(c, 0)
+		c.stripe = c:CreateTexture(nil, "ARTWORK")
+		c.stripe:SetPoint("TOPLEFT", 0, 0)
+		c.stripe:SetPoint("BOTTOMLEFT", 0, 0)
+		c.stripe:SetWidth(3)
+		c.hl = c:CreateTexture(nil, "BORDER")
+		c.hl:SetAllPoints()
+		c.hl:SetColorTexture(BRAND.plum[1], BRAND.plum[2], BRAND.plum[3], 0.40)
+		c.hl:Hide()
+		c:SetScript("OnEnter", function(self)
+			self.hl:Show()
+			if not self.tipData then return end
+			GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			GameTooltip:SetText(self.tipData.title, 1, 1, 1)
+			for _, ln in ipairs(self.tipData.lines) do GameTooltip:AddLine(ln, 0.9, 0.88, 0.82) end
+			if self.mapName then GameTooltip:AddLine("Click to filter Runs to this dungeon", ACCENT[1], ACCENT[2], ACCENT[3]) end
+			GameTooltip:Show()
+		end)
+		c:SetScript("OnLeave", function(self) self.hl:Hide(); GameTooltip:Hide() end)
+		c:SetScript("OnClick", function(self)
+			if self.mapName then H.DrillDown("map", self.mapName, self.mapName) end
+		end)
+		c.name = Text(c, 13, "LEFT", BRAND.cream)
+		c.name:SetPoint("TOPLEFT", 10, -7)
+		c.name:SetWidth(238)
+		c.pushTag = Text(c, 10, "CENTER", { 1.0, 0.80, 0.25 })
+		c.pushTag:SetPoint("LEFT", c.name, "RIGHT", 2, 0)
+		c.pushTag:SetWidth(54)
+		c.best = Text(c, 14, "RIGHT", ACCENT)
+		c.best:SetPoint("TOPRIGHT", -10, -6)
+		c.best:SetWidth(154)
+		c.sub = Text(c, 11, "LEFT", { 0.72, 0.70, 0.64 })
+		c.sub:SetPoint("BOTTOMLEFT", 10, 7)
+		c.sub:SetWidth(304)
+		c.rate = Text(c, 11, "RIGHT", { 0.82, 0.80, 0.74 })
+		c.rate:SetPoint("BOTTOMRIGHT", -10, 7)
+		c.rate:SetWidth(144)
+		matrix.cards[i] = c
+	end
+	matrix.empty = Text(matrix, 13, "CENTER", { 0.6, 0.58, 0.52 })
+	matrix.empty:SetPoint("CENTER")
+	matrix:Hide()
+	dist.matrix = matrix
+
 	p.dist = dist
 	return p
 end
@@ -2390,6 +2617,7 @@ local PERF_MODES = {
 	pvp = { { "rating", "Rating", 50 }, { "mmr", "MMR", 48 }, { "both", "Both", 48 }, { "winrate", "Win % (10g)", 78 } },
 	mplus = { { "score", "M+ Score", 64 }, { "keyLevel", "Key Lvl", 56 }, { "dps", "DPS", 46 }, { "winrate", "Timed %", 64 } },
 	raid = { { "dps", "DPS", 48 }, { "hps", "HPS", 48 }, { "winrate", "Kill % (10p)", 78 }, { "dur", "Length", 54 } },
+	delves = { { "dps", "DPS", 48 }, { "hps", "HPS", 48 }, { "winrate", "Clear %", 64 }, { "dur", "Length", 54 } },
 }
 local MPLUS_MILESTONES = { 1500, 2000, 2500, 3000, 3500 }
 
@@ -2473,8 +2701,8 @@ local function DrawPerfChart(perf, list)
 
 	if mode == "winrate" then
 		local pts = D.RollingWinRate(list, 10)
-		local noun = appMode == "mplus" and "runs" or (appMode == "raid" and "pulls" or "matches")
-		local rateWord = appMode == "mplus" and "timed rate" or (appMode == "raid" and "kill rate" or "win rate")
+		local noun = (appMode == "mplus" or appMode == "delves") and "runs" or (appMode == "raid" and "pulls" or "matches")
+		local rateWord = appMode == "mplus" and "timed rate" or (appMode == "raid" and "kill rate" or (appMode == "delves" and "clear rate" or "win rate"))
 		if #pts < 2 then
 			perf.title:SetText("Rolling " .. rateWord .. " (needs 2+ " .. noun .. ")")
 			perf.hiText:SetText(""); perf.midText:SetText(""); perf.loText:SetText(""); perf.legend:SetText("")
@@ -2484,7 +2712,8 @@ local function DrawPerfChart(perf, list)
 		local sampled = {}
 		for i = 1, #pts, step do sampled[#sampled + 1] = pts[i] end
 		if sampled[#sampled] ~= pts[#pts] then sampled[#sampled + 1] = pts[#pts] end
-		perf.title:SetText(string.format("Rolling 10-%s %s (%d %s)", appMode == "pvp" and "game" or (appMode == "mplus" and "run" or "pull"), rateWord, #pts, noun))
+		local unitWord = appMode == "pvp" and "game" or ((appMode == "mplus" or appMode == "delves") and "run" or "pull")
+		perf.title:SetText(string.format("Rolling 10-%s %s (%d %s)", unitWord, rateWord, #pts, noun))
 		perf.hiText:SetText("100%"); perf.midText:SetText("50%"); perf.loText:SetText("0%")
 		perf.legend:SetText("Green >= 50%   ·   Red < 50%   ·   Click any point to open scoreboard")
 		addGuide(1, 0.5, 0, 1, "50%", { 1, 1, 1, 0.28 })
@@ -2538,9 +2767,9 @@ local function DrawPerfChart(perf, list)
 				if v then pts[#pts + 1] = { v = v, pt = pt } end
 			end
 		end
-		local label = mode == "score" and "M+ Score" or mode == "keyLevel" and "Key level"
-			or mode == "dps" and "DPS" or mode == "hps" and "HPS" or "Pull length"
-		local noun = appMode == "mplus" and "runs" or "pulls"
+		local label = mode == "score" and "M+ Score" or mode == "keyLevel" and (appMode == "delves" and "Delve tier" or "Key level")
+			or mode == "dps" and "DPS" or mode == "hps" and "HPS" or (appMode == "raid" and "Pull length" or "Run length")
+		local noun = (appMode == "mplus" or appMode == "delves") and "runs" or "pulls"
 		if #pts < 2 then
 			perf.title:SetText(label .. " trend (needs 2+ " .. noun .. ")")
 			perf.hiText:SetText(""); perf.midText:SetText(""); perf.loText:SetText(""); perf.legend:SetText("")
@@ -2603,7 +2832,13 @@ local function DrawPerfChart(perf, list)
 			local pt = item.pt
 			local head = string.format("%s  ·  %s", pt.boss or pt.map or "?", date("%m/%d %H:%M", pt.t))
 			local tLines = { ResultText(pt.summary) .. "  ·  " .. Clock(pt.summary.dur) }
-			if pt.keyLevel then tLines[#tLines + 1] = string.format("Key: +%d%s", pt.keyLevel, pt.score and ("   Score: " .. pt.score) or "") end
+			if pt.keyLevel then
+				if appMode == "delves" then
+					tLines[#tLines + 1] = string.format("Tier %d", pt.keyLevel)
+				else
+					tLines[#tLines + 1] = string.format("Key: +%d%s", pt.keyLevel, pt.score and ("   Score: " .. pt.score) or "")
+				end
+			end
 			if pt.dps then tLines[#tLines + 1] = "DPS: " .. Short(math.floor(pt.dps)) .. "/s" .. (pt.hps and ("   HPS: " .. Short(math.floor(pt.hps)) .. "/s") or "") end
 			tLines[#tLines + 1] = "Click to open scoreboard"
 			d.summary = pt.summary
@@ -2728,10 +2963,12 @@ local MOM_LABELS = {
 	pvp = { "1st game", "After win", "After loss", "2+ losses" },
 	mplus = { "1st key", "After timed", "After deplete", "2+ depletes" },
 	raid = { "1st pull", "After kill", "After wipe", "2+ wipes" },
+	delves = { "1st run", "After clear", "After wipe", "2+ wipes" },
 }
 local HOF_FILTERS = {
 	pvp = { { "all", "All", 44 }, { "blitzAll", "Blitz", 60 }, { "shuffleAll", "Shuffle", 60 }, { "arena", "Arena", 60 } },
 	raid = { { "all", "All", 44 }, { "raid-mythic", "Mythic", 58 }, { "raid-heroic", "Heroic", 58 }, { "raid-normal", "Normal", 58 } },
+	delves = { { "all", "All", 44 }, { "delve-qq", "?? Boss", 62 }, { "delve-q", "? Boss", 56 }, { "delve", "Delves", 58 } },
 	mplus = {},
 }
 
@@ -2745,6 +2982,7 @@ function H.RenderCharts()
 	local mLbls = MOM_LABELS[appMode] or MOM_LABELS.pvp
 	p.sess.subTitle:SetText(appMode == "mplus" and "Recent M+ sessions (45m+ gap  ·  click to view runs)"
 		or appMode == "raid" and "Recent raid nights (45m+ gap  ·  click to view pulls)"
+		or appMode == "delves" and "Recent Delve sessions (45m+ gap  ·  click to view runs)"
 		or "Recent sessions (45m+ gap  ·  click to view matches)")
 	local mom = D.Momentum(filtered)
 	for i, box in ipairs(p.sess.momBoxes) do
@@ -2766,10 +3004,10 @@ function H.RenderCharts()
 			r.sessData = s
 			r.when:SetText(date("%m/%d %H:%M", s.startT))
 			r.wl:SetText(string.format("%d-%d (%s)", s.w, s.l, Pct(s.winRate)))
-			r.net:SetText((appMode ~= "raid" and s.rated > 0 and s.net ~= 0) and Signed(s.net) or "")
+			r.net:SetText((appMode ~= "raid" and appMode ~= "delves" and s.rated > 0 and s.net ~= 0) and Signed(s.net) or "")
 			local mins = math.max(1, math.floor((s.span or 0) / 60 + 0.5))
 			r.span:SetText(mins >= 60 and string.format("%dh %dm", math.floor(mins / 60), mins % 60) or (mins .. "m"))
-			local unit = appMode == "mplus" and " runs" or (appMode == "raid" and " pulls" or "g")
+			local unit = (appMode == "mplus" or appMode == "delves") and " runs" or (appMode == "raid" and " pulls" or "g")
 			r.q:SetText((appMode == "pvp" and s.avgQueue) and ("Q " .. Clock(math.floor(s.avgQueue))) or (s.games .. unit))
 			r:Show()
 		else
@@ -2778,21 +3016,26 @@ function H.RenderCharts()
 		end
 	end
 
-	-- Full-width bottom showcase: adapts buttons and panels per mode (PvP / Mythic+ / Raid)
+	-- Full-width bottom showcase: adapts buttons and panels per mode (PvP / Mythic+ / Raid / Delves)
 	local dmode = view.distMode or "auto"
 	if dmode == "auto" then dmode = "records" end
-	if appMode == "raid" and dmode == "shuffle" then dmode = "maps" end
+	if (appMode == "raid" or appMode == "delves") and dmode == "shuffle" then dmode = "maps" end
 
 	-- Re-label & position the showcase switcher buttons cleanly for the active mode
 	local bMaps, bShuf, bHeat, bRecs = p.dist.btnMaps, p.dist.btnShuffle, p.dist.btnHeat, p.dist.btnRecords
 	if appMode == "mplus" then
-		bMaps.text:SetText("Dungeons"); bMaps:SetWidth(82); bMaps:Show()
+		bMaps.text:SetText("Dungeon Matrix"); bMaps:SetWidth(112); bMaps:Show()
 		bShuf.text:SetText("Key Levels"); bShuf:SetWidth(84); bShuf:Show()
 		bShuf:ClearAllPoints(); bShuf:SetPoint("RIGHT", bMaps, "LEFT", -4, 0)
 		bHeat:ClearAllPoints(); bHeat:SetPoint("RIGHT", bShuf, "LEFT", -4, 0)
 		bRecs:ClearAllPoints(); bRecs:SetPoint("RIGHT", bHeat, "LEFT", -4, 0)
 	elseif appMode == "raid" then
 		bMaps.text:SetText("Boss Progress"); bMaps:SetWidth(104); bMaps:Show()
+		bShuf:Hide()
+		bHeat:ClearAllPoints(); bHeat:SetPoint("RIGHT", bMaps, "LEFT", -4, 0)
+		bRecs:ClearAllPoints(); bRecs:SetPoint("RIGHT", bHeat, "LEFT", -4, 0)
+	elseif appMode == "delves" then
+		bMaps.text:SetText("Nemesis Bosses"); bMaps:SetWidth(114); bMaps:Show()
 		bShuf:Hide()
 		bHeat:ClearAllPoints(); bHeat:SetPoint("RIGHT", bMaps, "LEFT", -4, 0)
 		bRecs:ClearAllPoints(); bRecs:SetPoint("RIGHT", bHeat, "LEFT", -4, 0)
@@ -2819,7 +3062,8 @@ function H.RenderCharts()
 	p.dist.heat:SetShown(dmode == "heat")
 	p.dist.shuf:SetShown(dmode == "shuffle" and appMode == "pvp")
 	p.dist.keys:SetShown(dmode == "shuffle" and appMode == "mplus")
-	p.dist.maps:SetShown(dmode == "maps")
+	p.dist.maps:SetShown(dmode == "maps" and appMode ~= "mplus")
+	if p.dist.matrix then p.dist.matrix:SetShown(dmode == "maps" and appMode == "mplus") end
 
 	if dmode == "records" then
 		local hofDefs = HOF_FILTERS[appMode] or {}
@@ -2829,10 +3073,11 @@ function H.RenderCharts()
 		if not hofValid then hofB = "all"; view.hofBracket = "all" end
 		local titleLbl = appMode == "mplus" and "Mythic+ Hall of Fame (click any card)"
 			or appMode == "raid" and "Raid Hall of Fame (click any card)"
+			or appMode == "delves" and "Delves Hall of Fame (click any card)"
 			or "Hall of Fame (click any card)"
 		p.dist.title:SetText(titleLbl)
 		local rc = p.dist.records
-		local bx = appMode == "raid" and 248 or 226
+		local bx = (appMode == "raid" or appMode == "delves") and 248 or 226
 		rc.bracketBtns = {}
 		for i, slot in ipairs(rc.bracketSlots) do
 			local def = hofDefs[i]
@@ -2852,7 +3097,7 @@ function H.RenderCharts()
 		end
 		local srcList = #hofDefs > 0 and ListForBracket(hofB) or filtered
 		local list = D.PersonalRecords(srcList, SpecName, appMode)
-		rc.empty:SetText(#list == 0 and ("No personal records in this " .. (appMode == "mplus" and "Mythic+" or appMode == "raid" and "Raid" or "bracket/") .. " filter.") or "")
+		rc.empty:SetText(#list == 0 and ("No personal records in this " .. (appMode == "mplus" and "Mythic+" or appMode == "raid" and "Raid" or appMode == "delves" and "Delves" or "bracket/") .. " filter.") or "")
 		for i, c in ipairs(rc.cards) do
 			local rec = list[i]
 			if rec then
@@ -2888,7 +3133,7 @@ function H.RenderCharts()
 			end
 		end
 	elseif dmode == "heat" then
-		local rateName = appMode == "mplus" and "Timed rate" or (appMode == "raid" and "Kill rate" or "Win rate")
+		local rateName = appMode == "mplus" and "Timed rate" or (appMode == "raid" and "Kill rate" or (appMode == "delves" and "Clear rate" or "Win rate"))
 		p.dist.title:SetText(rateName .. " by day & time of day (click a cell to filter by day)")
 		local grid = D.Heatmap(filtered)
 		for d = 0, 6 do
@@ -2900,7 +3145,7 @@ function H.RenderCharts()
 				cell.bg:SetColorTexture(r, g, bl, a)
 				if data.games > 0 then
 					cell.txt:SetText(Pct(data.winRate))
-					cell.cnt:SetText(data.games .. (appMode == "mplus" and "r" or appMode == "raid" and "p" or "g"))
+					cell.cnt:SetText(data.games .. ((appMode == "mplus" or appMode == "delves") and "r" or appMode == "raid" and "p" or "g"))
 				else
 					cell.txt:SetText("")
 					cell.cnt:SetText("")
@@ -3010,35 +3255,94 @@ function H.RenderCharts()
 		}
 		for _, box in ipairs(sh.statBoxes) do box.val:SetText(vals[box.key] or "-") end
 	elseif appMode == "mplus" then
-		p.dist.title:SetText("Mythic+ Dungeons (hover for stats · click to view runs)")
-		local mrows = D.Group(filtered, "map")
-		p.dist.maps.empty:SetText(#mrows == 0 and "No Mythic+ runs in current filter." or "")
-		p.dist.maps.midLines[1]:SetShown(#mrows > 0)
-		p.dist.maps.midLines[2]:SetShown(#mrows > 5)
-		for i, r in ipairs(p.dist.maps.rows) do
-			local g = mrows[i]
-			if g then
-				r.mapName, r.drillBy, r.drillKey = g.key, "map", g.key
-				r.name:SetText(string.format("%s (%d)", tostring(g.key), g.games))
-				local wr = g.winRate or 0
-				r.bar:SetWidth(math.max(2, 176 * wr))
-				local good = wr >= 0.5
-				r.bar:SetColorTexture(good and 0.25 or 0.75, good and 0.68 or 0.25, good and 0.32 or 0.22, 0.85)
-				r.pct:SetText(Pct(g.winRate))
-				r.pct:SetTextColor(good and 0.45 or 1.0, good and 0.95 or 0.45, good and 0.50 or 0.42)
-				r.meta:SetText(string.format("%dT-%dD%s", g.w, g.l, (g.a and g.a > 0) and ("-" .. g.a .. "A") or ""))
-				local tLines = {
-					string.format("Timed: %d   ·   Depleted: %d%s   (%s)", g.w, g.l,
-						(g.a and g.a > 0) and ("   ·   Abandoned: " .. g.a) or "", Pct(g.winRate)),
-				}
-				if g.avgDur then tLines[#tLines + 1] = "Avg run length: " .. Clock(math.floor(g.avgDur)) end
-				if g.avgDmg or g.avgHeal then
-					tLines[#tLines + 1] = string.format("Avg damage: %s   ·   Avg healing: %s", Short(g.avgDmg and math.floor(g.avgDmg)), Short(g.avgHeal and math.floor(g.avgHeal)))
+		p.dist.title:SetText("8-Dungeon Season Matrix (lowest key flagged PUSH  ·  click to view runs)")
+		local includeRot = (filters.season == "current" or filters.season == nil or filters.season == LatestSeason()) and not filters.map
+		local mrows = D.MPlusDungeonMatrix(filtered, includeRot)
+		local mx = p.dist.matrix
+		mx.empty:SetText(#mrows == 0 and "No Mythic+ dungeons in current filter." or "")
+		for i, c in ipairs(mx.cards) do
+			local row = mrows[i]
+			if row then
+				c.mapName = row.runs > 0 and row.map or nil
+				c.name:SetText(row.map)
+				c.pushTag:SetText(row.isLowest and "|cffffcc33PUSH|r" or "")
+				if row.bestTimed then
+					local u = row.bestTimed.upgrade and row.bestTimed.upgrade > 0 and (" (+" .. row.bestTimed.upgrade .. ")") or ""
+					c.best:SetText(string.format("|cff55ff55+%d%s|r", row.bestTimed.level, u))
+					c.stripe:SetColorTexture(row.isLowest and 1.0 or 0.25, row.isLowest and 0.78 or 0.75, row.isLowest and 0.22 or 0.35, 1)
+				elseif row.bestDepleted then
+					c.best:SetText(string.format("|cffff6666+%d Depleted|r", row.bestDepleted.level))
+					c.stripe:SetColorTexture(0.85, 0.28, 0.25, 1)
+				else
+					c.best:SetText("|cff777777Not run|r")
+					c.stripe:SetColorTexture(0.35, 0.33, 0.30, 1)
 				end
-				r.tipData = { title = tostring(g.key), lines = tLines }
+				if row.runs > 0 then
+					local fastStr = row.fastestTimed and ("  ·  Fast " .. Clock(row.fastestTimed)) or ""
+					local deathStr = row.avgDeaths and string.format("  ·  Avg %.1f deaths", row.avgDeaths) or ""
+					c.sub:SetText(string.format("%dT-%dD%s%s%s", row.timed, row.depleted,
+						row.abandoned > 0 and ("-" .. row.abandoned .. "A") or "", fastStr, deathStr))
+					local wr = row.timedRate or 0
+					local col = wr >= 0.5 and "55ff55" or "ff6666"
+					c.rate:SetText(string.format("|cff%s%s|r (%d runs)", col, Pct(row.timedRate), row.runs))
+				else
+					c.sub:SetText("No runs recorded yet")
+					c.rate:SetText("")
+				end
+				local tLines = {
+					row.runs > 0 and string.format("Runs: %d  (%d timed, %d depleted%s)", row.runs, row.timed, row.depleted,
+						row.abandoned > 0 and (", " .. row.abandoned .. " abandoned") or "") or "No runs recorded in current filter.",
+				}
+				if row.bestTimed then
+					tLines[#tLines + 1] = string.format("Best timed: +%d (+%d) in %s", row.bestTimed.level, math.max(1, row.bestTimed.upgrade or 1), Clock(row.bestTimed.dur))
+				end
+				if row.bestDepleted then
+					tLines[#tLines + 1] = string.format("Highest depleted: +%d in %s", row.bestDepleted.level, Clock(row.bestDepleted.dur))
+				end
+				if row.avgDeaths then tLines[#tLines + 1] = string.format("Average party deaths: %.1f", row.avgDeaths) end
+				if row.isLowest then tLines[#tLines + 1] = "|cffffcc33Lowest key in rotation — best score push target!|r" end
+				c.tipData = { title = row.map, lines = tLines }
+				c:Show()
+			else
+				c.mapName, c.tipData = nil, nil
+				c:Hide()
+			end
+		end
+	elseif appMode == "delves" then
+		p.dist.title:SetText("Nemesis Boss Attempts (? & ??  ·  hover for breakdown · click to view pulls)")
+		local brows = D.DelveBossProgress(filtered)
+		p.dist.maps.empty:SetText(#brows == 0 and "No ? or ?? Nemesis boss attempts in current filter." or "")
+		p.dist.maps.midLines[1]:SetShown(#brows > 0)
+		p.dist.maps.midLines[2]:SetShown(#brows > 5)
+		for i, r in ipairs(p.dist.maps.rows) do
+			local b = brows[i]
+			if b then
+				r.mapName, r.drillBy, r.drillKey, r.drillBracket = nil, "boss", b.boss, b.bracket
+				r.drillTip = "Click to filter Delves to this Nemesis boss"
+				local colHex = b.bracket == "delve-qq" and "ffd233" or "ff9944"
+				r.name:SetText(string.format("|cff%s%s|r %s (%d)", colHex, b.diffLabel, tostring(b.boss), b.attempts))
+				local kr = b.killRate or 0
+				r.bar:SetWidth(math.max(2, 176 * (b.kills > 0 and math.max(0.15, kr) or math.min(1, b.attempts / 25))))
+				local good = b.kills > 0
+				r.bar:SetColorTexture(good and 0.25 or 0.85, good and 0.68 or 0.30, good and 0.32 or 0.22, 0.85)
+				r.pct:SetText(b.kills > 0 and ("|cff55ff55SLAIN|r") or (b.wipes .. "W"))
+				r.pct:SetTextColor(good and 0.45 or 1.0, good and 0.95 or 0.45, good and 0.50 or 0.42)
+				r.meta:SetText(b.pullsToFirstKill and ("Pull #" .. b.pullsToFirstKill) or (b.attempts .. " pulls"))
+				local tLines = {
+					string.format("%s Boss  ·  %d attempts (%d kills, %d wipes)", b.diffLabel, b.attempts, b.kills, b.wipes),
+				}
+				if b.pullsToFirstKill then tLines[#tLines + 1] = "First kill on attempt #" .. b.pullsToFirstKill end
+				if b.fastestKill then tLines[#tLines + 1] = "Fastest kill: " .. Clock(b.fastestKill) end
+				if b.longestWipe then tLines[#tLines + 1] = "Longest wipe: " .. Clock(b.longestWipe) end
+				if b.bestDPS or b.bestHPS then
+					local p1 = b.bestDPS and ("Best DPS: " .. Short(math.floor(b.bestDPS)) .. "/s") or ""
+					local p2 = b.bestHPS and ("Best HPS: " .. Short(math.floor(b.bestHPS)) .. "/s") or ""
+					tLines[#tLines + 1] = (p1 ~= "" and p2 ~= "") and (p1 .. "   ·   " .. p2) or (p1 ~= "" and p1 or p2)
+				end
+				r.tipData = { title = b.diffLabel .. " " .. tostring(b.boss), lines = tLines }
 				r:Show()
 			else
-				r.mapName, r.drillBy, r.drillKey, r.tipData = nil, nil, nil, nil
+				r.mapName, r.drillBy, r.drillKey, r.drillBracket, r.drillTip, r.tipData = nil, nil, nil, nil, nil, nil
 				r:Hide()
 			end
 		end
@@ -3051,7 +3355,8 @@ function H.RenderCharts()
 		for i, r in ipairs(p.dist.maps.rows) do
 			local b = brows[i]
 			if b then
-				r.mapName, r.drillBy, r.drillKey = nil, "boss", b.boss
+				r.mapName, r.drillBy, r.drillKey, r.drillBracket = nil, "boss", b.boss, nil
+				r.drillTip = "Click to filter Raid pulls to this boss"
 				r.name:SetText(string.format("%s (%d)", tostring(b.boss), b.pulls))
 				local kr = b.killRate or 0
 				r.bar:SetWidth(math.max(2, 176 * kr))
@@ -3090,7 +3395,8 @@ function H.RenderCharts()
 		for i, r in ipairs(p.dist.maps.rows) do
 			local g = mrows[i]
 			if g then
-				r.mapName, r.drillBy, r.drillKey = g.key, "map", g.key
+				r.mapName, r.drillBy, r.drillKey, r.drillBracket = g.key, "map", g.key, nil
+				r.drillTip = "Click to filter Matches to this map"
 				r.name:SetText(string.format("%s (%d)", tostring(g.key), g.games))
 				local wr = g.winRate or 0
 				r.bar:SetWidth(math.max(2, 176 * wr))
@@ -3133,6 +3439,7 @@ local RESULT_LABEL_BY_MODE = {
 	pvp = { W = "Wins", L = "Losses" },
 	mplus = { NO_A = "No abandoned", W = "Timed", L = "Depleted", A = "Abandoned" },
 	raid = { W = "Kills", L = "Wipes" },
+	delves = { W = "Clears / Kills", L = "Wipes / Fails" },
 }
 
 local function ActiveFilterList()
@@ -3143,10 +3450,13 @@ local function ActiveFilterList()
 	elseif filters.bracket then
 		local lbl = filters.bracket
 		for _, b in ipairs(PrimaryFilterItems()) do if b[1] == filters.bracket then lbl = b[2] break end end
-		list[#list + 1] = { label = (m == "raid" and "Diff: " or "Bracket: ") .. lbl, clear = function() filters.bracket = nil end }
+		list[#list + 1] = { label = ((m == "raid" or m == "delves") and "Diff: " or "Bracket: ") .. lbl, clear = function() filters.bracket = nil end }
+	end
+	if m == "mplus" and filters.affix then
+		list[#list + 1] = { label = "Affix: " .. D.AffixName(filters.affix), clear = function() filters.affix = nil end }
 	end
 	if filters.map then
-		local mapWord = m == "mplus" and "Dungeon: " or (m == "raid" and "Raid: " or "Map: ")
+		local mapWord = m == "mplus" and "Dungeon: " or (m == "raid" and "Raid: " or (m == "delves" and "Delve: " or "Map: "))
 		list[#list + 1] = { label = mapWord .. filters.map, clear = function() filters.map = nil end }
 	end
 	if filters.boss then
@@ -3213,7 +3523,7 @@ local function RenderActiveFilters()
 	for _, chip in ipairs(ab.chips) do chip:Hide() end
 	if not hasAny then return end
 	local x = 76
-	local maxX = CurrentMode() == "mplus" and (WIN_W - 144) or (WIN_W - 28)
+	local maxX = CurrentMode() == "mplus" and (WIN_W - 284) or (WIN_W - 28)
 	for i, item in ipairs(active) do
 		local chip = ab.chips[i]
 		if not chip then
@@ -3268,19 +3578,24 @@ function Refresh()
 		end
 	end
 	if win.tabMatches then
-		win.tabMatches.text:SetText(m == "mplus" and "Runs" or (m == "raid" and "Bosses" or "Matches"))
+		win.tabMatches.text:SetText(m == "mplus" and "Runs" or (m == "raid" and "Bosses" or (m == "delves" and "Delves" or "Matches")))
 	end
 	if win.tabStats then
-		win.tabStats.text:SetText(m == "mplus" and "M+ Stats" or (m == "raid" and "Raid Stats" or "PvP Stats"))
+		win.tabStats.text:SetText(m == "mplus" and "M+ Stats" or (m == "raid" and "Raid Stats" or (m == "delves" and "Delve Stats" or "PvP Stats")))
 	end
 	if win.activeBar and win.activeBar.empty then
 		local what = m == "mplus" and "Mythic+ runs  ·  Filters apply to Runs, M+ Stats and Charts"
 			or m == "raid" and "raid pulls  ·  Filters apply to Bosses, Raid Stats and Charts"
+			or m == "delves" and "Delve runs & boss pulls  ·  Filters apply to Delves, Delve Stats and Charts"
 			or "PvP matches  ·  Filters apply to Matches, PvP Stats and Charts"
 		win.activeBar.empty:SetText("Showing all loaded " .. what)
 	end
 	for _, dd in ipairs(win.dropdowns) do dd:Sync() end
 	if win.starFilter then win.starFilter:SetSelected(filters.starred and true or false) end
+	if win.affixDropdown then
+		win.affixDropdown:SetShown(m == "mplus")
+		win.affixDropdown:Sync()
+	end
 	if win.hideAbandonedBtn then
 		win.hideAbandonedBtn:SetShown(m == "mplus")
 		win.hideAbandonedBtn:SetSelected(filters.result == "NO_A")
@@ -3296,6 +3611,8 @@ function Refresh()
 			txt = string.format("Last 24h: |cff55ff55%dT|r-|cffff5555%dD|r%s", td.w, td.l, td.a > 0 and ("-|cffffaa44" .. td.a .. "A|r") or "")
 		elseif m == "raid" then
 			txt = string.format("Last 24h: |cff55ff55%dK|r-|cffff5555%dW|r", td.w, td.l)
+		elseif m == "delves" then
+			txt = string.format("Last 24h: |cff55ff55%dW|r-|cffff5555%dL|r", td.w, td.l)
 		else
 			local netStr = td.rated > 0 and (" (" .. Signed(td.net) .. ")") or ""
 			txt = string.format("Last 24h: |cff55ff55%dW|r-|cffff5555%dL|r%s", td.w, td.l, netStr)
@@ -3402,10 +3719,10 @@ local function CreateWindow()
 	local title = Label(band, "HISTORY", 22, BRAND.cream)
 	title:SetPoint("LEFT", logo, "RIGHT", 10, 0)
 
-	-- Boxed main mode selector: PvP | Mythic+ | Raid
+	-- Boxed main mode selector: PvP | Mythic+ | Raid | Delves
 	local modeBox = CreateFrame("Frame", nil, band)
-	modeBox:SetSize(196, 34)
-	modeBox:SetPoint("LEFT", title, "RIGHT", 16, 0)
+	modeBox:SetSize(240, 34)
+	modeBox:SetPoint("LEFT", title, "RIGHT", 10, 0)
 	Flat(modeBox, 0.05, 0.04, 0.03, 0.96)
 	SUI.CreateBackdrop(modeBox, 0)
 	SUI.SetBorderColor(modeBox, ACCENT[1], ACCENT[2], ACCENT[3], 0.70)
@@ -3431,24 +3748,25 @@ local function CreateWindow()
 		w.modeBtns[key] = b
 		return b
 	end
-	local modePvP = makeModeBtn("pvp", "PvP", 52)
-	local modeMPlus = makeModeBtn("mplus", "Mythic+", 74, modePvP)
-	makeModeBtn("raid", "Raid", 52, modeMPlus)
+	local modePvP = makeModeBtn("pvp", "PvP", 44)
+	local modeMPlus = makeModeBtn("mplus", "Mythic+", 66, modePvP)
+	local modeRaid = makeModeBtn("raid", "Raid", 46, modeMPlus)
+	makeModeBtn("delves", "Delves", 62, modeRaid)
 
-	w.tabMatches = FlatButton(band, "Matches", 80, function() view.tab = "matches"; w.detail:Hide(); Refresh() end)
-	w.tabMatches:SetPoint("LEFT", modeBox, "RIGHT", 16, 0)
-	w.tabStats = FlatButton(band, "PvP Stats", 86, function() view.tab = "stats"; Refresh() end)
-	w.tabStats:SetPoint("LEFT", w.tabMatches, "RIGHT", 5, 0)
-	w.tabCharts = FlatButton(band, "Charts", 68, function() view.tab = "charts"; Refresh() end)
-	w.tabCharts:SetPoint("LEFT", w.tabStats, "RIGHT", 5, 0)
+	w.tabMatches = FlatButton(band, "Matches", 70, function() view.tab = "matches"; w.detail:Hide(); Refresh() end)
+	w.tabMatches:SetPoint("LEFT", modeBox, "RIGHT", 10, 0)
+	w.tabStats = FlatButton(band, "PvP Stats", 82, function() view.tab = "stats"; Refresh() end)
+	w.tabStats:SetPoint("LEFT", w.tabMatches, "RIGHT", 4, 0)
+	w.tabCharts = FlatButton(band, "Charts", 58, function() view.tab = "charts"; Refresh() end)
+	w.tabCharts:SetPoint("LEFT", w.tabStats, "RIGHT", 4, 0)
 
 	-- Clickable Last 24h summary pill (one click toggles Last 24h vs All time)
-	local todayPill = FlatButton(band, "Last 24h: 0", 172, function()
+	local todayPill = FlatButton(band, "Last 24h: 0", 138, function()
 		filters.period = (filters.period == "today") and "all" or "today"
 		view.offset = 0
 		Refresh()
 	end)
-	todayPill:SetPoint("LEFT", w.tabCharts, "RIGHT", 14, 0)
+	todayPill:SetPoint("LEFT", w.tabCharts, "RIGHT", 8, 0)
 	todayPill:SetHeight(24)
 	todayPill:HookScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
@@ -3466,7 +3784,7 @@ local function CreateWindow()
 	local function ShowArchiveTip(owner)
 		local skipped = D.skipped or 0
 		local m = CurrentMode()
-		local unit = m == "mplus" and "runs" or (m == "raid" and "pulls" or "matches")
+		local unit = (m == "mplus" or m == "delves") and "runs" or (m == "raid" and "pulls" or "matches")
 		GameTooltip:SetOwner(owner, "ANCHOR_BOTTOMLEFT")
 		GameTooltip:SetText("History archive", ACCENT[1], ACCENT[2], ACCENT[3])
 		GameTooltip:AddLine(string.format("Showing: %d %s", #filtered, unit), 1, 1, 1)
@@ -3480,7 +3798,7 @@ local function CreateWindow()
 
 	-- no delete buttons (an accidental click can't lose history); importing Rated Tracker data is
 	-- on the Stinkie UI options page (PvP > Match History)
-	w.loadAll = FlatButton(band, "Load all", 76, function()
+	w.loadAll = FlatButton(band, "Load all", 68, function()
 		D.loadAll = true
 		D.summaries = nil
 		D.BuildSummaries()
@@ -3492,7 +3810,7 @@ local function CreateWindow()
 	w.loadAll:Hide()
 
 	local countBtn = CreateFrame("Frame", nil, band)
-	countBtn:SetSize(120, 22)
+	countBtn:SetSize(84, 22)
 	countBtn:SetPoint("RIGHT", close, "LEFT", -10, 0)
 	countBtn:EnableMouse(true)
 	countBtn:SetScript("OnEnter", ShowArchiveTip)
@@ -3612,6 +3930,13 @@ local function CreateWindow()
 	hideAbnd:HookScript("OnLeave", function() GameTooltip:Hide() end)
 	hideAbnd:Hide()
 	w.hideAbandonedBtn = hideAbnd
+	local affixDD = Dropdown(activeBar, 136, AffixItems,
+		function() return filters.affix end,
+		function(v) filters.affix = v; view.offset = 0; Refresh() end)
+	affixDD:SetHeight(18)
+	affixDD:SetPoint("RIGHT", hideAbnd, "LEFT", -6, 0)
+	affixDD:Hide()
+	w.affixDropdown = affixDD
 	w.activeBar = activeBar
 
 	local body = CreateFrame("Frame", nil, w)
@@ -3623,9 +3948,15 @@ local function CreateWindow()
 	w.charts = BuildCharts(body)
 	w:SetScript("OnHide", function()
 		-- drop the decoded summaries so the history costs nothing while closed; the next
-		-- opening is back to recent matches only
+		-- opening is back to recent matches only (and never shows a stale detail view)
 		D.loadAll = nil
 		filtered = {}
+		if w.detail then
+			w.detail:Hide()
+			w.detail.summary = nil
+			w.detail.navPrev = nil
+			w.detail.navNext = nil
+		end
 		D.Release()
 	end)
 	w:SetScript("OnShow", function()
@@ -3645,7 +3976,7 @@ function H.Toggle(tab, mode)
 		H.SetMode(mode, true)
 	elseif firstCreate then
 		local last = D.Archive().window and D.Archive().window.lastMode
-		if last == "pvp" or last == "mplus" or last == "raid" then H.SetMode(last, true) end
+		if last == "pvp" or last == "mplus" or last == "raid" or last == "delves" then H.SetMode(last, true) end
 	end
 	if tab then view.tab = tab end
 	if win:IsShown() and not tab and not mode then win:Hide() return end
@@ -3685,7 +4016,7 @@ function H.UpdateCount()
 	if not win then return end
 	local skipped = D.skipped or 0
 	local m = CurrentMode()
-	local unit = m == "mplus" and "runs" or (m == "raid" and "pulls" or "matches")
+	local unit = (m == "mplus" or m == "delves") and "runs" or (m == "raid" and "pulls" or "matches")
 	win.count:SetText(string.format("%d %s", #filtered, unit))
 	win.loadAll:SetShown(skipped > 0)
 	if win.countBtn and win.close then
@@ -3717,8 +4048,8 @@ function H.StartImport()
 end
 
 -- new matches while loaded go straight into the archive
-SUI.MatchRecorder.receiver = function(line, statNames, heroNames)
-	if D.Add(line, statNames, heroNames) and D.summaries then
+SUI.MatchRecorder.receiver = function(line, statNames, heroNames, recapKey, recap)
+	if D.Add(line, statNames, heroNames, recapKey, recap) and D.summaries then
 		local index = #D.Archive().records
 		local m = D.Get(index)
 		if m then table.insert(D.summaries, 1, D.Summarize(m, index)) end

@@ -50,7 +50,8 @@ local hookedLine = setmetatable({}, { __mode = "k" })
 local placing = false
 
 local function LaneY(s, now)
-	local t = math.min(1, (now - s.born) / CombatTextConstants.MessageScrollSpeed)
+	local speed = CombatTextConstants and CombatTextConstants.MessageScrollSpeed or 1.9
+	local t = math.min(1, (now - s.born) / speed)
 	return s.startY + s.lane * s.distance * t
 end
 
@@ -59,7 +60,7 @@ local function KeepPlace(fs)
 	local s = lineLane[fs]
 	if placing or not s then return end
 	placing = true
-	fs:SetPoint("TOP", WorldFrame, "BOTTOM", s.x, LaneY(s, GetTime()))
+	pcall(fs.SetPoint, fs, "TOP", WorldFrame, "BOTTOM", s.x, LaneY(s, GetTime()))
 	placing = false
 end
 
@@ -67,15 +68,15 @@ local function KeepSize(fs)
 	local size = lineSize[fs]
 	if placing or not size then return end
 	placing = true
-	fs:SetTextHeight(size)
+	pcall(fs.SetTextHeight, fs, size)
 	placing = false
 end
 
 local function ScrollFont(fs, size)
 	local c = cfg().scroll
 	placing = true
-	fs:SetFont(ns.GetFontPath(), size, ns.OutlineFlags(c.outline) or "")
-	fs:SetTextHeight(size)
+	pcall(fs.SetFont, fs, ns.GetFontPath(), size, ns.OutlineFlags(c.outline) or "")
+	pcall(fs.SetTextHeight, fs, size)
 	placing = false
 	lineSize[fs] = size
 end
@@ -104,20 +105,25 @@ end
 -- Each direction has its own lane beside the middle, stacked on its own: Blizzard's stacking puts a
 -- new line under all the others, so a line going the other way would drag the rest after it.
 local function JoinLane(frame, fs, lane)
+	local spot = frame and frame.textLocations
+	local speed = CombatTextConstants and CombatTextConstants.MessageScrollSpeed
+	if not (spot and speed and spot.startY and spot.endY and spot.startX) then return end
 	local now = GetTime()
-	local spot = frame.textLocations
-	local step = LINE_HEIGHT + cfg().scroll.spacing * frame.textScaleY
+	local scaleY = frame.textScaleY or 1
+	local scaleX = frame.textScaleX or 1
+	local offsetMax = frame.textOffsetMax or 200
+	local step = LINE_HEIGHT + cfg().scroll.spacing * scaleY
 	local y = spot.startY
 	for line, s in pairs(lineLane) do
-		if line ~= fs and s.lane == lane and now - s.born < CombatTextConstants.MessageScrollSpeed then
+		if line ~= fs and s.lane == lane and now - s.born < speed then
 			local below = LaneY(s, now) - lane * step
 			if lane * (y - below) > 0 then y = below end
 		end
 	end
-	if lane * (spot.startY - y) > frame.textOffsetMax then y = spot.startY - lane * frame.textOffsetMax end
+	if lane * (spot.startY - y) > offsetMax then y = spot.startY - lane * offsetMax end
 	lineLane[fs] = {
 		lane = lane, born = now, startY = y,
-		x = spot.startX + lane * LANE_X * frame.textScaleX,
+		x = spot.startX + lane * LANE_X * scaleX,
 		distance = math.abs(spot.endY - spot.startY),
 	}
 	KeepPlace(fs)
@@ -153,7 +159,10 @@ function DT.HookScrollingText()
 	local frame = _G.CombatText
 	if DT.scrollHooked or not (frame and frame.AddMessage) then return end
 	DT.scrollHooked = true
-	hooksecurefunc(frame, "AddMessage", DT.StyleScrollLine)
+	hooksecurefunc(frame, "AddMessage", function(...)
+		local ok, err = pcall(DT.StyleScrollLine, ...)
+		if not ok then ns.Error(err) end
+	end)
 end
 
 -- One choice, so the directions can't disagree: the game's own Up, Down or Arc, or heals and damage

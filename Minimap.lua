@@ -119,65 +119,73 @@ function MM.PinSquare()
 	local square = c.shape == "SQUARE"
 	local cluster = MinimapCluster
 	if not cluster then return end
+	if InCombatLockdown() then
+		ns:RunOOC("minimapPinSquare", function() MM.PinSquare(square) end)
+		return
+	end
 	MM.pinning = true
-	local top = HeaderBar()
-	local cal = _G.GameTimeFrame
-	if square and top then
-		-- the calendar sits to the right of the bar; shift so bar + calendar are centered together
-		local calW = (cal and c.calendar and (cal:GetWidth() * (c.calendarScale or 1) + 1)) or 0
-		local dx = -calW / 2
-		local gap = (c.headerGap or 2) + (c.border and (c.borderSize or 1) or 0)
-		top:ClearAllPoints()
-		if HeaderUnderneath() then
-			top:SetPoint("TOP", Minimap, "BOTTOM", dx, -gap)
-		else
-			top:SetPoint("BOTTOM", Minimap, "TOP", dx, gap)
+	local ok, err = pcall(function()
+		local top = HeaderBar()
+		local cal = _G.GameTimeFrame
+		if square and top then
+			-- the calendar sits to the right of the bar; shift so bar + calendar are centered together
+			local rawW = cal and cal:GetWidth()
+			local calW = (cal and c.calendar and not issecret(rawW) and type(rawW) == "number" and (rawW * (c.calendarScale or 1) + 1)) or 0
+			local dx = -calW / 2
+			local gap = (c.headerGap or 2) + (c.border and (c.borderSize or 1) or 0)
+			top:ClearAllPoints()
+			if HeaderUnderneath() then
+				top:SetPoint("TOP", Minimap, "BOTTOM", dx, -gap)
+			else
+				top:SetPoint("BOTTOM", Minimap, "TOP", dx, gap)
+			end
+			MM.pinnedHeader = true
+		elseif MM.pinnedHeader and top then
+			MM.pinnedHeader = nil
+			if cluster.SetHeaderUnderneath and (MM.headerUnder or not cluster.BorderTop) then
+				pcall(cluster.SetHeaderUnderneath, cluster, MM.headerUnder and true or false)
+			end
 		end
-		MM.pinnedHeader = true
-	elseif MM.pinnedHeader and top then
-		MM.pinnedHeader = nil
-		if cluster.SetHeaderUnderneath and (MM.headerUnder or not cluster.BorderTop) then
-			pcall(cluster.SetHeaderUnderneath, cluster, MM.headerUnder and true or false)
+		-- mail / crafting-order indicator
+		local ind = cluster.IndicatorFrame
+		if ind then
+			if square and c.mailCorner ~= "DEFAULT" then
+				local corner = c.mailCorner or "TOPRIGHT"
+				local o = CORNER[corner] or CORNER.TOPRIGHT
+				ind:ClearAllPoints()
+				ind:SetPoint(corner, Minimap, corner, o[1] * 3, o[2] * 3)
+				ind:SetFrameLevel(Minimap:GetFrameLevel() + 6)
+				MM.pinnedMail = true
+			elseif MM.pinnedMail then
+				MM.pinnedMail = nil
+				ind:ClearAllPoints()
+				if _G.MiniMapIndicatorFrame_UpdatePosition then pcall(_G.MiniMapIndicatorFrame_UpdatePosition) end
+			end
 		end
-	end
-	-- mail / crafting-order indicator
-	local ind = cluster.IndicatorFrame
-	if ind then
-		if square and c.mailCorner ~= "DEFAULT" then
-			local corner = c.mailCorner or "TOPRIGHT"
-			local o = CORNER[corner] or CORNER.TOPRIGHT
-			ind:ClearAllPoints()
-			ind:SetPoint(corner, Minimap, corner, o[1] * 3, o[2] * 3)
-			ind:SetFrameLevel(Minimap:GetFrameLevel() + 6)
-			MM.pinnedMail = true
-		elseif MM.pinnedMail then
-			MM.pinnedMail = nil
-			ind:ClearAllPoints()
-			if _G.MiniMapIndicatorFrame_UpdatePosition then pcall(_G.MiniMapIndicatorFrame_UpdatePosition) end
+		-- Omnium Folio (Blizzard's expansion button)
+		local folio = _G.ExpansionLandingPageMinimapButton
+		if folio then
+			if c.folio and square then
+				-- The button's frame is much bigger than its art (room for glows), so its corner can't
+				-- be used. Instead the icon's center goes just inside the map corner.
+				local corner = c.folioCorner or "BOTTOMLEFT"
+				local o = CORNER[corner] or CORNER.BOTTOMLEFT
+				local scale = c.folioScale or 0.7
+				folio:SetScale(scale)
+				folio:ClearAllPoints()
+				local inset = (c.folioInset or 14) -- screen pixels from the corner to the icon's center
+				folio:SetPoint("CENTER", Minimap, corner, (o[1] * inset + (c.folioX or 0)) / scale, (o[2] * inset + (c.folioY or 0)) / scale)
+				MM.pinnedFolio = true
+			elseif MM.pinnedFolio then
+				MM.pinnedFolio = nil
+				folio:SetScale(1)
+				if folio.UpdateIcon then pcall(folio.UpdateIcon, folio) end
+			end
 		end
-	end
-	-- Omnium Folio (Blizzard's expansion button)
-	local folio = _G.ExpansionLandingPageMinimapButton
-	if folio then
-		if c.folio and square then
-			-- The button's frame is much bigger than its art (room for glows), so its corner can't
-			-- be used. Instead the icon's center goes just inside the map corner.
-			local corner = c.folioCorner or "BOTTOMLEFT"
-			local o = CORNER[corner] or CORNER.BOTTOMLEFT
-			local scale = c.folioScale or 0.7
-			folio:SetScale(scale)
-			folio:ClearAllPoints()
-			local inset = (c.folioInset or 14) -- screen pixels from the corner to the icon's center
-			folio:SetPoint("CENTER", Minimap, corner, (o[1] * inset + (c.folioX or 0)) / scale, (o[2] * inset + (c.folioY or 0)) / scale)
-			MM.pinnedFolio = true
-		elseif MM.pinnedFolio then
-			MM.pinnedFolio = nil
-			folio:SetScale(1)
-			if folio.UpdateIcon then pcall(folio.UpdateIcon, folio) end
-		end
-	end
-	MM.PinDiel(square)
+		MM.PinDiel(square)
+	end)
 	MM.pinning = nil
+	if not ok then ns.Error(err) end
 end
 
 -- The bar behind the zone name. Up to 12.1.5 retail put BorderTop on the cluster; 12.1.7 moved it

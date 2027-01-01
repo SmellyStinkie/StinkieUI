@@ -27,7 +27,7 @@ local pins = {} -- key -> { frame, anchor, active, busy }
 local function Pin(p)
 	if not (p.active and p.frame) or p.busy then return end
 	if InCombatLockdown() and p.frame.IsProtected and p.frame:IsProtected() then
-		ns:RunOOC(function() Pin(p) end)
+		ns:RunOOC("bgWidgetPin_" .. (p.frameName or "widget"), function() Pin(p) end)
 		return
 	end
 	p.busy = true
@@ -131,9 +131,11 @@ local ICON_MAX = 48
 local function TextBounds(frame, b, depth, icons)
 	if not frame or not frame.GetRegions then return end
 	for _, r in ipairs({ frame:GetRegions() }) do
-		if icons and r:IsObjectType("Texture") and r:IsVisible() and r:GetAlpha() > 0 then
+		if icons and r:IsObjectType("Texture") and r:IsVisible() then
+			local a = r:GetAlpha()
 			local l, rt = r:GetLeft(), r:GetRight()
-			if type(l) == "number" and type(rt) == "number" and not issecret(l) and not issecret(rt)
+			if type(a) == "number" and not issecret(a) and a > 0
+				and type(l) == "number" and type(rt) == "number" and not issecret(l) and not issecret(rt)
 				and rt > l and rt - l <= ICON_MAX then
 				local s = r:GetEffectiveScale()
 				b.l = math.min(b.l or math.huge, l * s)
@@ -158,7 +160,7 @@ local function TextBounds(frame, b, depth, icons)
 			end
 		end
 	end
-	if (depth or 0) < 2 and frame.GetChildren then
+	if (depth or 0) < 4 and frame.GetChildren then
 		for _, child in ipairs({ frame:GetChildren() }) do TextBounds(child, b, (depth or 0) + 1, icons) end
 	end
 end
@@ -179,11 +181,13 @@ end
 -- Bars (the timer, team bars) keep their size.
 local function FitWidget(widget)
 	if widget.Bar or widget.LeftBar or widget.RightBar then return end
+	if InCombatLockdown and InCombatLockdown() and widget.IsProtected and widget:IsProtected() then return end
 	local b = {}
 	TextBounds(widget, b, 0, true)
 	local wl, w = widget:GetLeft(), widget:GetWidth()
 	if not b.l or type(wl) ~= "number" or type(w) ~= "number" or issecret(wl) or issecret(w) then return end
 	local s = widget:GetEffectiveScale()
+	if type(s) ~= "number" or issecret(s) then return end
 	local want = W.FitWidth(wl * s, w, b.l, b.r, s)
 	if want then widget:SetWidth(want) end
 end
@@ -195,24 +199,85 @@ function W.CenterNudge(left, right, center, scale)
 	return (center - (left + right) / 2) / scale
 end
 
+-- Centers an individual stacked arena text/icon widget (e.g. "[X] 0/6 Players Ready") on the
+-- target screen X centerline so icons anchored asymmetrically next to text stay dead-center.
+-- Tracks parentShift (screen px) when stacked widgets are chained vertically so child widgets
+-- never double-shift when their parent widget moves on the same frame.
+local CENTER_POINTS = { TOP = true, BOTTOM = true, CENTER = true }
+local function CenterWidget(widget, targetCenterScreen, parentShift)
+	if not (widget and targetCenterScreen) then return 0 end
+	if widget.Bar or widget.LeftBar or widget.RightBar then return 0 end
+	if InCombatLockdown and InCombatLockdown() and widget.IsProtected and widget:IsProtected() then return 0 end
+	if not (widget.GetNumPoints and widget:GetNumPoints() == 1 and widget.GetPoint) then return 0 end
+	local pt, rel, rpt, x, y = widget:GetPoint(1)
+	if issecret(pt) or issecret(x) or issecret(y) then return 0 end
+	if not (pt and CENTER_POINTS[pt] and rel and type(x) == "number" and type(y) == "number") then return 0 end
+	local b = {}
+	TextBounds(widget, b, 0, true)
+	if not (b.l and b.r) then return 0 end
+	local s = widget:GetEffectiveScale()
+	if type(s) ~= "number" or issecret(s) or s <= 0 then return 0 end
+	local shift = (parentShift and parentShift[rel]) or 0
+	local bl, br = b.l + shift, b.r + shift
+	local dx = W.CenterNudge(bl, br, targetCenterScreen, s)
+	if math.abs(dx) < 1 or math.abs(dx) > 200 then return shift end
+	local nx = math.max(-160, math.min(160, x + dx))
+	local applied = nx - x
+	if math.abs(applied) >= 1 then
+		widget:ClearAllPoints()
+		widget:SetPoint(pt, rel, rpt, nx, y)
+	end
+	return shift + applied * s
+end
+W.CenterWidget = CenterWidget
+
 function W:CenterArena()
 	local p = pins.bgScore
 	if not (p and p.active and p.use and p.frame) then return end
 	local container = p.frame
 	if type(container.widgetFrames) ~= "table" then return end
-	for _, widget in pairs(container.widgetFrames) do
-		if widget:IsShown() then FitWidget(widget) end
-	end
-	local b = {}
-	for _, widget in pairs(container.widgetFrames) do
-		if widget:IsShown() then TextBounds(widget, b, 0) end
-	end
 	local cx = W.arenaAnchor:GetCenter()
-	if not (b.l and type(cx) == "number") or issecret(cx) then return end
-	local dx = W.CenterNudge(b.l, b.r, cx * W.arenaAnchor:GetEffectiveScale(), container:GetEffectiveScale())
-	-- under a pixel is close enough, and keeps a ticking timer from jiggling it
+	if type(cx) ~= "number" or issecret(cx) then return end
+	local targetCenter = cx * W.arenaAnchor:GetEffectiveScale()
+	-- Collect shown widgets top-down so chained vertical anchors center parent before child.
+	local ordered = {}
+	for _, widget in pairs(container.widgetFrames) do
+		if widget:IsShown() then ordered[#ordered + 1] = widget end
+	end
+	table.sort(ordered, function(a, b)
+		local la, lb = a.layoutIndex, b.layoutIndex
+		if type(la) == "number" and type(lb) == "number" and not issecret(la) and not issecret(lb) and la ~= lb then
+			return la < lb
+		end
+		local ta = a.GetTop and a:GetTop()
+		local tb = b.GetTop and b:GetTop()
+		if type(ta) == "number" and type(tb) == "number" and not issecret(ta) and not issecret(tb) and ta ~= tb then
+			return ta > tb
+		end
+		return false
+	end)
+	local parentShift = {}
+	local anyAdjusted = false
+	for _, widget in ipairs(ordered) do
+		FitWidget(widget)
+		local totalShift = CenterWidget(widget, targetCenter, parentShift)
+		if totalShift ~= 0 then
+			parentShift[widget] = totalShift
+			anyAdjusted = true
+		end
+	end
+	-- Avoid mixing per-widget nudging with container p.dx on the same frame (prevents double-nudge/oscillation).
+	if anyAdjusted then return end
+	local b = {}
+	for _, widget in ipairs(ordered) do
+		TextBounds(widget, b, 0, true)
+	end
+	if not (b.l and b.r) then return end
+	local cs = container:GetEffectiveScale()
+	if type(cs) ~= "number" or issecret(cs) or cs <= 0 then return end
+	local dx = W.CenterNudge(b.l, b.r, targetCenter, cs)
 	if math.abs(dx) < 1 then return end
-	p.dx = (p.dx or 0) + dx
+	p.dx = math.max(-120, math.min(120, (p.dx or 0) + dx))
 	Pin(p)
 end
 
@@ -234,13 +299,15 @@ function W:SkinScore()
 		-- arena and Solo Shuffle: match timer, "Round 3 of 6" and the rest in our font and size
 		if inArena and c.arenaText then pcall(RestyleText, widget, c.arenaTextSize or 16, 0) end
 	end
-	-- measure after Blizzard has placed the new text
+	-- Coalesce arena centering to one post-layout pass per tick
 	if inArena and not W.centerQueued then
 		W.centerQueued = true
 		C_Timer.After(0, function()
 			W.centerQueued = nil
-			local ok, err = pcall(W.CenterArena, W)
-			if not ok then ns.Error(err) end
+			if InArena() then
+				local ok, err = pcall(W.CenterArena, W)
+				if not ok then ns.Error(err) end
+			end
 		end)
 	end
 end
@@ -262,7 +329,7 @@ local function PreviewBar(parent, w, h)
 end
 
 local function BuildPreviews()
-	if W.previews then return end
+	if W.previews or not (pins.bgScore and pins.bgCapture and pins.bgGhost) then return end
 	local score = CreateFrame("Frame", nil, pins.bgScore.anchor)
 	score:SetSize(264, 22)
 	score:SetPoint("TOP")
@@ -398,7 +465,7 @@ end
 ---------------------------------------------------------------------------
 local raidHidden = false
 local function WantRaidHidden()
-	if not cfg().hideRaidFrames or not InBattleground() then return false end
+	if not (cfg().enabled and cfg().hideRaidFrames) or not InBattleground() then return false end
 	local BG = ns.BGEnemies
 	return not (BG and BG.IsLargeBattleground and BG.IsLargeBattleground())
 end
@@ -406,7 +473,7 @@ end
 local function HideRaidNow()
 	local container = _G.CompactRaidFrameContainer
 	if container and container:IsShown() and WantRaidHidden() then
-		ns:RunOOC(function()
+		ns:RunOOC("bgHideRaid", function()
 			if WantRaidHidden() then container:Hide() end
 		end)
 	end
@@ -420,7 +487,7 @@ function W:UpdateRaidFrames()
 		HideRaidNow()
 	elseif raidHidden then
 		raidHidden = false
-		ns:RunOOC(function() W.ShowRaidAgain(container) end)
+		ns:RunOOC("bgHideRaid", function() W.ShowRaidAgain(container) end)
 	end
 end
 
@@ -446,12 +513,28 @@ function W:Init()
 		function(pt) cfg().arenaPoint = pt end)
 	local container = _G.UIWidgetTopCenterContainerFrame
 	if container then
-		if container.UpdateWidgetLayout then hooksecurefunc(container, "UpdateWidgetLayout", function() W:SkinScore() end) end
-		if container.ProcessWidget then hooksecurefunc(container, "ProcessWidget", function() W:SkinScore() end) end
+		if container.UpdateWidgetLayout then
+			hooksecurefunc(container, "UpdateWidgetLayout", function()
+				local ok, err = pcall(W.SkinScore, W)
+				if not ok then ns.Error(err) end
+			end)
+		end
+		if container.ProcessWidget then
+			hooksecurefunc(container, "ProcessWidget", function()
+				local ok, err = pcall(W.SkinScore, W)
+				if not ok then ns.Error(err) end
+			end)
+		end
 	end
 	ns:On("PLAYER_ENTERING_WORLD", function() C_Timer.After(0.5, function() W:Apply(); W:UpdateRaidFrames() end) end)
 	ns:On("ZONE_CHANGED_NEW_AREA", function() W:Apply(); W:UpdateRaidFrames() end)
-	ns:On("PVP_MATCH_STATE_CHANGED", function() W:UpdateRaidFrames() end)
+	ns:On("PVP_MATCH_STATE_CHANGED", function() W:UpdateRaidFrames(); if InArena() then W:SkinScore() end end)
+	ns:On("UPDATE_UI_WIDGET", function(_, widgetInfo)
+		if not InArena() then return end
+		local c = _G.UIWidgetTopCenterContainerFrame
+		if c and widgetInfo and not issecret(widgetInfo.widgetSetID) and c.widgetSetID and widgetInfo.widgetSetID ~= c.widgetSetID then return end
+		W:SkinScore()
+	end)
 	ns:On("UPDATE_BATTLEFIELD_SCORE", function() if raidHidden ~= WantRaidHidden() then W:UpdateRaidFrames() end end)
 	-- Blizzard shows the container again on roster changes; hide it again right after
 	if CompactRaidFrameManager_UpdateContainerVisibility then

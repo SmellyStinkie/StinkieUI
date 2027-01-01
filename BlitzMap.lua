@@ -227,7 +227,7 @@ function BM.ReadObjectives(mapID)
 	if C_VignetteInfo and not HidesVignettes(mapID) then
 		for _, guid in ipairs(C_VignetteInfo.GetVignettes() or {}) do
 			local info = C_VignetteInfo.GetVignetteInfo(guid)
-			if info and info.onWorldMap and not info.isDead then
+			if info and readable(info.onWorldMap) and info.onWorldMap and not issecret(info.isDead) and not info.isDead then
 				local pos = C_VignetteInfo.GetVignettePosition(guid, mapID)
 				local name = readable(info.name) and info.name or nil
 				if pos and readable(pos.x) and readable(pos.y) then

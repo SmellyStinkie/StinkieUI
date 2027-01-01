@@ -181,12 +181,48 @@ end
 ---------------------------------------------------------------------------
 local bars = {}
 local active = {} -- list of timers { key, label, endTime, total, team, kind }
+T.active = active
 
 local function TeamColor(team)
 	local c = cfg()
 	if team == "Alliance" then return c.allianceColor end
 	if team == "Horde" then return c.hordeColor end
 	return c.neutralColor
+end
+
+function T.FormatCallout(t, now)
+	if not t then return nil end
+	local left = math.max(0, (t.endTime or now) - now)
+	local clock = t.timeText or L.Clock(left)
+	if t.kind == "win" then
+		return string.format("%s in %s", t.label or "Match", clock)
+	elseif t.kind == "res" then
+		return string.format("%s in %s", t.label or "Resurrection", clock)
+	end
+	local team = t.team and (" (" .. t.team .. ")") or ""
+	return string.format("%s: %s%s", t.label or "Base", clock, team)
+end
+
+function T.SendCallout(msg)
+	if not msg or msg == "" then return false end
+	local chan
+	if IsInGroup and LE_PARTY_CATEGORY_INSTANCE and IsInGroup(LE_PARTY_CATEGORY_INSTANCE) then
+		chan = "INSTANCE_CHAT"
+	elseif IsInRaid and IsInRaid() then
+		chan = "RAID"
+	elseif IsInGroup and IsInGroup() then
+		chan = "PARTY"
+	end
+	if not chan then
+		ns:Print(msg)
+		return false
+	end
+	local send = (C_ChatInfo and C_ChatInfo.SendChatMessage) or _G.SendChatMessage
+	if send then
+		pcall(send, msg, chan)
+		return true
+	end
+	return false
 end
 
 local function CreateTimerBar(i)
@@ -197,10 +233,27 @@ local function CreateTimerBar(i)
 	b.bg:SetAllPoints()
 	ns.IconBorder(b)
 	b.label = ns.CreateText(b, 12, "LEFT")
+	b.label:SetWordWrap(false)
 	b.time = ns.CreateText(b, 12, "RIGHT")
 	b.time:SetPoint("RIGHT", -4, 0)
 	b.label:SetPoint("LEFT", 4, 0)
 	b.label:SetPoint("RIGHT", b.time, "LEFT", -4, 0)
+	b:EnableMouse(true)
+	b:SetScript("OnMouseUp", function(self, btn)
+		if btn == "LeftButton" and IsShiftKeyDown and IsShiftKeyDown() and self.timerData then
+			local msg = T.FormatCallout(self.timerData, GetTime())
+			if msg then T.SendCallout(msg) end
+		end
+	end)
+	b:SetScript("OnEnter", function(self)
+		if GameTooltip and self.timerData then
+			GameTooltip:SetOwner(self, "ANCHOR_TOP")
+			GameTooltip:SetText(self.timerData.label or "BG Timer", 1, 0.82, 0.25)
+			GameTooltip:AddLine("Shift-click to call timer in instance chat.", 0.85, 0.85, 0.85)
+			GameTooltip:Show()
+		end
+	end)
+	b:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
 	bars[i] = b
 	return b
 end
@@ -223,12 +276,13 @@ function T:Layout()
 	end
 end
 
-local function Render(now)
-	table.sort(active, function(x, y)
+local function Render(now, list)
+	local items = list or active
+	table.sort(items, function(x, y)
 		if x.kind ~= y.kind then return x.kind == "win" end -- the prediction on top
 		return (x.endTime or 0) < (y.endTime or 0)
 	end)
-	for i, t in ipairs(active) do
+	for i, t in ipairs(items) do
 		local b = bars[i]
 		if not b then
 			b = CreateTimerBar(i)
@@ -240,10 +294,11 @@ local function Render(now)
 		b:SetValue((t.total and t.total > 0) and math.max(0, math.min(1, left / t.total)) or 1)
 		b.label:SetText(t.label)
 		b.time:SetText(t.timeText or L.Clock(left))
+		b.timerData = t
 		b:Show()
 	end
-	for i = #active + 1, #bars do bars[i]:Hide() end
-	T.holder:SetShown(#active > 0)
+	for i = #items + 1, #bars do bars[i].timerData = nil; bars[i]:Hide() end
+	T.holder:SetShown(#items > 0)
 end
 
 local function SetTimer(key, kind, label, endTime, total, team, timeText)
@@ -450,10 +505,17 @@ local function OnUpdate(_, elapsed)
 	if not (T.testMode or ns.unlocked) then Render(now) end
 end
 
-function T:UpdateActive()
+function T:UpdateActive(isZoneChange)
 	local c = cfg()
 	local _, t = IsInInstance()
-	T.inBG = (t == "pvp")
+	local instID = GetInstanceInfo and select(8, GetInstanceInfo()) or nil
+	if issecret(instID) then instID = nil end
+	local inBG = (t == "pvp")
+	if isZoneChange and inBG and T.inBG and instID and T.lastInstID == instID then
+		return
+	end
+	T.inBG = inBG
+	T.lastInstID = inBG and instID or nil
 	wipe(nodes); wipe(samples); wipe(active)
 	T.errored = nil
 	mapID = T.inBG and C_Map.GetBestMapForUnit("player") or nil
@@ -476,11 +538,11 @@ local PREVIEW = {
 
 function T:ShowPreview()
 	local now = GetTime()
-	wipe(active)
+	local sample = {}
 	for _, p in ipairs(PREVIEW) do
-		table.insert(active, { key = p.key, kind = p.kind, label = p.label, endTime = now + p.left, total = p.total, team = p.team })
+		sample[#sample + 1] = { key = p.key, kind = p.kind, label = p.label, endTime = now + p.left, total = p.total, team = p.team }
 	end
-	Render(now)
+	Render(now, sample)
 	T.holder:Show()
 	T.previewing = true
 end
@@ -493,14 +555,15 @@ end
 function T:Init()
 	T.holder = CreateFrame("Frame", "StinkieUI_BGTimers", UIParent)
 	T.holder:SetFrameStrata("MEDIUM")
+	T.holder.SUIActive = cfg().enabled and true or false
 	ns:RegisterMover("bgTimers", T.holder, "BG Timers",
 		function() return cfg().point end,
 		function(p) cfg().point = p end)
 	T.ticker = CreateFrame("Frame")
 	T.ticker:SetScript("OnUpdate", ns.Timed("BG Timers", OnUpdate))
 	T.ticker:Hide()
-	ns:On("PLAYER_ENTERING_WORLD", function() T:UpdateActive() end)
-	ns:On("ZONE_CHANGED_NEW_AREA", function() T:UpdateActive() end)
+	ns:On("PLAYER_ENTERING_WORLD", function() T:UpdateActive(false) end)
+	ns:On("ZONE_CHANGED_NEW_AREA", function() T:UpdateActive(true) end)
 	ns:On("AREA_POIS_UPDATED", function()
 		if T.inBG and cfg().enabled then pcall(T.ScanNodes, T) end
 	end)
@@ -518,7 +581,7 @@ function T:Refresh()
 		T:ShowPreview()
 		return
 	end
-	if T.previewing then wipe(active); T.previewing = nil end
+	T.previewing = nil
 	T.ticker:SetShown(c.enabled and T.inBG and true or false)
 	if c.enabled and T.inBG then
 		if mapID then duration = MapDuration() end

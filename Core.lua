@@ -197,8 +197,9 @@ function ns.Theme(id)
 	return ns.THEMES_BY_ID[id or ns.ThemeId()] or ns.THEMES[1]
 end
 
--- Switches the active theme. Choosing "blizzardTools" disables all visual/frame/skin modules
--- while keeping PvP, Mythic+, History, and QoL tools; switching back restores the full UI.
+-- Switches the active theme. Choosing "blizzardTools" saves your previous module/font choices and
+-- disables all visual/frame/skin modules while keeping PvP, Mythic+, History, and QoL tools;
+-- switching back restores your previous module choices without forcing Raid/Boss frames on.
 function ns.ApplyTheme(id)
 	if not (ns.db and ns.THEMES_BY_ID[id]) then return false end
 	local prev = ns.ThemeId()
@@ -206,13 +207,42 @@ function ns.ApplyTheme(id)
 	ns.InvalidateFont()
 	if ns.Modules then
 		if id == "blizzardTools" then
+			if prev ~= "blizzardTools" then
+				local savedMods = {}
+				for k, v in pairs(ns.db.modules or {}) do savedMods[k] = v end
+				ns.db.preToolsState = {
+					modules = savedMods,
+					globalFont = ns.db.globalFont,
+					worldNameFont = ns.db.worldNameFont,
+					combatTextFont = ns.db.combatTextFont,
+				}
+			end
 			ns.Modules.Apply(ns.Modules.ToolsOnlyChoices())
 			ns.db.globalFont = false
 			ns.db.worldNameFont = false
 			ns.db.combatTextFont = false
 		elseif prev == "blizzardTools" then
-			ns.Modules.Apply(ns.Modules.FullChoices())
-			ns.db.globalFont = true
+			local st = ns.db.preToolsState
+			if type(st) == "table" and type(st.modules) == "table" then
+				ns.db.modules = ns.db.modules or {}
+				for _, m in ipairs(ns.Modules.LIST) do
+					if st.modules[m.id] ~= nil then
+						ns.db.modules[m.id] = st.modules[m.id]
+					else
+						ns.db.modules[m.id] = ns.Modules.Available(m.id) and not ns.Modules.Conflict(m.id)
+					end
+				end
+				ns.db.globalFont = st.globalFont ~= false
+				ns.db.worldNameFont = st.worldNameFont ~= false
+				ns.db.combatTextFont = st.combatTextFont == true
+				ns.db.preToolsState = nil
+			else
+				-- Fallback when no snapshot exists: re-enable module flags without forcing off-by-default sub-toggles (like raid.enabled).
+				ns.db.modules = ns.db.modules or {}
+				for idKey, on in pairs(ns.Modules.FullChoices()) do ns.db.modules[idKey] = on end
+				ns.db.globalFont = true
+				ns.db.worldNameFont = true
+			end
 		end
 	end
 	return true
@@ -472,6 +502,8 @@ function ns:FontCheck()
 		print(string.format("  flags %q: SetFont=%s, client reports %q", flags, tostring(ok), tostring(got)))
 	end
 	local _, build, _, toc = GetBuildInfo()
+	print("  worldNameFont=" .. tostring(ns.db.worldNameFont) .. " UNIT_NAME_FONT=" .. tostring(UNIT_NAME_FONT)
+		.. " WorldTextMinSize=" .. tostring(C_CVar and C_CVar.GetCVar and C_CVar.GetCVar("WorldTextMinSize")))
 	print("  client " .. tostring(build) .. " / " .. tostring(toc))
 end
 
@@ -651,7 +683,7 @@ ns.defaults = {
 		growth = "DOWN", -- DOWN | UP
 		showPlayer = false,
 		trinketSide = "LEFT", -- trinket + major cooldowns side; crowd control sits on the other side
-		ccIcon = true, defensiveIcon = true, offensiveIcon = false, dispelIcons = true,
+		ccIcon = true, defensiveIcon = true, offensiveIcon = true, dispelIcons = true,
 		majorCDWhere = "always", -- always | pvpMplus (PvP + M+/Dungeons) | pvp (Arena + BGs) | mplus (M+/Dungeons)
 		majorCDSize = 0, -- 0 = frame height
 		majorCDPerRow = 4, -- icons before wrapping to a second row
@@ -826,6 +858,7 @@ ns.defaults = {
 		questIcon = true, questIconSize = 20, -- a quest mark on enemy plates your quests want
 		questIconAnchor = "LEFT", questIconX = 6, questIconY = 0, -- LEFT | RIGHT | TOP | BOTTOM of the health bar, then moved
 		oocIcon = false, oocIconSize = 20, -- out-of-combat (Sap) icon on enemy plates (off by default)
+		arenaNumbers = false, arenaNumberSize = 18, -- 1 / 2 / 3 badge above enemy plates in Arena (off by default)
 		oocIconAnchor = "RIGHT", oocIconX = 4, oocIconY = 0, -- LEFT | RIGHT | TOP | BOTTOM of the health bar, then moved
 		oocIconPlayersOnly = false, -- true: only show on enemy players
 		-- friendly plates have their own of each of these
@@ -870,8 +903,10 @@ ns.defaults = {
 		nameFormat = "full", showLevel = false,
 		nameStyle = text(12),
 		healthStyle = text(12),
-		castbar = { enabled = true, height = 12, position = "BELOW", reserveSpace = true, textStyle = text(10) },
+		castbar = { enabled = true, height = 12, width = 140, position = "BELOW", reserveSpace = true,
+			gap = 4, offsetX = 0, offsetY = 0, spacing = 6, point = { "CENTER", 0, 140 }, textStyle = text(10) },
 		specIcon = true,
+		arenaNumbers = false, arenaNumberSize = 16, -- 1 / 2 / 3 index badge on arena frames (off by default)
 		healerIcon = true,
 		trinket = true, trinketSize = 34,
 		dr = true, drSize = 26, drSide = "RIGHT", drOnlyMine = false,
@@ -1106,6 +1141,12 @@ ns.defaults = {
 		mplusTimer = {
 			enabled = false,
 			width = 236,
+			scale = 1.0,
+			barHeight = 12,
+			headerSize = 13,
+			timerSize = 16,
+			textSize = 11,
+			outline = "OUTLINE",
 			showSplits = true,
 			showDeaths = true,
 			showBosses = true,
@@ -1114,7 +1155,8 @@ ns.defaults = {
 		-- Pull Timer, Ready Check, Target Markers & World Markers bar (off until enabled)
 		utilityBar = {
 			enabled = false,
-			where = "pve", -- pve (Dungeons & Raids) | group (Any party or raid) | always
+			where = "pve", -- never | pve (Dungeons & Raids) | mplusRaid (Mythic+ & Raids) | group (Any party or raid) | always
+			orientation = "HORIZONTAL", -- HORIZONTAL | VERTICAL
 			mouseover = false,
 			fadeAlpha = 0.2,
 			pullSeconds = 10,
@@ -1161,14 +1203,20 @@ ns.defaults = {
 			checkLust = false,
 			consumablesSize = 36,
 			consumablesPoint = { "CENTER", 0, 130 },
-			loadoutReminder = false, -- Pre-match / pre-key spec & talent loadout check (Rated PvP and Dungeons, OOC)
+			loadoutReminder = false, -- Pre-match / pre-key / pre-pull spec & talent loadout check (Rated PvP, Dungeons & Raids, OOC)
 			loadoutPvP = true,
 			loadoutDungeon = true,
+			loadoutRaid = true,
 			loadoutSize = 36,
 			loadoutTextStyle = { size = 16, outline = "THICKOUTLINE", color = { 1.00, 0.78, 0.22 } },
 			loadoutPoint = { "CENTER", 0, 220 },
+			pvpTrinket = false, -- Pre-match reminder when no PvP Medallion / CC-breaker trinket is equipped
+			pvpTrinketSize = 36,
+			pvpTrinketTextStyle = { size = 16, outline = "THICKOUTLINE", color = { 1.00, 0.35, 0.25 } },
+			pvpTrinketPoint = { "CENTER", 0, 270 },
 			missingPetGlow = false,
 			loadoutGlow = false,
+			pvpTrinketGlow = false,
 			missingBuffsGlow = false,
 			soulstoneGlow = false,
 			consumablesGlow = false,
@@ -1212,6 +1260,8 @@ ns.defaults = {
 		enabled = false,
 		arena = true, shuffle = true, blitz = true, battleground = false,
 		mplus = false, dungeon = false, raid = false,
+		raidLFR = false, raidNormal = true, raidHeroic = true, raidMythic = true,
+		delves = false,
 		advanced = true,
 		singleFile = false, -- once started, keep logging until logout (one file for the session)
 		quiet = false,
@@ -1308,6 +1358,8 @@ ns.defaults = {
 		onCapColor = { 0.95, 0.20, 0.15 },
 		notOnCapColor = { 0.25, 0.25, 0.28 },
 		droppedColor = { 0.95, 0.75, 0.15 },
+		returnedColor = { 0.20, 0.72, 0.95 },
+		cappedColor = { 1.00, 0.80, 0.18 },
 		flashOnCap = true,
 	},
 	-- BG Timers: base captures, predicted winner, resurrection wave
@@ -1340,6 +1392,7 @@ ns.defaults = {
 		skirmish = false, battleground = false, brawl = false, unrated = false, -- unrated PvP isn't saved by default
 		mplus = true, mplusAbandoned = true, -- Mythic+ keystone runs (and passed abandon votes)
 		raid = true, raidWipes = true, -- Raid boss kills and wipes
+		delves = true, -- Delve completions and ? / ?? Nemesis final boss attempts
 		talents = true, -- save your talent loadout string with each match / run
 		announce = true, -- one chat line after each match / run with clickable [View] link
 		loadMonths = 12, -- the window loads this many months back (0 = everything); "Load all" for more
@@ -1407,7 +1460,8 @@ ns.defaults = {
 		alpha = 0.9, -- window background opacity (color = the Character Sheet's)
 		friends = true, groupFinder = true, adventure = true, collections = true, achievements = true,
 		guild = true, professions = true, craftingOrders = true, housing = true, gameMenu = true, settings = true,
-		addonList = true, helpFrame = true,
+		addonList = true, helpFrame = true, raidManager = true, hideRaidManager = false,
+		bagInfo = true, bagWarbandGold = true, bagGoldSize = 13, bagCurrencySize = 12,
 		bags = true, bank = true, merchant = true, mail = true, transmog = true,
 		auctionHouse = true, itemUpgrade = true, gossip = true, trade = true,
 		groupLoot = true, calendar = true, macros = true, popups = true,
@@ -1787,6 +1841,7 @@ function ns:DeleteProfile(name)
 	if name == ns:CurrentProfileName() then return false, "That profile is in use on this character." end
 	if not store.profiles[name] then return false, "No profile called " .. tostring(name) .. "." end
 	store.profiles[name] = nil
+	if store.snapshots then store.snapshots[name] = nil end
 	for char, p in pairs(store.chars) do
 		if p == name then store.chars[char] = nil end -- falls back to Default
 	end
@@ -1826,6 +1881,104 @@ function ns:ResetProfile()
 	Store().profiles[ns:CurrentProfileName()] = t
 	ns.db = t
 end
+
+-- Named profile snapshots: save multiple named backups of your settings so you can try out
+-- different layouts/themes and load any saved snapshot back into your active profile anytime.
+local function SnapshotStore(create)
+	local store = Store()
+	if not store then return nil end
+	if not store.namedSnapshots then
+		if store.snapshots and next(store.snapshots) then
+			store.namedSnapshots = {}
+			for prof, old in pairs(store.snapshots) do
+				if type(old) == "table" and type(old.data) == "table" then
+					local n = prof .. " (Backup)"
+					store.namedSnapshots[n] = { name = n, data = old.data, savedAt = old.savedAt or "", fromProfile = prof }
+				end
+			end
+			store.snapshots = nil
+		elseif create then
+			store.namedSnapshots = {}
+		end
+	end
+	return store.namedSnapshots
+end
+
+function ns:SaveProfileSnapshot(name)
+	if not ns.db then return false end
+	local snaps = SnapshotStore(true)
+	if not snaps then return false end
+	local prof = ns:CurrentProfileName()
+	local stamp = (date and date("%Y-%m-%d %H:%M")) or ""
+	name = strtrim(tostring(name or ""))
+	if name == "" then
+		local shortStamp = (date and date("%m-%d %H:%M")) or "backup"
+		name = prof .. " " .. shortStamp
+	end
+	local copy = DeepCopy(ns.db)
+	if copy.combatLog then copy.combatLog.startedByUs = false end
+	snaps[name] = { name = name, data = copy, savedAt = stamp, fromProfile = prof }
+	return true, snaps[name], name
+end
+
+function ns:GetSnapshotNames()
+	local snaps = SnapshotStore(false)
+	local out = {}
+	if snaps then
+		for k, v in pairs(snaps) do
+			if type(v) == "table" and type(v.data) == "table" then out[#out + 1] = k end
+		end
+	end
+	table.sort(out)
+	return out
+end
+
+function ns:GetProfileSnapshot(name)
+	local snaps = SnapshotStore(false)
+	if not snaps then return nil end
+	local snap = name and snaps[name] or nil
+	return (type(snap) == "table" and type(snap.data) == "table") and snap or nil
+end
+
+function ns:RestoreProfileSnapshot(name)
+	local snap = ns:GetProfileSnapshot(name)
+	if not snap then return false, "No saved snapshot named \"" .. tostring(name or "") .. "\"." end
+	local store = Store()
+	local prof = ns:CurrentProfileName()
+	local oldTheme = ns.db and ns.db.theme
+	local oldMods = ns.db and ns.db.modules
+	local restored = CopyDefaults(ns.defaults, DeepCopy(snap.data))
+	if restored.version ~= ns.DB_VERSION then Migrate(restored) end
+	if restored.combatLog then restored.combatLog.startedByUs = false end
+	local needReload = (restored.theme ~= oldTheme)
+	if not needReload and type(oldMods) == "table" and type(restored.modules) == "table" then
+		for k, v in pairs(restored.modules) do
+			if oldMods[k] ~= v then needReload = true; break end
+		end
+		if not needReload then
+			for k, v in pairs(oldMods) do
+				if restored.modules[k] ~= v then needReload = true; break end
+			end
+		end
+	end
+	store.profiles[prof] = restored
+	ns.db = restored
+	if not needReload then
+		ns.InvalidateFont()
+		ns:Refresh()
+	end
+	return true, needReload
+end
+
+function ns:DeleteProfileSnapshot(name)
+	local snaps = SnapshotStore(false)
+	if snaps and name and snaps[name] then
+		snaps[name] = nil
+		return true
+	end
+	return false
+end
+ns.ClearProfileSnapshot = ns.DeleteProfileSnapshot
 
 -- Resets one or more top-level (or nested path like { "units", "player" }) settings sections back
 -- to ns.defaults without touching the rest of the profile.
@@ -2039,9 +2192,48 @@ local function CreateDialog()
 		end
 	end)
 	f.no:SetScript("OnClick", function() f:Hide() end)
+	f:HookScript("OnHide", function()
+		if f.secureYes then
+			f.secureYes:SetAlpha(0)
+			ns:RunOOC("dialogSecureHide", function()
+				if f.secureYes and not (f:IsShown() and f.info and f.info.secureReload) then
+					if UnregisterStateDriver then UnregisterStateDriver(f.secureYes, "visibility") end
+					f.secureYes:Hide()
+				end
+			end)
+		end
+	end)
 	f:Hide()
 	ns.dialog = f
 	return f
+end
+
+local function EnsureSecureReloadButton(f)
+	if f.secureYes then return f.secureYes end
+	if InCombatLockdown and InCombatLockdown() then return nil end
+	local sb = CreateFrame("Button", "StinkieUIDialogReloadBtn", UIParent, "SecureActionButtonTemplate")
+	sb:SetSize(120, 24)
+	sb:SetFrameStrata("FULLSCREEN_DIALOG")
+	sb.bg = sb:CreateTexture(nil, "BACKGROUND")
+	sb.bg:SetAllPoints()
+	sb.bg:SetColorTexture(0.15, 0.13, 0.11, 1)
+	ns.CreateBackdrop(sb, 0)
+	sb.text = ns.CreateText(sb, 13, "CENTER")
+	sb.text:SetPoint("CENTER")
+	sb:RegisterForClicks("LeftButtonUp")
+	sb:SetAttribute("useOnKeyDown", false)
+	sb:SetAttribute("type", "macro")
+	sb:SetAttribute("macrotext", "/reload")
+	sb:SetScript("OnEnter", function(self) self.text:SetTextColor(ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3]) end)
+	sb:SetScript("OnLeave", function(self) self.text:SetTextColor(1, 1, 1) end)
+	sb:SetScript("PreClick", function()
+		ns.reloadRetry = true
+		ns.reloading = (GetTime and GetTime()) or 1
+	end)
+	sb:SetScript("PostClick", function() f:Hide() end)
+	sb:Hide()
+	f.secureYes = sb
+	return sb
 end
 
 -- Shows the box for ns.Dialogs[key]; a and b fill the %s in its text, data goes to OnAccept.
@@ -2052,10 +2244,42 @@ function ns.ShowDialog(key, a, b, data)
 	local f = ns.dialog or CreateDialog()
 	f.info, f.data = info, data
 	f.text:SetText(info.text:format(tostring(a or ""), tostring(b or "")))
-	f.yes.text:SetText(info.button1 or YES or "Yes")
+	local yesLabel = info.button1 or YES or "Yes"
+	f.yes.text:SetText(yesLabel)
 	f.no.text:SetText(info.button2 or NO or "No")
-	f:SetHeight(math.max(f.text:GetStringHeight() or 0, 14) + 70)
+	local h = math.max(f.text:GetStringHeight() or 0, 14) + 70
+	f:SetHeight(h)
 	f:Show()
+	if info.secureReload and not (InCombatLockdown and InCombatLockdown()) then
+		local sb = EnsureSecureReloadButton(f)
+		if sb then
+			sb:SetFrameLevel((f:GetFrameLevel() or 1) + 5)
+			sb:ClearAllPoints()
+			-- Anchor to UIParent (never to f.yes) so protected sb never propagates combat lock onto StinkieUIDialog.
+			sb:SetPoint("BOTTOMRIGHT", UIParent, "TOP", -6, -140 - h + 14)
+			sb.text:SetText(yesLabel)
+			sb:SetAlpha(1)
+			f.yes:Hide()
+			if RegisterStateDriver then RegisterStateDriver(sb, "visibility", "[combat] hide; show") end
+			sb:Show()
+		else
+			f.yes:Show()
+		end
+	else
+		f.yes:Show()
+		if f.secureYes then
+			f.secureYes:SetAlpha(0)
+			if InCombatLockdown and InCombatLockdown() and f.secureYes:IsShown() then
+				f:SetFrameLevel((f.secureYes:GetFrameLevel() or 1) + 2)
+			end
+			ns:RunOOC("dialogSecureHide", function()
+				if f.secureYes and not (f:IsShown() and f.info and f.info.secureReload) then
+					if UnregisterStateDriver then UnregisterStateDriver(f.secureYes, "visibility") end
+					f.secureYes:Hide()
+				end
+			end)
+		end
+	end
 	return f
 end
 
@@ -2087,6 +2311,37 @@ ns.Dialogs.HEALER_STARTER = {
 			ns.Reload()
 		else
 			ns:Print("Healer Starter applied.")
+		end
+	end,
+}
+
+ns.Dialogs.RESTORE_SNAPSHOT = {
+	text = "Load saved snapshot \"%s\" (%s) into your current profile? Current unsaved changes will be replaced.",
+	button1 = "Load", button2 = CANCEL or "Cancel",
+	OnAccept = function(name)
+		local ok, needReload = ns:RestoreProfileSnapshot(name)
+		if not ok then
+			ns:Print(tostring(needReload or "No saved snapshot found."))
+			return
+		end
+		if needReload then
+			if ns.Options and ns.Options.MarkReload then ns.Options.MarkReload() end
+			ns:Print("Loaded snapshot \"" .. tostring(name) .. "\". Reloading UI...")
+			ns.Reload()
+		else
+			if ns.Options and ns.Options.SyncCurrentPage then ns.Options.SyncCurrentPage() end
+			ns:Print("Loaded snapshot \"" .. tostring(name) .. "\".")
+		end
+	end,
+}
+
+ns.Dialogs.DELETE_SNAPSHOT = {
+	text = "Delete saved snapshot \"%s\"?",
+	button1 = DELETE or "Delete", button2 = CANCEL or "Cancel",
+	OnAccept = function(name)
+		if ns:DeleteProfileSnapshot(name) then
+			ns:Print("Deleted snapshot \"" .. tostring(name) .. "\".")
+			if ns.Options and ns.Options.SyncCurrentPage then ns.Options.SyncCurrentPage() end
 		end
 	end,
 }
@@ -2261,19 +2516,27 @@ function ns:Print(msg)
 	print("|cff" .. ns.ACCENT_HEX .. "Stinkie UI|r: " .. tostring(msg))
 end
 
--- Reloading the interface. The game can refuse an addon's reload: on WoW Forever the reload
--- after importing a profile is refused, while a button that only reloads works. The settings are
--- already saved by then, so a refused reload brings up a box whose button does nothing but
--- reload. If that is refused too, the player is told to type /reload.
+-- Reloading the interface. The game can refuse an addon's reload (in combat, on WoW Forever, or
+-- after a heavy setting change). The settings are already saved by then, so in combat or on a
+-- refused reload we show a box whose Reload button is a SecureActionButtonTemplate running
+-- "/reload" in Blizzard's secure context. If that is refused too, the player is told to type /reload.
 function ns.Reload()
+	if InCombatLockdown and InCombatLockdown() then
+		ns:Print("Your changes are saved. Leave combat to reload, or type /reload.")
+		ns:RunOOC("reloadBlocked", function() ns.ShowDialog("RELOAD_BLOCKED") end)
+		return
+	end
+	ns.reloading = (GetTime and GetTime()) or 1
 	ReloadUI()
 end
 
 ns.Dialogs.RELOAD_BLOCKED = {
 	text = "Your changes are saved. Reload now to apply them?",
 	button1 = RELOADUI or "Reload", button2 = "Later",
+	secureReload = true,
 	OnAccept = function()
 		ns.reloadRetry = true
+		ns.reloading = (GetTime and GetTime()) or 1
 		ReloadUI()
 	end,
 }
@@ -2283,6 +2546,11 @@ function ns.OnReloadBlocked(_, addon, func)
 	if ns.reloadRetry then
 		ns.reloadRetry = nil
 		ns:Print("The game didn't allow the reload. Your changes are saved: type /reload to apply them.")
+		return
+	end
+	if InCombatLockdown and InCombatLockdown() then
+		ns:Print("Your changes are saved. Leave combat to reload, or type /reload.")
+		ns:RunOOC("reloadBlocked", function() ns.ShowDialog("RELOAD_BLOCKED") end)
 		return
 	end
 	ns.ShowDialog("RELOAD_BLOCKED")
@@ -2496,6 +2764,7 @@ ns.MOVER_PAGE = {
 	combatIcon = "Quality of Life > Combat Indicator",
 	combatText = "Quality of Life > Combat Indicator",
 	arena = "PvP > Arena Frames",
+	arenaCastbars = "PvP > Arena Frames",
 	healerCC = "PvP > PvP Assist",
 	precog = "PvP > PvP Assist",
 	enemyKicks = "PvP > PvP Assist",
@@ -2527,6 +2796,7 @@ ns.MOVER_PAGE = {
 	soulstoneRaid = "Quality of Life > Reminders",
 	consumables = "Quality of Life > Reminders",
 	loadoutReminder = "Quality of Life > Reminders",
+	pvpTrinket = "Quality of Life > Reminders",
 }
 
 local function MoverDefaultPoint(key)
@@ -2539,7 +2809,7 @@ local function MoverDefaultPoint(key)
 		party = d.party.point, partyTargets = d.partyTargets.point, raid = d.raid.point,
 		bossFrames = d.bossFrames.point, classPower = d.classPower.point,
 		combatIcon = d.combat.point, combatText = d.combat.textPoint,
-		arena = d.arena.point, healerCC = d.arenaAssist.healerPoint,
+		arena = d.arena.point, arenaCastbars = d.arena.castbar.point, healerCC = d.arenaAssist.healerPoint,
 		precog = d.arenaAssist.precogPoint, enemyKicks = d.arenaAssist.kickPoint,
 		bgEnemies = d.bgEnemies.point, bgAllies = d.bgAllies.point,
 		bgScore = d.bgWidgets.scorePoint, bgCapture = d.bgWidgets.capturePoint,
@@ -2560,6 +2830,7 @@ local function MoverDefaultPoint(key)
 		soulstoneRaid = d.misc.reminders.soulstonePoint,
 		consumables = d.misc.reminders.consumablesPoint,
 		loadoutReminder = d.misc.reminders.loadoutPoint,
+		pvpTrinket = d.misc.reminders.pvpTrinketPoint,
 	}
 	return direct[key]
 end
@@ -2997,7 +3268,13 @@ ns:On("ADDON_LOADED", function(_, name)
 		ns.damageFontReady = ns.FontLoads(path) -- /stinkie dmg reports this: a cold login can refuse it
 		DAMAGE_TEXT_FONT = path
 	end
-	if db.worldNameFont then UNIT_NAME_FONT = ns.GetFontPath() end
+	if db.worldNameFont then
+		local path = ns.GetFontPath()
+		ns.FontLoads(path)
+		UNIT_NAME_FONT = path
+		if _G.UNIT_NAME_FONT_ROMAN ~= nil then UNIT_NAME_FONT_ROMAN = path end
+		if _G.NAMEPLATE_FONT ~= nil then NAMEPLATE_FONT = path end
+	end
 end)
 
 -- Share the bundled font with other addons that use LibSharedMedia, and offer theirs here.
@@ -3090,7 +3367,7 @@ end
 
 -- Re-apply sizes, fonts, colors and positions after an options change.
 function ns:Refresh()
-	ns:RunOOC(function()
+	ns:RunOOC("coreRefresh", function()
 		for _, mod in ipairs(ns.modules) do
 			if mod.Refresh and ns.Modules.FileLoaded(mod.SUIName) then
 				local ok, err = pcall(mod.Refresh, mod)
@@ -3191,13 +3468,13 @@ SlashCmdList.STINKIEUI = function(msg)
 	msg = strlower(raw)
 	-- a debug command for a module that's off says so instead of poking at frames it never made
 	local needs = { quest = "questArrow", map = "blitzMap", tooltip = "tooltip", dmg = "damageText", plates = "nameplates",
-		auras = "nameplates", flags = "flagCap", ["flags reset"] = "flagCap", timers = "bgTimers", score = "matchHistory" }
+		auras = "nameplates", party = "party", flags = "flagCap", ["flags reset"] = "flagCap", timers = "bgTimers", score = "matchHistory" }
 	if needs[msg] and not ns.Modules.Loaded(needs[msg]) then
 		ns:Print(ns.Modules.byId[needs[msg]].name .. " is off. Turn it on in /stinkie modules.")
 		return
 	end
 	if msg == "way" or msg:sub(1, 4) == "way " then
-		if ns.QuestArrow and ns.QuestArrow.SetWaypoint then
+		if ns.Modules.Loaded("questArrow") and ns.QuestArrow and ns.QuestArrow.SetWaypoint then
 			ns.QuestArrow.SetWaypoint(raw:sub(5))
 		else
 			ns:Print("Quest Marker is off. Turn it on in /stinkie modules.")
@@ -3220,6 +3497,8 @@ SlashCmdList.STINKIEUI = function(msg)
 		ns:FontCheck()
 	elseif msg == "quest" then
 		ns.QuestArrow.Debug()
+	elseif msg == "party" then
+		if ns.Party and ns.Party.Debug then ns.Party.Debug() end
 	elseif msg == "map" then
 		ns.BlitzMap.Debug()
 	elseif msg == "tooltip" then

@@ -129,15 +129,15 @@ local function CastStart(bar, event)
 	local duration
 	local name, displayName, _, _, _, isTradeSkill, _, notInterruptible, _, castID = UnitCastingInfo(unit)
 	local isEmpowered
-	if name then
+	if issecret(name) or name ~= nil then
 		Reset(bar)
 		bar.casting = true
 		duration = UnitCastingDuration(unit)
 	else
 		name, displayName, _, _, _, isTradeSkill, notInterruptible, _, isEmpowered, _, castID = UnitChannelInfo(unit)
-		if name then
+		if issecret(name) or name ~= nil then
 			Reset(bar)
-			if isEmpowered then
+			if not issecret(isEmpowered) and isEmpowered then
 				bar.empowering = true
 				duration = UnitEmpoweredChannelDuration(unit)
 			else
@@ -148,7 +148,7 @@ local function CastStart(bar, event)
 		end
 	end
 
-	if not name then
+	if not issecret(name) and name == nil then
 		if bar.holdTime <= 0 or event ~= "UNIT_CHANGED" then
 			bar.holdTime = 0
 			bar:SetScript("OnUpdate", nil)
@@ -192,6 +192,9 @@ local function CastUpdate(bar, event, castID)
 end
 
 local function ShowEnd(bar, failed)
+	if bar.Time and bar.Time.binding and bar.Time.binding.SetDuration then
+		pcall(bar.Time.binding.SetDuration, bar.Time.binding, nil)
+	end
 	if failed then
 		local c = ns.db.colors.castFailed
 		bar:GetStatusBarTexture():SetVertexColor(c[1], c[2], c[3], 1)
@@ -223,10 +226,16 @@ local function OnEvent(bar, event, unit, ...)
 		if bar:IsShown() and castID and bar.castID == castID then ShowEnd(bar) end
 	elseif event == "UNIT_SPELLCAST_CHANNEL_STOP" then
 		local _, _, interruptedBy, castID = ...
-		if bar:IsShown() and castID and bar.castID == castID then ShowEnd(bar, interruptedBy and "INTERRUPTED") end
+		if bar:IsShown() and castID and bar.castID == castID then
+			local wasInt = issecret(interruptedBy) or (interruptedBy ~= nil and interruptedBy ~= "")
+			ShowEnd(bar, wasInt and "INTERRUPTED" or nil)
+		end
 	elseif event == "UNIT_SPELLCAST_EMPOWER_STOP" then
 		local _, _, _, interruptedBy, castID = ...
-		if bar:IsShown() and castID and bar.castID == castID then ShowEnd(bar, interruptedBy and "INTERRUPTED") end
+		if bar:IsShown() and castID and bar.castID == castID then
+			local wasInt = issecret(interruptedBy) or (interruptedBy ~= nil and interruptedBy ~= "")
+			ShowEnd(bar, wasInt and "INTERRUPTED" or nil)
+		end
 	elseif event == "UNIT_SPELLCAST_INTERRUPTED" then
 		local _, _, _, castID = ...
 		if bar:IsShown() and castID and bar.castID == castID then ShowEnd(bar, "INTERRUPTED") end

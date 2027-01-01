@@ -44,9 +44,11 @@ end
 -- Only the game's own world tooltips: owned by UIParent and following the cursor.
 function T.Reanchor(tooltip)
 	local c = cfg()
-	if c.anchor == "blizzard" or tooltip ~= GameTooltip or tooltip:GetOwner() ~= UIParent then return end
+	if c.anchor == "blizzard" or tooltip ~= GameTooltip then return end
+	local owner = tooltip:GetOwner()
+	if issecret(owner) or owner ~= UIParent then return end
 	local kind = tooltip:GetAnchorType()
-	if kind ~= "ANCHOR_CURSOR" and kind ~= "ANCHOR_CURSOR_RIGHT" then return end
+	if issecret(kind) or (kind ~= "ANCHOR_CURSOR" and kind ~= "ANCHOR_CURSOR_RIGHT") then return end
 	if c.anchor == "mouse" then
 		tooltip:SetAnchorType("ANCHOR_CURSOR_RIGHT", c.offsetX, c.offsetY)
 	elseif T.anchor then
@@ -301,7 +303,8 @@ local function OnShow(tooltip)
 	local bar = _G.GameTooltipStatusBar
 	if bar then
 		bar:SetAlpha(c.healthBar and 1 or 0)
-		if c.skin and c.healthBar and bar:IsShown() then
+		local barShown = bar:IsShown()
+		if c.skin and c.healthBar and not issecret(barShown) and barShown then
 			pcall(LayoutStatusBar, bar)
 			local entry = barSkins[bar]
 			if entry and entry.frame then
@@ -310,7 +313,7 @@ local function OnShow(tooltip)
 			end
 		end
 	end
-	T.Reanchor(tooltip)
+	pcall(T.Reanchor, tooltip)
 end
 
 ---------------------------------------------------------------------------
@@ -343,7 +346,9 @@ local function GuildLine(tooltip, unit)
 	local mine = IsInGuild() and GetGuildInfo("player")
 	local same = readable(mine) and mine == guild
 	if (same and not c.rankOwn) or (not same and not c.rankOther) then return end
-	for i = 2, tooltip:NumLines() do
+	local nLines = tooltip:NumLines()
+	if issecret(nLines) or type(nLines) ~= "number" then return end
+	for i = 2, nLines do
 		local fs = _G[tooltip:GetName() .. "TextLeft" .. i]
 		local text = fs and fs:GetText()
 		if readable(text) and text and text:find(guild, 1, true) and not text:find("(", 1, true) then
@@ -615,7 +620,9 @@ local function TooltipAlreadyHas(tooltip, needle)
 	if not (tooltip and tooltip.NumLines and tooltip.GetName) then return false end
 	local name = tooltip:GetName()
 	if not name then return false end
-	for i = 1, tooltip:NumLines() do
+	local nLines = tooltip:NumLines()
+	if issecret(nLines) or type(nLines) ~= "number" then return false end
+	for i = 1, nLines do
 		local rfs = _G[name .. "TextRight" .. i]
 		local rt = rfs and rfs:GetText()
 		if readable(rt) and rt and rt:find(needle, 1, true) then return true end
@@ -658,6 +665,7 @@ local function EnsureSelfMPlusSide()
 end
 
 function T.HideSelfMPlusSide()
+	T.selfMPlusCache = nil
 	if T.selfMPlusTip then T.selfMPlusTip:Hide() end
 end
 
@@ -680,7 +688,14 @@ function T.ShowSelfMPlusSide(tooltip, act)
 		T.HideSelfMPlusSide()
 		return false
 	end
-	local data = T.BuildPlayerMPlus("player")
+	local now = GetTime and GetTime() or 0
+	local data
+	if T.selfMPlusCache and T.selfMPlusCacheT and now > T.selfMPlusCacheT and (now - T.selfMPlusCacheT) < 5 then
+		data = T.selfMPlusCache
+	else
+		data = T.BuildPlayerMPlus("player")
+		T.selfMPlusCache, T.selfMPlusCacheT = data, now
+	end
 	if not (data and (data.score > 0 or #data.runs > 0)) then
 		T.HideSelfMPlusSide()
 		return false
@@ -1479,6 +1494,10 @@ function T.StopAHScan(reason, completed)
 end
 
 function T.StartAHScan()
+	if not (ns.Modules and ns.Modules.Loaded("tooltip")) then
+		ns:Print("Tooltip module is off. Turn it on in /stinkie modules.")
+		return false
+	end
 	if ahScan.active then
 		T.StopAHScan("cancelled")
 		return false
@@ -1726,7 +1745,10 @@ function T:Init()
 	ns:RegisterMover("tooltip", T.anchor, "Tooltip (fixed spot)",
 		function() return cfg().point end,
 		function(p) cfg().point = p end)
-	if not c.enabled then return end
+	if not c.enabled then
+		T.anchor.SUIActive = false
+		return
+	end
 	if GameTooltip_SetDefaultAnchor then hooksecurefunc("GameTooltip_SetDefaultAnchor", OnDefaultAnchor) end
 	if _G.SharedTooltip_SetBackdropStyle then
 		hooksecurefunc("SharedTooltip_SetBackdropStyle", function(tt, _, embedded)
@@ -1797,7 +1819,8 @@ function T:Init()
 	if c.pvpRatings and RequestRatedInfo then pcall(RequestRatedInfo) end
 	-- combat started with a tooltip up
 	ns:On("PLAYER_REGEN_DISABLED", function()
-		if GameTooltip:IsShown() then
+		local shown = GameTooltip and GameTooltip:IsShown()
+		if not issecret(shown) and shown then
 			local _, unit = GameTooltip:GetUnit()
 			if T.ShouldHide(issecret(unit) or unit ~= nil) then GameTooltip:Hide() end
 		end

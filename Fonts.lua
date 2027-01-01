@@ -77,16 +77,62 @@ function GF.ApplyWorldNameSize()
 	end
 end
 
+local WORLD_NAME_FONT_OBJECTS = {
+	"SystemFont_NamePlate", "SystemFont_NamePlateFixed",
+	"SystemFont_LargeNamePlate", "SystemFont_LargeNamePlateFixed",
+	"SystemFont_NamePlateCastBar", "SystemFont_World", "SystemFont_World_ThickOutline",
+}
+
+-- Apply the chosen font to Blizzard's world/nameplate font objects and UNIT_NAME_FONT globals
+-- whenever worldNameFont is on (even if globalFont is off), and restore them if turned off.
+function GF.ApplyWorldNameFont()
+	if CJK[GetLocale()] then return end
+	if not (ns.db and ns.db.worldNameFont) then
+		if GF.worldNameFontApplied then
+			for _, name in ipairs(WORLD_NAME_FONT_OBJECTS) do
+				local obj, o = _G[name], original[name]
+				if type(obj) == "table" and obj.SetFont and o and o[1] then
+					obj:SetFont(o[1], o[2], o[3] or "")
+				end
+			end
+			GF.worldNameFontApplied = nil
+		end
+		return
+	end
+	local path = ns.GetFontPath()
+	if not ns.FontLoads(path) then return end
+	UNIT_NAME_FONT = path
+	if _G.UNIT_NAME_FONT_ROMAN ~= nil then UNIT_NAME_FONT_ROMAN = path end
+	if _G.NAMEPLATE_FONT ~= nil then NAMEPLATE_FONT = path end
+	for _, name in ipairs(WORLD_NAME_FONT_OBJECTS) do
+		local obj = _G[name]
+		if type(obj) == "table" and obj.GetFont and obj.SetFont then
+			local p, size, flags = obj:GetFont()
+			if size and size > 0 then
+				if not original[name] then original[name] = { p, size, flags } end
+				if p ~= path then obj:SetFont(path, size, flags or "") end
+			end
+		end
+	end
+	GF.worldNameFontApplied = true
+end
+
+local WORLD_NAME_FONT_SET = {}
+for _, n in ipairs(WORLD_NAME_FONT_OBJECTS) do WORLD_NAME_FONT_SET[n] = true end
+
 function GF:Apply()
 	GF.ApplyWorldNameSize()
+	GF.ApplyWorldNameFont()
 	if not ns.db.globalFont then
 		if applied then GF:Restore() end
+		GF.ApplyWorldNameFont()
 		return
 	end
 	if CJK[GetLocale()] then return end
 	local path = ns.GetFontPath()
 	if not ns.FontLoads(path) then return end
 	Each(function(name, obj)
+		if WORLD_NAME_FONT_SET[name] and not ns.db.worldNameFont then return end
 		local p, size, flags = obj:GetFont()
 		if not size or size <= 0 then return end
 		if not original[name] then original[name] = { p, size, flags } end

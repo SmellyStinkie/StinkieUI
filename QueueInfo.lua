@@ -27,21 +27,23 @@ local EPIC_NAMES = { "epic", "alterac valley", "isle of conquest", "ashran", "wi
 function Q.Bracket(queueType, teamSize, registered, name)
 	local qt = readable(queueType) and tostring(queueType):upper() or ""
 	local n = readable(name) and tostring(name):lower() or ""
+	local reg = readable(registered) and registered or false
 	if qt:find("SHUFFLE") or n:find("shuffle") then return "shuffle" end
 	if qt:find("SOLORBG") or n:find("blitz") then return "blitz" end
 	if qt == "ARENASKIRMISH" or n:find("skirmish") then return "skirmish" end
 	if qt == "ARENA" then
-		if teamSize == 2 then return "2v2" end
-		if teamSize == 3 then return "3v3" end
-		return registered and "3v3" or "skirmish"
+		local ts = readable(teamSize) and teamSize or 0
+		if ts == 2 then return "2v2" end
+		if ts == 3 then return "3v3" end
+		return reg and "3v3" or "skirmish"
 	end
 	if qt:find("BRAWL") or n:find("brawl") then return "brawl" end
-	if qt == "BATTLEGROUND" and not registered then
+	if qt == "BATTLEGROUND" and not reg then
 		for _, epic in ipairs(EPIC_NAMES) do
 			if n:find(epic, 1, true) then return "epic" end
 		end
 	end
-	if qt == "BATTLEGROUND" then return registered and "rbg" or "bg" end
+	if qt == "BATTLEGROUND" then return reg and "rbg" or "bg" end
 	return nil
 end
 
@@ -200,6 +202,10 @@ function Q.ApplyEye()
 		end
 		h.SUIActive = true
 		if not Q.eyeScaleWas then Q.eyeScaleWas = b:GetScale() or 1 end
+		if not Q.eyePointWas and b.GetPoint then
+			local p1, rel, p2, x, y = b:GetPoint(1)
+			if p1 then Q.eyePointWas = { p1, rel, p2, x, y } end
+		end
 		local scale = c.eyeScale or 1
 		h:SetScale(scale)
 		ns:ApplyPoint(h, c.eyePoint)
@@ -219,7 +225,10 @@ function Q.ApplyEye()
 		Q.eyeMoved = nil
 		local restore = function()
 			b:SetScale(Q.eyeScaleWas or 1)
-			if b.UpdatePosition then pcall(b.UpdatePosition, b) end
+			if Q.eyePointWas then
+				b:ClearAllPoints()
+				b:SetPoint(Q.eyePointWas[1], Q.eyePointWas[2], Q.eyePointWas[3], Q.eyePointWas[4], Q.eyePointWas[5])
+			end
 		end
 		if InCombatLockdown and InCombatLockdown() and b.IsProtected and b:IsProtected() then
 			ns:RunOOC("queueEye", restore)
@@ -271,8 +280,8 @@ function Q.Track(now)
 		-- once per pop, whatever the queue: Blizzard's sound plays for all of them
 		local popped = status == "confirm"
 		if popped and not popSeen[i] then
-			if cfg().popSound then Q.PopVolume() end
-			if Q.CustomPop() and cfg().enabled then pcall(Q.PlayPop) end
+			if cfg().enabled and cfg().popSound then Q.PopVolume() end
+			if cfg().enabled and Q.CustomPop() then pcall(Q.PlayPop) end
 		end
 		popSeen[i] = popped or nil
 		local bracket = (status == "queued" or status == "confirm") and Q.Bracket(queueType, teamSize, registered, name)
@@ -336,11 +345,13 @@ function Q.Read()
 			local bracket = Q.Bracket(queueType, teamSize, registered, name)
 			local waited = GetBattlefieldTimeWaited and GetBattlefieldTimeWaited(i)
 			local est = GetBattlefieldEstimatedWaitTime and GetBattlefieldEstimatedWaitTime(i)
+			local exp = (status == "confirm" and GetBattlefieldPortExpiration) and GetBattlefieldPortExpiration(i) or nil
 			out[#out + 1] = {
 				bracket = bracket,
 				label = (bracket and LABEL[bracket]) or (readable(name) and name) or "Queue",
 				waited = readable(waited) and waited / 1000 or nil,
 				estimate = (readable(est) and est > 0) and est / 1000 or nil,
+				expires = (readable(exp) and type(exp) == "number" and exp > 0) and math.ceil(exp) or nil,
 				status = status, suspended = suspended,
 				spec = Q.QueuedSpec(i),
 			}
@@ -353,6 +364,7 @@ end
 -- Display
 ---------------------------------------------------------------------------
 local rows = {}
+Q.rows = rows
 
 local function CreateRow(i)
 	local r = CreateFrame("Frame", nil, Q.holder)
@@ -475,11 +487,33 @@ local function Render(list)
 		r.label:SetText(q.label)
 		local values = {}
 		if q.status == "confirm" then
-			values.time = "|cff55ff55Ready!|r"
-		elseif q.suspended then
+			if q.expires and q.expires > 0 then
+				local col = (q.expires <= 7 and "|cffff4040") or (q.expires <= 15 and "|cffffd23c") or "|cff55ff55"
+				values.time = string.format("%sReady! %ds|r", col, q.expires)
+			else
+				values.time = "|cff55ff55Ready!|r"
+			end
+		elseif readable(q.suspended) and q.suspended then
 			values.time = "paused"
 		else
 			values.time = Clock(q.waited)
+		end
+		if not r.popBar then
+			local pb = r:CreateTexture(nil, "OVERLAY")
+			pb:SetPoint("BOTTOMLEFT", r, "BOTTOMLEFT", 0, 0)
+			pb:SetHeight(2)
+			pb:Hide()
+			r.popBar = pb
+		end
+		if q.status == "confirm" and q.expires and q.expires > 0 then
+			local frac = math.max(0.02, math.min(1, q.expires / 45))
+			r.popBar:SetWidth(math.max(1, c.width * frac))
+			if q.expires <= 7 then r.popBar:SetColorTexture(1.00, 0.25, 0.25, 0.95)
+			elseif q.expires <= 15 then r.popBar:SetColorTexture(1.00, 0.82, 0.22, 0.95)
+			else r.popBar:SetColorTexture(0.32, 0.95, 0.42, 0.95) end
+			r.popBar:Show()
+		else
+			r.popBar:Hide()
 		end
 		values.est = est .. (q.estimate and Clock(q.estimate) or "-")
 		local last = q.mmrData or (q.bracket and Q.RATED[q.bracket] and Q.LastMMR(q.bracket, q.spec)) or nil
@@ -502,6 +536,7 @@ local PREVIEW = {
 }
 
 function Q:Update()
+	if not (Q.holder and Q.ticker) then return end
 	if not cfg().enabled then Q.holder:Hide(); Q.ticker:Hide() return end
 	if Q.testMode or ns.unlocked then Render(PREVIEW) return end
 	if cfg().hideInPvP and Q.InPvP() then Q.holder:Hide(); Q.ticker:Hide() return end
@@ -1297,23 +1332,25 @@ function Q:Init()
 	Q.ticker:Hide()
 	local function Track() local ok, err = pcall(Q.Track); if not ok then ns.Error(err) end end
 	local function RefreshRatings()
+		if not (cfg().enabled and rcfg().enabled) then return end
 		pcall(Q.SnapshotRatings)
 		pcall(Q.UpdateRatings, Q)
 	end
 	ns:On("UPDATE_BATTLEFIELD_STATUS", function() Track(); Q:Update(); RefreshRatings() end)
 	ns:On("PVP_RATED_STATS_UPDATE", RefreshRatings)
 	ns:On("PLAYER_SPECIALIZATION_CHANGED", function(_, unit)
-		if unit ~= nil and not ns.issecret(unit) and unit ~= "player" then return end
-		if rcfg().enabled and RequestRatedInfo then pcall(RequestRatedInfo) end
+		if ns.issecret(unit) or (unit ~= nil and unit ~= "player") then return end
+		if cfg().enabled and rcfg().enabled and RequestRatedInfo then pcall(RequestRatedInfo) end
 		RefreshRatings()
 	end)
 	ns:On("PLAYER_ENTERING_WORLD", function()
 		Track(); Q:Update()
-		if rcfg().enabled and RequestRatedInfo then pcall(RequestRatedInfo) end
+		if cfg().enabled and rcfg().enabled and RequestRatedInfo then pcall(RequestRatedInfo) end
 		RefreshRatings()
 	end)
 	ns:On("ZONE_CHANGED_NEW_AREA", function() Track(); Q:Update(); RefreshRatings() end)
 	table.insert(ns.lockCallbacks, function() Q:Update(); Q:UpdateRatings() end)
+	Q.holder.SUIActive = cfg().enabled and true or false
 	Q:Layout()
 	Q:Update()
 	Q:LayoutRatings()
@@ -1329,7 +1366,7 @@ function Q:Refresh()
 	Q.holder.SUIActive = cfg().enabled and true or false
 	Q:Layout()
 	Q:Update()
-	if rcfg().enabled and RequestRatedInfo then pcall(RequestRatedInfo) end
+	if cfg().enabled and rcfg().enabled and RequestRatedInfo then pcall(RequestRatedInfo) end
 	Q:LayoutRatings()
 	Q:UpdateRatings()
 end

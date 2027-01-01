@@ -1661,6 +1661,7 @@ function CS:Init()
 end
 
 function CS:Refresh()
+	if not (ns.Modules and ns.Modules.Loaded("characterSheet")) then return end
 	if _G.PaperDollFrame and _G.PaperDollFrame:IsShown() then CS.UpdateExtraStats() end
 	CS.ApplyScale()
 	CS.ApplyLayout()

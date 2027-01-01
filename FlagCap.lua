@@ -21,6 +21,8 @@ local function cfg() return ns.db.flagCap end
 
 local POLL = 0.2
 local IDLE_POLL = 1.0
+FC.DROP_RETURN_SECS = 10 -- dropped flag auto-returns to base after 10s in WSG / Twin Peaks / Blitz
+FC.EVENT_HOLD = 5        -- show RETURNED / CAPPED! banner for 5 seconds
 -- Instance IDs of the two-flag maps, used only if the flag textures can't be matched to a faction
 -- (Warsong Gulch old / current, Twin Peaks).
 FC.CTF_INSTANCES = { [489] = true, [2106] = true, [726] = true }
@@ -70,9 +72,9 @@ end
 
 -- status for one flag: "ONCAP", "CARRIED", "DROPPED"
 function L.Status(dist, radius, carried)
+	if not carried then return "DROPPED" end
 	if dist and dist <= radius then return "ONCAP" end
-	if carried then return "CARRIED" end
-	return "DROPPED"
+	return "CARRIED"
 end
 
 -- One flag's tracker. Feed it samples with Step(now, x, y, w, h, carrierKnown); it keeps movement,
@@ -257,14 +259,14 @@ local function ScanCarriers()
 		if UnitExists(u) then
 			local flag = FlagOfUnit(u)
 			local name, class = NameOf(u)
-			if name then
-				if not flag then
-					-- an enemy carries our flag
-					local mine = FC.myFaction
-					flag = mine
-				end
-				if flag and not carriers[flag] then carriers[flag] = { name = name, class = class } end
+			if not flag then
+				-- an enemy carries our flag
+				local mine = FC.myFaction
+				flag = mine
 			end
+			-- Always record the carrier even when UnitName is secret in Midnight PvP so
+			-- carrierKnown stays true and stationary carriers on cap never show DROPPED.
+			if flag and not carriers[flag] then carriers[flag] = { name = name, class = class } end
 		end
 	end
 	-- our carriers
@@ -277,7 +279,7 @@ local function ScanCarriers()
 			local flag = FlagOfUnit(u)
 			if flag and not carriers[flag] then
 				local name, class = NameOf(u)
-				if name then carriers[flag] = { name = name, class = class } end
+				carriers[flag] = { name = name, class = class }
 			end
 		end
 	end
@@ -294,6 +296,7 @@ end
 -- Display
 ---------------------------------------------------------------------------
 local banners = {}
+FC.banners = banners
 
 local function CreateBanner(parent)
 	local b = CreateFrame("Frame", nil, parent)
@@ -302,11 +305,13 @@ local function CreateBanner(parent)
 	ns.IconBorder(b)
 	b.icon = b:CreateTexture(nil, "ARTWORK")
 	b.name = ns.CreateText(b, 13, "LEFT")
+	b.name:SetWordWrap(false)
 	b.chip = CreateFrame("Frame", nil, b)
 	b.chip.bg = b.chip:CreateTexture(nil, "ARTWORK")
 	b.chip.bg:SetAllPoints()
 	b.status = ns.CreateText(b.chip, 13, "CENTER")
 	b.status:SetPoint("CENTER")
+	b.status:SetWordWrap(false)
 	b.dist = ns.CreateText(b, 13, "RIGHT")
 	b:Hide()
 	return b
@@ -343,7 +348,20 @@ local function FillBanner(b, info)
 	local col = TEAM_COLOR[info.faction or ""] or { 0.8, 0.8, 0.8 }
 	b.icon:SetVertexColor(col[1], col[2], col[3], 1)
 	local name = ""
-	if c.names and info.carrier and info.carrier.name then
+	if info.status == "RETURNED" then
+		name = "Flag returned"
+		local tc = c.textStyle.color
+		b.name:SetTextColor(tc[1], tc[2], tc[3])
+	elseif info.status == "CAPPED" then
+		name = (c.names and info.carrier and info.carrier.name) or "Flag capped"
+		local col = c.classColors and info.carrier and info.carrier.class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[info.carrier.class]
+		if col then b.name:SetTextColor(col.r, col.g, col.b)
+		else local tc = c.textStyle.color; b.name:SetTextColor(tc[1], tc[2], tc[3]) end
+	elseif info.status == "DROPPED" then
+		name = c.names and "On ground" or ""
+		local tc = c.textStyle.color
+		b.name:SetTextColor(tc[1], tc[2], tc[3])
+	elseif c.names and info.carrier and info.carrier.name then
 		name = info.carrier.name
 		local col = c.classColors and info.carrier.class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[info.carrier.class]
 		if col then
@@ -352,14 +370,12 @@ local function FillBanner(b, info)
 			local tc = c.textStyle.color
 			b.name:SetTextColor(tc[1], tc[2], tc[3])
 		end
-	elseif info.status == "DROPPED" then
-		name = ""
 	end
 	b.name:SetText(name)
 
 	local yards = info.dist and string.format("%d yd", math.floor(info.dist + 0.5)) or nil
 	local distText = ""
-	if c.distance and yards and info.status ~= "ONCAP" then
+	if c.distance and yards and info.status ~= "ONCAP" and info.status ~= "RETURNED" and info.status ~= "CAPPED" then
 		distText = yards
 		if c.eta and info.eta and info.status == "CARRIED" then distText = distText .. string.format("  ~%ds", math.floor(info.eta + 0.5)) end
 	end
@@ -370,7 +386,16 @@ local function FillBanner(b, info)
 	elseif info.status == "ONCAP" then
 		statusText, color = "ON CAP", c.onCapColor
 	elseif info.status == "DROPPED" then
-		statusText, color = "DROPPED", c.droppedColor
+		color = c.droppedColor
+		if info.dropLeft and info.dropLeft > 0 then
+			statusText = string.format("DROPPED %ds", math.ceil(info.dropLeft))
+		else
+			statusText = "DROPPED"
+		end
+	elseif info.status == "RETURNED" then
+		statusText, color = "RETURNED", c.returnedColor or { 0.20, 0.72, 0.95 }
+	elseif info.status == "CAPPED" then
+		statusText, color = "CAPPED!", c.cappedColor or { 1.00, 0.80, 0.18 }
 	else
 		color = c.notOnCapColor
 		if c.onlyYardsWhenNotOnCap and yards then
@@ -475,8 +500,52 @@ end
 -- Tracking
 ---------------------------------------------------------------------------
 local flags = {} -- index -> tracker
+local recent = {} -- faction -> { status = "RETURNED"|"CAPPED", untilT, faction, carrier }
+FC.recent = recent
+local lastFlagScores = {} -- { Alliance = n, Horde = n }
 local mapID, mapW, mapH
 local accum, scanAccum, flashT = 0, 0, 0
+
+local function ReadFlagScores()
+	local W = C_UIWidgetManager
+	if not (W and W.GetTopCenterWidgetSetID and W.GetAllWidgetsBySetID) then return nil, nil end
+	local setID = W.GetTopCenterWidgetSetID()
+	if not setID then return nil, nil end
+	local DOUBLE = Enum and Enum.UIWidgetVisualizationType and Enum.UIWidgetVisualizationType.DoubleStatusBar
+	for _, w in ipairs(W.GetAllWidgetsBySetID(setID) or {}) do
+		if DOUBLE and w.widgetType == DOUBLE and W.GetDoubleStatusBarWidgetVisualizationInfo then
+			local info = W.GetDoubleStatusBarWidgetVisualizationInfo(w.widgetID)
+			if info and readable(info.leftBarValue) and readable(info.rightBarValue)
+				and readable(info.leftBarMax) and info.leftBarMax > 0 and info.leftBarMax <= 10 then
+				return info.leftBarValue, info.rightBarValue
+			end
+		end
+	end
+	return nil, nil
+end
+
+-- the flag tracker for the other team (its base is this flag's cap spot)
+local function OtherKey(key)
+	for k in pairs(flags) do if k ~= key then return k end end
+end
+
+local function RecordGoneEvent(f, now, bases, knownMap, radius, scoreUp)
+	local faction = f.faction
+	if not faction then return end
+	local spot = knownMap and f.capSpot or (not knownMap and OtherKey(f.key) and bases[OtherKey(f.key)]) or nil
+	local lastDist = (spot and spot.x and f.lastX and f.lastY)
+		and L.Yards(f.lastX, f.lastY, spot.x, spot.y, mapW, mapH) or nil
+	local carryingTeam = CARRIED_BY[faction]
+	local cappedByScore = carryingTeam and scoreUp and scoreUp[carryingTeam]
+	local cappedByPos = f.wasCarried and lastDist and lastDist <= math.max(radius or 8, 25)
+	local isCap = (cappedByScore or cappedByPos) and true or false
+	recent[faction] = {
+		status = isCap and "CAPPED" or "RETURNED",
+		untilT = now + FC.EVENT_HOLD,
+		faction = faction,
+		carrier = isCap and f.lastCarrier or nil,
+	}
+end
 
 -- a two-flag map: at least two flag slots, and either a known capture-the-flag map or flag
 -- textures that match the Alliance / Horde flags (orbs and single neutral flags don't count)
@@ -502,11 +571,6 @@ local function FlagMap()
 	return found >= 2
 end
 
--- the flag tracker for the other team (its base is this flag's cap spot)
-local function OtherKey(key)
-	for k in pairs(flags) do if k ~= key then return k end end
-end
-
 function FC:Poll()
 	local c = cfg()
 	local now = GetTime()
@@ -519,10 +583,21 @@ function FC:Poll()
 	end
 	local n = GetNumBattlefieldFlagPositions() or 0
 	local bases = Bases(mapID)
+	local aScore, hScore = ReadFlagScores()
+	local scoreUp
+	if aScore and hScore then
+		if lastFlagScores.Alliance and aScore > lastFlagScores.Alliance then
+			scoreUp = scoreUp or {}; scoreUp.Alliance = true
+		end
+		if lastFlagScores.Horde and hScore > lastFlagScores.Horde then
+			scoreUp = scoreUp or {}; scoreUp.Horde = true
+		end
+		lastFlagScores.Alliance, lastFlagScores.Horde = aScore, hScore
+	end
 	local shown, seenFaction, usedFaction, seenKeys = {}, {}, {}, {}
 	for i = 1, math.min(n, 4) do
 		local x, y, tex = C_PvP.GetBattlefieldFlagPosition(i, mapID)
-		if not readable(x) then x, y = nil, nil end
+		if not (readable(x) and readable(y)) then x, y = nil, nil end
 		local faction = readable(tex) and FC.FactionForTexture(tex) or nil
 		if not faction and x then
 			-- some flag states (dropped after a carrier dies, picked up again) use other art that
@@ -537,6 +612,7 @@ function FC:Poll()
 		f.index, f.faction = i, faction
 		if readable(tex) then f.texture = tex end
 		local carrier = faction and carriers[faction] or nil
+		if carrier then f.lastCarrier = carrier end
 		local wasPresent = f.present
 		local ev = L.Step(f, now, x, y, mapW, mapH, carrier ~= nil)
 		local known = FC.BASE_SPOTS[mapID]
@@ -557,38 +633,67 @@ function FC:Poll()
 				L.Learn(spot, f.lastX, f.lastY)
 			end
 		end
+		if ev == "GONE" then
+			f.droppedAt = nil
+			RecordGoneEvent(f, now, bases, known, c.radius, scoreUp)
+			f.lastCarrier = nil
+		end
 		if f.present then
+			if faction then recent[faction] = nil end
 			local other = OtherKey(key)
 			local spot = known and f.capSpot or (not known and other and bases[other]) or nil
 			local dist = (spot and spot.x) and L.Yards(f.x, f.y, spot.x, spot.y, mapW, mapH) or nil
 			local status = L.Status(dist, c.radius, f.carried)
-			local eta = (status == "CARRIED" and dist and f.speed > 2) and (dist - c.radius) / f.speed or nil
-			if eta and eta < 0 then eta = nil end
-			-- only while someone has it: a dropped flag isn't shown
-			if status ~= "DROPPED" then
-				table.insert(shown, { faction = faction, carrier = carrier, dist = dist, status = status, eta = eta })
-				if faction then seenFaction[faction] = true end
+			local eta, dropLeft
+			if status == "DROPPED" then
+				f.droppedAt = f.droppedAt or now
+				dropLeft = math.max(0, FC.DROP_RETURN_SECS - (now - f.droppedAt))
+			else
+				f.droppedAt = nil
+				eta = (status == "CARRIED" and dist and f.speed > 2) and (dist - c.radius) / f.speed or nil
+				if eta and eta < 0 then eta = nil end
 			end
+			table.insert(shown, { faction = faction, carrier = carrier, dist = dist, status = status, eta = eta, dropLeft = dropLeft })
+			if faction then seenFaction[faction] = true end
 		end
 	end
 	-- Flags that returned to base or capped disappear from GetNumBattlefieldFlagPositions: step them to absent
-	-- so seenHome sets, speed doesn't spike on the next pickup, and unmapped cap spots can still be learned.
+	-- so seenHome sets, speed doesn't spike on the next pickup, and RETURNED / CAPPED! banners show for 5s.
 	local knownMap = FC.BASE_SPOTS[mapID]
 	for key, f in pairs(flags) do
 		if not seenKeys[key] and (f.present or not f.seenHome) then
 			local ev = L.Step(f, now, nil, nil, mapW, mapH, false)
-			if not knownMap and ev == "GONE" and f.wasCarried and f.lastX then
-				local other = OtherKey(key)
-				local spot = other and bases[other]
-				local yards = spot and spot.x and L.Yards(f.lastX, f.lastY, spot.x, spot.y, mapW, mapH)
-				if yards and yards < 25 then L.Learn(spot, f.lastX, f.lastY) end
+			f.droppedAt = nil
+			if ev == "GONE" then
+				if not knownMap and f.wasCarried and f.lastX then
+					local other = OtherKey(key)
+					local spot = other and bases[other]
+					local yards = spot and spot.x and L.Yards(f.lastX, f.lastY, spot.x, spot.y, mapW, mapH)
+					if yards and yards < 25 then L.Learn(spot, f.lastX, f.lastY) end
+				end
+				RecordGoneEvent(f, now, bases, knownMap, c.radius, scoreUp)
+				f.lastCarrier = nil
 			end
 		end
 	end
 	-- a carrier we know of whose flag the map isn't showing: still shown, without distance
 	for _, faction in ipairs({ "Alliance", "Horde" }) do
 		if carriers[faction] and not seenFaction[faction] then
+			recent[faction] = nil
 			table.insert(shown, { faction = faction, carrier = carriers[faction], status = "HASFLAG" })
+			seenFaction[faction] = true
+		end
+	end
+	-- Recent RETURNED / CAPPED! indicators (5 seconds)
+	for _, faction in ipairs({ "Alliance", "Horde" }) do
+		local rec = recent[faction]
+		if rec then
+			if now >= rec.untilT then
+				recent[faction] = nil
+			elseif not seenFaction[faction] then
+				table.insert(shown, { faction = faction, carrier = rec.carrier, status = rec.status })
+				seenFaction[faction] = true
+			end
 		end
 	end
 	FC.CheckAnchor()
@@ -627,25 +732,35 @@ local function OnUpdate(_, elapsed)
 	end
 end
 
-function FC:UpdateActive()
+function FC:UpdateActive(isZoneChange)
 	local c = cfg()
 	local _, t = IsInInstance()
-	FC.inPvP = (t == "pvp")
+	local instID = GetInstanceInfo and select(8, GetInstanceInfo()) or nil
+	if not readable(instID) then instID = nil end
+	local inPvP = (t == "pvp")
+	if isZoneChange and inPvP and FC.inPvP and instID and FC.lastInstID == instID then
+		return
+	end
+	FC.inPvP = inPvP
+	FC.lastInstID = inPvP and instID or nil
 	local want = c.enabled and FC.inPvP
 	wipe(flags)
 	wipe(carriers)
+	wipe(recent)
+	wipe(lastFlagScores)
 	mapW, mapH, FC.sizeMap = nil, nil, nil
 	FC.flagMap = false
 	accum = 0
 	if GetBattlefieldArenaFaction then
 		local team = GetBattlefieldArenaFaction()
-		FC.myFaction = (team == 0 and "Horde") or (team == 1 and "Alliance") or UnitFactionGroup("player")
+		FC.myFaction = (readable(team) and team == 0 and "Horde") or (readable(team) and team == 1 and "Alliance") or UnitFactionGroup("player")
 	end
 	FC.ticker:SetShown(want and true or false)
 	if not want then
 		FC.holder:SetShown((FC.testMode or ns.unlocked) and c.enabled and true or false)
 	end
 	if banners[1] then FC:Layout() else AnchorHolder() end
+	if ns.BGWidgets then ns.BGWidgets:UpdateFlagRow() end
 end
 
 function FC:SetTestMode(on)
@@ -664,15 +779,15 @@ function FC:Init()
 	FC.ticker:SetScript("OnUpdate", ns.Timed("Flag Cap", OnUpdate))
 	FC.ticker:Hide()
 	FC:Layout()
-	ns:On("PLAYER_ENTERING_WORLD", function() FC:UpdateActive() end)
-	ns:On("ZONE_CHANGED_NEW_AREA", function() FC:UpdateActive() end)
+	ns:On("PLAYER_ENTERING_WORLD", function() FC:UpdateActive(false) end)
+	ns:On("ZONE_CHANGED_NEW_AREA", function() FC:UpdateActive(true) end)
 	ns:On("GROUP_ROSTER_UPDATE", function() if FC.flagMap then pcall(ScanCarriers) end end)
 	ns:On("ARENA_OPPONENT_UPDATE", function() if FC.flagMap then pcall(ScanCarriers) end end)
 	-- the score display moves when Blizzard lays it out; follow it
 	local score = _G.UIWidgetTopCenterContainerFrame
 	if score then
-		score:HookScript("OnShow", function() if cfg().attach then FC:Layout() end end)
-		score:HookScript("OnHide", function() if cfg().attach then FC:Layout() end end)
+		score:HookScript("OnShow", function() if cfg().attach then local ok, err = pcall(FC.Layout, FC); if not ok then ns.Error(err) end end end)
+		score:HookScript("OnHide", function() if cfg().attach then local ok, err = pcall(FC.Layout, FC); if not ok then ns.Error(err) end end end)
 	end
 	table.insert(ns.lockCallbacks, function() FC:Refresh() end)
 	FC:UpdateActive()

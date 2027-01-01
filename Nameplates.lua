@@ -265,8 +265,11 @@ local function PlaceMarker(f)
 	if not (f and f.Marker and f.slotRel) then return end
 	local hasHealer = (f.Healer and f.Healer:IsShown()) or (f.SecretRoles and f.SecretRoles:IsShown())
 	local hasSpec = f.SpecIcon and f.SpecIcon:IsShown()
+	local hasArenaNum = f.ArenaNum and f.ArenaNum:IsShown()
 	local rel, dy
-	if hasHealer and (not f.specCentered or f.crossAbove) then
+	if hasArenaNum then
+		rel, dy = f.ArenaNum, 2
+	elseif hasHealer and (not f.specCentered or f.crossAbove) then
 		rel, dy = f.Healer, 2
 	elseif hasSpec and f.specCentered then
 		rel, dy = f.SpecIcon, 2
@@ -368,28 +371,55 @@ local function UpdateSecretRole(f, color)
 	roles.unit:SetAlpha(0)
 	roles.text:SetText("")
 
-	if not f.friendly and InArena() and U and U.UpdateArenaOpponentSpecDisplay then
-		for i = 1, 5 do
+	if not f.friendly and InArena() then
+		-- Prefer direct spec inspection via GetArenaOpponentSpec when readable: 100% exact,
+		-- zero chance of Blizzard's role map ever showing a healer cross on a DPS/Warrior.
+		local getArenaSpec = (C_PvP and C_PvP.GetArenaOpponentSpec) or _G.GetArenaOpponentSpec
+		local numSpecs = (GetNumArenaOpponentSpecs and GetNumArenaOpponentSpecs()) or 0
+		if issecret(numSpecs) or type(numSpecs) ~= "number" or numSpecs <= 0 then numSpecs = 3 end
+		numSpecs = math.min(5, numSpecs)
+		for i = 1, numSpecs do
 			local tex = roles.arena[i]
 			tex:SetTexture(nil)
+			tex:SetAlpha(0)
 			tex:SetVertexColor(color[1], color[2], color[3], 1)
-			if pcall(U.UpdateArenaOpponentSpecDisplay, { roleIcon = tex }, i, ARENA_ROLE_MAP) then
-				local ok, same = pcall(UnitIsUnit, unit, "arena" .. i)
-				if ok then pcall(tex.SetAlphaFromBoolean, tex, same, 1, 0) end
+			local handled = false
+			if getArenaSpec and GetSpecializationInfoByID then
+				local okS, specID = pcall(getArenaSpec, i)
+				if okS and readable(specID) and type(specID) == "number" and specID > 0 then
+					local okI, _, _, _, _, role = pcall(GetSpecializationInfoByID, specID)
+					if okI and readable(role) then
+						handled = true
+						if role == "HEALER" then
+							tex:SetTexture(ns.MEDIA.cross)
+							local okU, same = pcall(UnitIsUnit, unit, "arena" .. i)
+							if okU then pcall(tex.SetAlphaFromBoolean, tex, same, 1, 0) end
+						end
+					end
+				end
+			end
+			if not handled and U and U.UpdateArenaOpponentSpecDisplay then
+				if pcall(U.UpdateArenaOpponentSpecDisplay, { roleIcon = tex }, i, ARENA_ROLE_MAP) then
+					local okU, same = pcall(UnitIsUnit, unit, "arena" .. i)
+					if okU then pcall(tex.SetAlphaFromBoolean, tex, same, 1, 0) end
+				end
 			end
 		end
 		roles:Show()
 		return true
 	end
 	-- Blizzard's role helper: works for group members, and for enemies wherever the game
-	-- assigns them a role (Blitz queues by role)
+	-- assigns them a role (Blitz queues by role). Only show our healer cross texture (never a DPS/Tank icon).
 	if U and U.GetUnitRoleIconDisplayInfo then
 		local ok, info = pcall(U.GetUnitRoleIconDisplayInfo, unit, UNIT_ROLE_OPTIONS)
-		if ok and type(info) == "table" then
-			roles.unit:SetVertexColor(color[1], color[2], color[3], 1)
-			if pcall(roles.unit.SetTexture, roles.unit, info.roleIconTexture)
-				and pcall(roles.unit.SetAlphaFromBoolean, roles.unit, info.showRoleIcon, 1, 0) then
-				used = true
+		if ok and ns.istable(info) then
+			local texVal = info.roleIconTexture
+			if issecret(texVal) or (texVal ~= nil and texVal == ns.MEDIA.cross) then
+				roles.unit:SetVertexColor(color[1], color[2], color[3], 1)
+				if pcall(roles.unit.SetTexture, roles.unit, texVal)
+					and pcall(roles.unit.SetAlphaFromBoolean, roles.unit, info.showRoleIcon, 1, 0) then
+					used = true
+				end
 			end
 		end
 	end
@@ -416,8 +446,18 @@ function ns.CanHeal(unit)
 	local okP, isPlayer = pcall(UnitIsPlayer, unit)
 	if okP and readable(isPlayer) and not isPlayer then return false end
 	local ok, _, token = pcall(UnitClass, unit)
-	if not ok or not readable(token) or token == nil then return true end -- unknown: let the role sources decide
-	return HEALER_CLASSES[token] and true or false
+	if ok and readable(token) and type(token) == "string" and token ~= "" then
+		return HEALER_CLASSES[token] and true or false
+	end
+	if UnitClassBase then
+		local okB, base = pcall(UnitClassBase, unit)
+		if okB and readable(base) and type(base) == "string" and base ~= "" then
+			return HEALER_CLASSES[base] and true or false
+		end
+	end
+	-- Unknown / secret / not-yet-loaded class (e.g. stealthed Druid or out-of-range teammate):
+	-- let authoritative role sources decide rather than wiping valid healers.
+	return true
 end
 
 local function UpdateRole(f)
@@ -465,6 +505,7 @@ local function UpdateSpecIcon(f)
 		spec.tex:SetAlpha(0)
 		for i = 1, 5 do
 			local t = spec.arena[i]
+			t:SetTexture(nil)
 			if pcall(U.UpdateArenaOpponentSpecDisplay, { specPortrait = t }, i, SPEC_ROLE_MAP) then
 				ns.ZoomIcon(t)
 				local ok, same = pcall(UnitIsUnit, unit, "arena" .. i)
@@ -669,6 +710,7 @@ local function OnEvent(f, event, unit)
 	elseif event == "UNIT_NAME_UPDATE" or event == "UNIT_LEVEL" then
 		if event == "UNIT_NAME_UPDATE" and NP.RecheckImportant then NP.RecheckImportant(f) end
 		UpdateName(f)
+		UpdateColor(f)
 	elseif event == "UNIT_FACTION" or event == "UNIT_FLAGS" then
 		-- hostility can change while a plate stays up (Solo Shuffle reshuffles teams each round,
 		-- arena gates opening). Friendly plates get no auras or castbar, so set the plate up again.
@@ -681,6 +723,7 @@ local function OnEvent(f, event, unit)
 		end
 	elseif event == "UNIT_CLASSIFICATION_CHANGED" then
 		UpdateClassification(f)
+		UpdateColor(f)
 	elseif event == "UNIT_THREAT_LIST_UPDATE" then
 		NP.UpdateThreat(f)
 	end
@@ -794,6 +837,21 @@ local function CreatePlateFrame(nameplate)
 	pcall(roles.text.SetFont, roles.text, ns.MEDIA.healerFont, 12, "OUTLINE") -- text needs a font from the start
 	roles:Hide()
 	f.SecretRoles = roles
+
+	-- secret-safe Arena 1 / 2 / 3 numbers above enemy plates (off by default)
+	local anum = CreateFrame("Frame", nil, textLayer)
+	anum:SetSize(24, 24)
+	anum.slots = {}
+	for i = 1, 3 do
+		local t = ns.CreateText(anum, 18, "CENTER")
+		t:SetPoint("CENTER")
+		t:SetText(tostring(i))
+		t:SetTextColor(ns.ACCENT[1], ns.ACCENT[2], ns.ACCENT[3])
+		t:SetAlpha(0)
+		anum.slots[i] = t
+	end
+	anum:Hide()
+	f.ArenaNum = anum
 
 	-- own texture (star with a black outline) so it doesn't depend on Blizzard atlas names
 	-- spec icon above the plate (left of the healer cross)
@@ -1215,8 +1273,46 @@ end
 
 NP.RECHECK_AFTER = { 0.1, 0.3, 1 }
 
+local function UpdateArenaNumber(f)
+	local anum = f.ArenaNum
+	if not anum then return end
+	local cfg = ns.db.nameplates
+	if f.friendly or not cfg.arenaNumbers or not InArena() or not f.unit then
+		anum:Hide()
+		PlaceMarker(f)
+		return
+	end
+	local sz = cfg.arenaNumberSize or 18
+	anum:SetSize(sz + 8, sz + 4)
+	anum:ClearAllPoints()
+	-- Place cleanly above auras and any shown spec/healer icon so it never collides.
+	local hasHealer = (f.Healer and f.Healer:IsShown()) or (f.SecretRoles and f.SecretRoles:IsShown())
+	local hasSpec = f.SpecIcon and f.SpecIcon:IsShown()
+	if hasHealer and (not f.specCentered or f.crossAbove) then
+		anum:SetPoint("BOTTOM", f.Healer, "TOP", 0, 2)
+	elseif hasSpec then
+		anum:SetPoint("BOTTOM", f.SpecIcon, "TOP", 0, 2)
+	elseif hasHealer then
+		anum:SetPoint("BOTTOM", f.Healer, "TOP", 0, 2)
+	else
+		local baseY = NP.SlotHeight(f, cfg.nameInBar, cfg.nameStyle and cfg.nameStyle.size or 12) + NP.BorderReach(f)
+		anum:SetPoint("BOTTOM", f.HealthFrame, "TOP", 0, baseY)
+	end
+	for i = 1, 3 do
+		local t = anum.slots[i]
+		ns.SetFont(t, sz, "THICKOUTLINE")
+		local ok, same = pcall(UnitIsUnit, f.unit, "arena" .. i)
+		if not (ok and pcall(t.SetAlphaFromBoolean, t, same, 1, 0)) then
+			t:SetAlpha(0)
+		end
+	end
+	anum:Show()
+	PlaceMarker(f)
+end
+NP.UpdateArenaNumber = UpdateArenaNumber
+
 local plateUpdates = {
-	UpdateColor, UpdateHealth, UpdateName, UpdateClassification, UpdateRole, UpdateSpecIcon,
+	UpdateColor, UpdateHealth, UpdateName, UpdateClassification, UpdateRole, UpdateSpecIcon, UpdateArenaNumber,
 	function(f) UpdateTarget(f) end, UpdateOOCIcon, UpdateMarker, UpdateQuestIcon,
 	function(f) NP.UpdateThreat(f) end,
 }
@@ -1260,11 +1356,14 @@ local function OnPlateAdded(unit, isRecheck, fromEvent)
 	f.unit = unit
 	if UnitNameplateShowsWidgetsOnly(unit) or UnitIsGameObject(unit) then
 		f.unit = nil -- not one of our plates: nothing later should update it
+		f:UnregisterAllEvents()
 		f:Hide()
 		f.Castbar:SetUnit(nil)
 		ns.SetAuraUnit(f.Auras, nil)
 		ns.SetAuraUnit(f.BigCC, nil)
 		ns.SetAuraUnit(f.BigBuffs, nil)
+		ns.SetAuraUnit(f.FlagAura, nil)
+		ns.SetAuraUnit(f.ImpAura, nil)
 		return
 	end
 
@@ -1305,18 +1404,25 @@ local function OnPlateAdded(unit, isRecheck, fromEvent)
 	end
 	f:Show()
 
+	f.plateToken = (f.plateToken or 0) + 1
+	local token = f.plateToken
 	ApplyHitTest(f)
 	-- Blizzard sets its own hit area while the plate is being set up; ours goes on after it
 	if not f.friendly then
-		C_Timer.After(0, function() if f.unit == unit then ApplyHitTest(f) end end)
+		C_Timer.After(0, function() if f.unit == unit and f.plateToken == token then ApplyHitTest(f) end end)
 	end
 	-- a fresh totem's side and name often arrive a moment after its plate: check again
 	-- (skip for already-known player units whose side is known: players never morph into totems)
 	if not isRecheck and not (knownPlayer and sideKnown) then
 		for _, delay in ipairs(NP.RECHECK_AFTER) do
 			C_Timer.After(delay, function()
-				if f.unit ~= unit then return end
-				if not NP.RecheckSide(f) then NP.RecheckImportant(f) end
+				if f.unit ~= unit or f.plateToken ~= token then return end
+				if not NP.RecheckSide(f) then
+					NP.RecheckImportant(f)
+					UpdateRole(f)
+					UpdateSpecIcon(f)
+					UpdateArenaNumber(f)
+				end
 			end)
 		end
 	end
@@ -1430,7 +1536,7 @@ local MINION_TYPES = { pets = true, guardians = true, totems = true }
 -- Defaults: pets and totems on, guardians and trivial units off.
 function NP.WriteUnitTypes()
 	local ut = ns.db.nameplates.unitTypes
-	ns:RunOOC(function()
+	ns:RunOOC("npUnitTypes", function()
 		SetCV("nameplateShowEnemyMinions", ut.pets or ut.guardians or ut.totems)
 		for key, cvar in pairs(NP.UNIT_TYPE_CVARS) do SetCV(cvar, ut[key]) end
 	end)
@@ -1532,7 +1638,7 @@ function NP.ApplySimplified(cfg)
 end
 
 function NP:ApplyCVars()
-	ns:RunOOC(function()
+	ns:RunOOC("npCVars", function()
 		local cfg = ns.db.nameplates
 		local bh = cfg.stacking.boxHeight
 		C_NamePlate.SetNamePlateSize(cfg.width + 10, (bh and bh > 0) and bh or (cfg.height + cfg.castHeight + 24))
@@ -1571,6 +1677,8 @@ function NP:Init()
 	driver:RegisterEvent("GROUP_ROSTER_UPDATE")
 	driver:RegisterEvent("ARENA_OPPONENT_UPDATE")
 	driver:RegisterEvent("ARENA_PREP_OPPONENT_SPECIALIZATIONS")
+	driver:RegisterEvent("PVP_MATCH_STATE_CHANGED")
+	driver:RegisterEvent("PLAYER_ENTERING_WORLD")
 	driver:RegisterEvent("UPDATE_BATTLEFIELD_SCORE")
 	driver:RegisterEvent("RAID_TARGET_UPDATE")
 	driver:RegisterEvent("QUEST_LOG_UPDATE")
@@ -1603,7 +1711,11 @@ function NP:Init()
 			if ns.db.nameplates.questIcon then NP.UpdateQuestIcons() end
 		else
 			for _, plate in ipairs(C_NamePlate.GetNamePlates()) do
-				if plate.SUIFrame and plate.SUIFrame.unit then UpdateRole(plate.SUIFrame); UpdateSpecIcon(plate.SUIFrame) end
+				if plate.SUIFrame and plate.SUIFrame.unit then
+					UpdateRole(plate.SUIFrame)
+					UpdateSpecIcon(plate.SUIFrame)
+					UpdateArenaNumber(plate.SUIFrame)
+				end
 			end
 		end
 	end))

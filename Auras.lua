@@ -491,7 +491,15 @@ end
 
 function ns.SetAuraGroupEnabled(container, index, enabled)
 	local key = container and container.SUIGroupKeys[index]
-	if key then container:SetAuraGroupEnabled(key, enabled and true or false) end
+	if not key then return end
+	local want = enabled and true or false
+	container.SUIEnabled = container.SUIEnabled or {}
+	local changed = (container.SUIEnabled[index] ~= want)
+	container.SUIEnabled[index] = want
+	container:SetAuraGroupEnabled(key, want)
+	if changed and container.GetUnit and container:GetUnit() and container.UpdateAllAuras then
+		container:UpdateAllAuras()
+	end
 end
 
 -- Re-applies glow settings (and size) to every icon a container has made so far.
@@ -611,7 +619,7 @@ function ns.CreateDispelTint(parent, healthBar, width, height, alpha, includeHel
 		groups[2] = { filter = "HELPFUL|RAID_PLAYER_DISPELLABLE", max = 1 }
 	end
 	local opts = {
-		tintOnly = true, tintAlpha = alpha or 0.55, includeHelpful = includeHelpful,
+		tintOnly = true, tintAlpha = alpha or 0.55, initAlpha = alpha or 0.55, includeHelpful = includeHelpful,
 		outlineWidth = width, outlineHeight = height,
 		size = height, spacing = 0, anchor = "TOPLEFT", growthX = "RIGHT", growthY = "DOWN",
 		maxWidth = width + 1,

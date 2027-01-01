@@ -191,7 +191,7 @@ function AB.StyleCooldownNumbers(b)
 	local cfg = ns.db.actionBars
 	if cd.SetCountdownFont then
 		local w = b:GetWidth()
-		if type(w) ~= "number" or w <= 0 then w = 36 end
+		if issecret(w) or type(w) ~= "number" or w <= 0 then w = 36 end
 		cd:SetCountdownFont(ns.GetCountdownFont(math.max(8, w * 0.4 * (cfg.cooldownScale or 1))))
 	end
 	if cd.SetHideCountdownNumbers then cd:SetHideCountdownNumbers(not cfg.cooldownNumbers) end
@@ -222,12 +222,16 @@ end
 -- Mouseover fade. SetAlpha is allowed on secure frames in combat, so this works everywhere.
 ---------------------------------------------------------------------------
 local function BarHovered(bar)
-	if bar:IsMouseOver() then return true end
+	local over = bar:IsMouseOver()
+	if not issecret(over) and over then return true end
 	-- keep the bar up while one of its flyouts is open or something is being dragged onto it
 	local flyout = _G.SpellFlyout
-	if flyout and flyout:IsShown() then
-		local parent = flyout:GetParent()
-		if parent and parent.bar == bar then return true end
+	if flyout then
+		local shown = flyout:IsShown()
+		if not issecret(shown) and shown then
+			local parent = flyout:GetParent()
+			if parent and parent.bar == bar then return true end
+		end
 	end
 	if GetCursorInfo() then return true end
 	return false
@@ -321,7 +325,8 @@ local function UpdateFade()
 					alpha = (b and b.fadeAlpha ~= nil) and b.fadeAlpha or (cfg.fadeAlpha or 0)
 				end
 			end
-			if bar:GetAlpha() ~= alpha then bar:SetAlpha(alpha) end
+			local curA = bar:GetAlpha()
+			if issecret(curA) or curA ~= alpha then bar:SetAlpha(alpha) end
 		end
 	end
 end
@@ -391,15 +396,21 @@ function AB:Init()
 	for _, def in ipairs(AB.BARS) do
 		local bar = not def[3] and GetBar(def[1])
 		if bar and bar.UpdateGridLayout then
-			hooksecurefunc(bar, "UpdateGridLayout", function(self) AB.SkinBar(self) end)
+			hooksecurefunc(bar, "UpdateGridLayout", function(self)
+				if InCombatLockdown() then
+					ns:RunOOC("abSkin:" .. tostring(def[1]), function() pcall(AB.SkinBar, self) end)
+				else
+					pcall(AB.SkinBar, self)
+				end
+			end)
 		end
 		if bar and bar.UpdateEndCaps then
-			hooksecurefunc(bar, "UpdateEndCaps", StripBarArt)
+			hooksecurefunc(bar, "UpdateEndCaps", function(self) pcall(StripBarArt, self) end)
 		end
 	end
 	if type(ActionButton_UpdateCooldownNumberHidden) == "function" then
 		hooksecurefunc("ActionButton_UpdateCooldownNumberHidden", function(b)
-			if skinned[b] then AB.StyleCooldownNumbers(b) end
+			if skinned[b] then pcall(AB.StyleCooldownNumbers, b) end
 		end)
 	end
 	if type(ActionButton_UpdateRangeIndicator) == "function" then

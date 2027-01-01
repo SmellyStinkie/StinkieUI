@@ -286,6 +286,7 @@ function Side:Unbind(row)
 end
 
 function Side:UpdateRowHealth(row, immediate)
+	if row.preview or BG.testMode then return end
 	local unit = row.unit
 	if not unit then return end
 	local c = self:cfg()
@@ -397,7 +398,7 @@ function Side:ApplyRange(row)
 		row:SetAlpha(inRange and 1 or c.oorAlpha)
 	else
 		local inRange = UnitInRange(row.unit)
-		if inRange == nil then
+		if not issecret(inRange) and inRange == nil then
 			row:SetAlpha(1)
 		else
 			row:SetAlphaFromBoolean(inRange, 1, c.oorAlpha)
@@ -466,18 +467,22 @@ function Side:UpdateTargetHighlight()
 	end
 end
 
+local carrierFound = {}
 function Side:UpdateCarriers()
-	local found = {}
+	wipe(carrierFound)
+	local found = carrierFound
 	if self.enemy then
+		local myTeam = self.team and (1 - self.team) or nil -- 0 = Horde, 1 = Alliance
+		local myHorde
+		if myTeam ~= nil then myHorde = (myTeam == 0) else myHorde = (UnitFactionGroup("player") == "Horde") end
 		for i = 1, 5 do
 			local u = "arena" .. i
 			if UnitExists(u) then
 				local row = self:FindRowLoose(u)
 				if row then
 					-- the enemy is carrying our team's flag
-					local mine = UnitFactionGroup("player")
 					found[row] = ClassificationStyle(u)
-						or ns.CARRIER_STYLE[mine == "Horde" and "FlagCarrierHorde" or "FlagCarrierAlliance"]
+						or ns.CARRIER_STYLE[myHorde and "FlagCarrierHorde" or "FlagCarrierAlliance"]
 				end
 			end
 		end
@@ -859,7 +864,8 @@ end
 
 -- Assigns roster entries to rows. Changes secure attributes, so out of combat only.
 function Side:ApplyRoster()
-	ns:RunOOC(function()
+	ns:RunOOC("bgRoster_" .. tostring(self.key), function()
+		if BG.testMode then return end
 		local c = self:cfg()
 		wipe(self.rowByName)
 		local maxRows = math.min(c.maxRows, MAX_ROWS)
@@ -1145,14 +1151,14 @@ function BG.SpecIconForUnit(unit)
 end
 
 function BG.RoleForUnit(unit)
-	if not BG.active then return nil end
+	if not BG.active or issecret(unit) then return nil end
+	local isEnemy = UnitIsEnemy("player", unit)
+	local filterSide = readable(isEnemy)
 	for _, side in ipairs(BG.sides) do
-		local row = side.rowByUnit[unit]
-		if not row then
-			local name = UnitName(unit)
-			if readable(name) then row = side.rowByName[name] end
+		if not filterSide or (side.enemy and true or false) == (isEnemy and true or false) then
+			local row = side.rowByUnit[unit] or side:FindRowLoose(unit)
+			if row and row.entry and row.entry.role then return row.entry.role end
 		end
-		if row and row.entry and row.entry.role then return row.entry.role end
 	end
 	return nil
 end
@@ -1232,8 +1238,9 @@ function BG:Init()
 		elseif event == "PLAYER_REGEN_ENABLED" or event == "GROUP_ROSTER_UPDATE" or event == "PLAYER_ROLES_ASSIGNED" then
 			EachSide(function(side) side:ApplyRoster() end)
 		elseif event == "NAME_PLATE_UNIT_ADDED" then
-			if E then E:TryBind(unit) end
+			if E and not issecret(unit) then E:TryBind(unit) end
 		elseif event == "NAME_PLATE_UNIT_REMOVED" then
+			if issecret(unit) then return end
 			local row = E and E.rowByUnit[unit]
 			if row then
 				E:Unbind(row)
@@ -1254,6 +1261,7 @@ function BG:Init()
 				E:UpdateCarriers()
 			end
 		elseif event == "UNIT_IN_RANGE_UPDATE" or event == "UNIT_DISTANCE_CHECK_UPDATE" or event == "UNIT_FLAGS" then
+			if issecret(unit) then return end
 			-- the game's own range-change signal (what Blizzard's raid frames use): fade at once
 			-- (payloads are secret; ApplyRange asks the game again)
 			for i = 1, #BG.sides do
@@ -1267,12 +1275,14 @@ function BG:Init()
 		elseif event == "UNIT_CLASSIFICATION_CHANGED" then
 			for i = 1, #BG.sides do BG.sides[i]:UpdateCarriers() end
 		elseif event == "UNIT_POWER_FREQUENT" or event == "UNIT_MAXPOWER" or event == "UNIT_DISPLAYPOWER" then
+			if issecret(unit) then return end
 			for i = 1, #BG.sides do
 				local side = BG.sides[i]
 				local row = unit and side.rowByUnit[unit]
 				if row then side:UpdateRowPower(row) end
 			end
 		else
+			if issecret(unit) then return end
 			for i = 1, #BG.sides do
 				local side = BG.sides[i]
 				local row = unit and side.rowByUnit[unit]
@@ -1287,10 +1297,10 @@ function BG:Init()
 	local ticker = CreateFrame("Frame")
 	ticker:Hide()
 	BG.ticker = ticker
-	local rangeElapsed, elapsed, scoreElapsed = 0, 0, 0
+	local rangeElapsed, elapsed, carrierElapsed, scoreElapsed = 0, 0, 0, 0
 	ticker:SetScript("OnUpdate", ns.Timed("Battleground frames", function(_, dt)
 		if not BG.active then return end
-		rangeElapsed, elapsed, scoreElapsed = rangeElapsed + dt, elapsed + dt, scoreElapsed + dt
+		rangeElapsed, elapsed, carrierElapsed, scoreElapsed = rangeElapsed + dt, elapsed + dt, carrierElapsed + dt, scoreElapsed + dt
 		if scoreElapsed > 5 then
 			scoreElapsed = 0
 			RequestBattlefieldScoreData()
@@ -1308,10 +1318,13 @@ function BG:Init()
 		end
 		if elapsed < 0.25 then return end
 		elapsed = 0
+		local checkCarriers = carrierElapsed >= 1.0
+		if checkCarriers then carrierElapsed = 0 end
 		for si = 1, #BG.sides do
 			local side = BG.sides[si]
 			local showOOC = side:cfg().oocIcon
 			local rows = side.rows
+			local unbound = false
 			for ri = 1, #rows do
 				local row = rows[ri]
 				if row:IsShown() and row.unit then
@@ -1319,14 +1332,14 @@ function BG:Init()
 						local u = row.unit
 						if not u:match("^nameplate") then
 							-- target/focus/mouseover/arena may now point at someone else
-							if side:FindRowForUnit(u) ~= row then side:Unbind(row); side:ApplyRange(row) end
+							if side:FindRowForUnit(u) ~= row then side:Unbind(row); side:ApplyRange(row); unbound = true end
 						end
 					end
 					if showOOC and row.unit then side:UpdateRowOOC(row) end
 				end
 			end
-			side:UpdateCarriers()
-			side:UpdateTargetHighlight()
+			if checkCarriers then side:UpdateCarriers() end
+			if unbound then side:UpdateTargetHighlight() end
 		end
 	end))
 
@@ -1344,9 +1357,11 @@ end
 
 function BG:Refresh()
 	if #BG.sides == 0 then return end
-	EachSide(function(side)
-		side:Layout()
-		if BG.testMode then side:ShowPreview(true) else side:ApplyRoster() end
+	ns:RunOOC("bgRefresh", function()
+		EachSide(function(side)
+			side:Layout()
+			if BG.testMode then side:ShowPreview(true) else side:ApplyRoster() end
+		end)
 	end)
 end
 

@@ -75,8 +75,15 @@ local function SplitPower(f, showPower)
 end
 
 local UpdateStatus
+local function ApplyArenaName(f)
+	if cfg().arenaNumbers and f.Name and f.index then
+		f.Name:SetText(tostring(f.index))
+	end
+end
+
 local function PostUpdate(f)
 	if UpdateStatus then UpdateStatus(f) end
+	ApplyArenaName(f)
 	local show = ShouldShowPower(f)
 	SplitPower(f, show)
 	if show then UF.UpdatePower(f, true) end
@@ -88,17 +95,51 @@ end
 ---------------------------------------------------------------------------
 local function UpdateSpec(f)
 	local U = UnitFrameUtil
-	if not (U and U.UpdateArenaOpponentSpecDisplay) or f.preview then return end
+	if f.preview then return end
 	local c = cfg()
 	local exists = UnitExists(f.unit)
 	if issecret(exists) then exists = true end
-	local elements = {
-		specPortrait = c.specIcon and f.Spec.tex or nil,
-		roleIcon = c.healerIcon and f.Role or nil,
-		specNameText = (not exists) and f.Name or nil,
-		barTexture = (not exists) and f.Health:GetStatusBarTexture() or nil,
-	}
-	pcall(U.UpdateArenaOpponentSpecDisplay, elements, f.index, ROLE_MAP)
+	-- Always clear old healer role first so Solo Shuffle round swaps never carry a previous round's cross onto a Warrior/DPS.
+	if f.Role then f.Role:SetTexture(nil); f.Role:Hide() end
+	-- Prefer direct spec inspection when GetArenaOpponentSpec is readable.
+	local roleHandled, specHandled = false, false
+	local getArenaSpec = (C_PvP and C_PvP.GetArenaOpponentSpec) or _G.GetArenaOpponentSpec
+	if getArenaSpec and GetSpecializationInfoByID then
+		local okS, specID = pcall(getArenaSpec, f.index)
+		if okS and not issecret(specID) and type(specID) == "number" and specID > 0 then
+			local okI, _, _, _, icon, role = pcall(GetSpecializationInfoByID, specID)
+			if okI and not issecret(role) then
+				roleHandled = true
+				if c.healerIcon and f.Role and role == "HEALER" then
+					f.Role:SetTexture(ns.MEDIA.cross)
+					f.Role:Show()
+				end
+				if c.specIcon and f.Spec and f.Spec.tex and not issecret(icon) and icon then
+					f.Spec.tex:SetTexture(icon)
+					ns.ZoomIcon(f.Spec.tex)
+					specHandled = true
+				end
+			end
+		end
+	end
+	if U and U.UpdateArenaOpponentSpecDisplay then
+		-- When falling back to Blizzard's spec delegate, keep f.Role shown (ROLE_MAP uses BLANK for non-healers)
+		-- because UpdateArenaOpponentSpecDisplay sets textures without necessarily calling :Show().
+		if not roleHandled and c.healerIcon and f.Role then f.Role:Show() end
+		local elements = {
+			specPortrait = (not specHandled and c.specIcon) and f.Spec.tex or nil,
+			roleIcon = (not roleHandled and c.healerIcon) and f.Role or nil,
+			specNameText = (not exists and not c.arenaNumbers) and f.Name or nil,
+			barTexture = (not exists) and f.Health:GetStatusBarTexture() or nil,
+		}
+		pcall(U.UpdateArenaOpponentSpecDisplay, elements, f.index, ROLE_MAP)
+	end
+	ApplyArenaName(f)
+	-- Hard class sanity check on fallback path: non-healing classes (Warrior, Mage, Rogue, etc.) never keep a healer cross.
+	if not roleHandled and exists and f.Role and ns.CanHeal and not ns.CanHeal(f.unit) then
+		f.Role:SetTexture(nil)
+		f.Role:Hide()
+	end
 	if not exists then
 		-- before gates open: full bar in the spec's class color, spec name as the name
 		f.Health:SetMinMaxValues(0, 1)
@@ -203,18 +244,22 @@ local function PinTo(frame, fn)
 	if not anchorFns[frame] then
 		hooksecurefunc(frame, "SetPoint", function(self)
 			if anchorGuard[self] then return end
+			if InCombatLockdown() and self.IsProtected and self:IsProtected() then return end
 			local pin = anchorFns[self]
 			if pin then
 				anchorGuard[self] = true
-				pin(self)
+				local ok, err = pcall(pin, self)
 				anchorGuard[self] = nil
+				if not ok then ns.Error(err) end
 			end
 		end)
 	end
 	anchorFns[frame] = fn
+	if InCombatLockdown() and frame.IsProtected and frame:IsProtected() then return end
 	anchorGuard[frame] = true
-	fn(frame)
+	local ok, err = pcall(fn, frame)
 	anchorGuard[frame] = nil
+	if not ok then ns.Error(err) end
 end
 
 function A:HookDRMixin()
@@ -234,7 +279,7 @@ function A:AttachBlizzard()
 	local caf = _G.CompactArenaFrame
 	if not (caf and caf.memberUnitFrames) then return end
 	if InCombatLockdown() then
-		ns:RunOOC(function() A:AttachBlizzard() end)
+		ns:RunOOC("arenaAttach", function() A:AttachBlizzard() end)
 		return
 	end
 	A.attached = true
@@ -314,6 +359,8 @@ end
 
 local function OnEventExtra(f, event)
 	if event == "UNIT_HEALTH" or event == "UNIT_FLAGS" or event == "UNIT_CONNECTION" or event == "UNIT_AURA" then UpdateStatus(f) end
+	if event == "UNIT_NAME_UPDATE" then ApplyArenaName(f) end
+	if event == "UNIT_LEVEL" and not cfg().nameAbove then UF.PlaceNameTopLeft(f) end
 	if event == "ARENA_OPPONENT_UPDATE" or event == "ARENA_PREP_OPPONENT_SPECIALIZATIONS" then
 		UpdateSpec(f)
 		-- a new opponent in this slot (next game / next Solo Shuffle round): refresh the name too
@@ -324,7 +371,7 @@ end
 -- Wipes what the last game left on a frame, so old names never carry over.
 local function ClearFrame(f)
 	if f.preview then return end
-	f.Name:SetText("")
+	f.Name:SetText(cfg().arenaNumbers and tostring(f.index or "") or "")
 	f.HealthText:SetText("")
 	f.Health:SetMinMaxValues(0, 1)
 	f.Health:SetValue(1)
@@ -337,6 +384,8 @@ local function ClearFrame(f)
 	if f.Status then f.Status:Hide() end
 	if f.Highlight then f.Highlight:SetAlpha(0) end
 	if f.OOCIcon then f.OOCIcon:Hide() end
+	if f.Role then f.Role:SetTexture(nil); f.Role:Hide() end
+	if f.Spec and f.Spec.tex then f.Spec.tex:SetTexture(nil) end
 end
 
 local function CreateHighlight(f)
@@ -465,6 +514,7 @@ local function LayoutArenaFrame(f)
 	f.Spec:ClearAllPoints()
 	f.Spec:SetPoint("TOPRIGHT", f, "TOPLEFT", -gap, 0)
 	ns.IconBorder(f.Spec)
+	ApplyArenaName(f)
 
 	-- Blizzard forces the icon to 12x12, so size comes from scaling its holder
 	local rs = c.healerSize or 14
@@ -517,23 +567,48 @@ local function LayoutArenaFrame(f)
 	if f.blizzTray then A.LayoutDR(f.blizzTray) end
 
 	if f.Castbar then
-		local pos = c.castbar.position or "BELOW"
+		local cb = c.castbar
+		local pos = cb.position or "BELOW"
+		local cbW = cb.width or 140
+		local cbH = cb.height or 12
+		local cbGap = cb.gap or 4
+		local ox, oy = cb.offsetX or 0, cb.offsetY or 0
 		f.Castbar:ClearAllPoints()
 		if pos == "OVERLAY" then
 			f.Castbar:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 0, 0)
 			f.Castbar:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", 0, 0)
 			f.Castbar:SetFrameLevel(f.TextLayer:GetFrameLevel() + 2)
+		elseif pos == "LEFT" then
+			local anchor = c.specIcon and f.Spec or f
+			f.Castbar:SetWidth(cbW)
+			f.Castbar:SetPoint("RIGHT", anchor, "LEFT", -cbGap + ox, oy)
+			f.Castbar:SetFrameLevel(f:GetFrameLevel() + 2)
+		elseif pos == "RIGHT" then
+			local anchor = c.trinket and f.Trinket or f
+			f.Castbar:SetWidth(cbW)
+			f.Castbar:SetPoint("LEFT", anchor, "RIGHT", cbGap + ox, oy)
+			f.Castbar:SetFrameLevel(f:GetFrameLevel() + 2)
+		elseif pos == "DETACHED" and A.castbarHolder then
+			local cbSp = cb.spacing or 6
+			local cbStep = cbH + cbSp
+			f.Castbar:SetWidth(cbW)
+			if c.growth == "UP" then
+				f.Castbar:SetPoint("BOTTOMLEFT", A.castbarHolder, "BOTTOMLEFT", 0, (f.index - 1) * cbStep)
+			else
+				f.Castbar:SetPoint("TOPLEFT", A.castbarHolder, "TOPLEFT", 0, -(f.index - 1) * cbStep)
+			end
+			f.Castbar:SetFrameLevel(A.castbarHolder:GetFrameLevel() + 2)
 		else
 			f.Castbar:SetPoint("TOPLEFT", f, "BOTTOMLEFT", 0, -px * 2)
 			f.Castbar:SetPoint("TOPRIGHT", f, "BOTTOMRIGHT", 0, -px * 2)
-			if c.castbar.reserveSpace == false then
+			if cb.reserveSpace == false then
 				f.Castbar:SetFrameLevel(f.TextLayer:GetFrameLevel() + 2)
 			else
 				f.Castbar:SetFrameLevel(f:GetFrameLevel() + 1)
 			end
 		end
-		f.Castbar:SetHeight(c.castbar.height)
-		f.Castbar:ApplyConfig({ height = c.castbar.height, showText = true, showTime = true, textStyle = c.castbar.textStyle })
+		f.Castbar:SetHeight(cbH)
+		f.Castbar:ApplyConfig({ height = cbH, showText = true, showTime = true, textStyle = cb.textStyle })
 	end
 end
 
@@ -541,7 +616,7 @@ end
 -- Visibility: shown for every opponent slot during an arena match (stay visible while
 -- an enemy is stealthed, dimmed), hidden elsewhere. Only changed out of combat.
 ---------------------------------------------------------------------------
-function A:UpdateVisibility()
+function A:UpdateVisibility(clearFirst)
 	if A.testMode then return end
 	local _, instanceType = IsInInstance()
 	local n = 0
@@ -549,8 +624,15 @@ function A:UpdateVisibility()
 		n = math.max(GetNumArenaOpponentSpecs and GetNumArenaOpponentSpecs() or 0, GetNumArenaOpponents and GetNumArenaOpponents() or 0)
 		n = math.min(n, MAX)
 	end
-	ns:RunOOC(function()
+	if clearFirst then A.pendingClear = true end
+	ns:RunOOC("arenaVis", function()
+		local doClear = A.pendingClear
+		A.pendingClear = nil
 		for i, f in ipairs(A.frames) do
+			if doClear then
+				ClearFrame(f)
+				if f.Castbar and not f.Castbar.preview then f.Castbar:Hide() end
+			end
 			if i <= n then
 				if not f:IsShown() then f:Show() end
 				UpdateSpec(f)
@@ -573,6 +655,7 @@ local previewData = {
 	{ name = "Hunkie", class = "HUNTER", icon = [[Interface\Icons\ClassIcon_Hunter]], hp = 0.31, dots = 2, healer = false, status = "FEIGN" },
 }
 local previewDR = { [[Interface\Icons\Ability_Rogue_KidneyShot]], [[Interface\Icons\Spell_Shadow_Possession]], [[Interface\Icons\Spell_Nature_Polymorph]] }
+local previewCasts = { "Fear", "Flash Heal", "Polymorph" }
 
 local function ShowPreview(f, on)
 	local d = previewData[f.index]
@@ -607,14 +690,14 @@ local function ShowPreview(f, on)
 		UpdateStatus(f)
 		UpdateDots(f)
 		if f.OOCIcon then UF.UpdateOOC(f) end
-		if f.Castbar then f.Castbar:ForceUpdate() end
+		if f.Castbar then f.Castbar.preview = nil; f.Castbar:ForceUpdate() end
 		return
 	end
 	f.Health:SetMinMaxValues(0, 1)
 	f.Health:SetValue(d.hp)
 	local col = C_ClassColor.GetClassColor(d.class)
 	f.Health:SetStatusBarColor(col:GetRGB())
-	f.Name:SetText(d.name)
+	f.Name:SetText(cfg().arenaNumbers and tostring(f.index) or d.name)
 	UF.PreviewLevel(f)
 	f.HealthText:SetText(math.floor(d.hp * 100) .. "%")
 	f.Spec.tex:SetTexture(d.icon)
@@ -634,12 +717,16 @@ local function ShowPreview(f, on)
 	end
 	if f.Castbar then
 		f.Castbar.preview = on and true or nil
-		if on and f.index == 3 then
+		local pos = cfg().castbar.position or "BELOW"
+		local showSample = on and (f.index == 3 or pos == "LEFT" or pos == "RIGHT" or pos == "DETACHED")
+		if showSample then
 			f.Castbar:SetMinMaxValues(0, 1)
-			f.Castbar:SetValue(0.6)
-			f.Castbar.Text:SetText("Polymorph")
+			f.Castbar:SetValue(0.35 + f.index * 0.15)
+			f.Castbar.Text:SetText(previewCasts[f.index] or "Polymorph")
 			f.Castbar:GetStatusBarTexture():SetVertexColor(unpack(ns.db.colors.castInterruptible))
 			f.Castbar:Show()
+		elseif on then
+			f.Castbar:Hide()
 		end
 	end
 end
@@ -684,11 +771,20 @@ function A:Init()
 	ns:RegisterMover("arena", holder, "Arena",
 		function() return ns.db.arena.point end,
 		function(p) ns.db.arena.point = p end)
+	local cbHolder = CreateFrame("Frame", "StinkieUI_ArenaCastbarHolder", UIParent)
+	A.castbarHolder = cbHolder
+	ns:RegisterMover("arenaCastbars", cbHolder, "Arena Castbars",
+		function() return ns.db.arena.castbar.point end,
+		function(p) ns.db.arena.castbar.point = p end)
 	for i = 1, MAX do
 		A.frames[i] = CreateArenaFrame(i, holder)
 	end
 
-	ns:RunOOC(function()
+	ns:RunOOC("arenaInitCVars", function()
+		if ns.Modules and ns.Modules.Remember then
+			ns.Modules.Remember("arena", "spellDiminishPVPEnemiesEnabled")
+			ns.Modules.Remember("arena", "spellDiminishPVPOnlyTriggerableByMe")
+		end
 		if c.dr then SetCVar("spellDiminishPVPEnemiesEnabled", "1") end
 		SetCVar("spellDiminishPVPOnlyTriggerableByMe", c.drOnlyMine and "1" or "0")
 	end)
@@ -707,11 +803,9 @@ function A:Init()
 		driver:RegisterEvent(e)
 	end
 	driver:SetScript("OnEvent", function(_, event)
-		if event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" or event == "ARENA_PREP_OPPONENT_SPECIALIZATIONS" then
-			for _, f in ipairs(A.frames) do ClearFrame(f) end
-		end
+		local clear = (event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" or event == "ARENA_PREP_OPPONENT_SPECIALIZATIONS")
 		A:AttachBlizzard()
-		A:UpdateVisibility()
+		A:UpdateVisibility(clear)
 	end)
 	-- Target-dot / highlight events only listen while arena frames are active (0 UNIT_TARGET spam outside arenas).
 	local targetEv = CreateFrame("Frame")
@@ -778,18 +872,37 @@ function A:Refresh()
 	holder:SetScale(ns.db.scale)
 	holder:SetSize(c.width, math.max(1, MAX * step - c.spacing))
 	ns:ApplyPoint(holder, c.point)
-	for i, f in ipairs(A.frames) do
-		LayoutArenaFrame(f)
-		f:ClearAllPoints()
-		if c.growth == "UP" then
-			f:SetPoint("BOTTOMLEFT", holder, "BOTTOMLEFT", 0, (i - 1) * step + castH)
-		else
-			f:SetPoint("TOPLEFT", holder, "TOPLEFT", 0, -(i - 1) * step)
-		end
-		if f.preview then ShowPreview(f, true) else UF.SafeUpdateAll(f) end
-		f:SetAttribute("*type2", RIGHT_CLICK[c.rightClick or "focus"])
+	if A.castbarHolder then
+		local cb = c.castbar
+		local cbW = cb.width or 140
+		local cbH = cb.height or 12
+		local cbSp = cb.spacing or 6
+		local cbStep = cbH + cbSp
+		A.castbarHolder:SetScale(ns.db.scale)
+		A.castbarHolder:SetSize(cbW, math.max(cbH, MAX * cbStep - cbSp))
+		ns:ApplyPoint(A.castbarHolder, cb.point or { "CENTER", 0, 140 })
+		A.castbarHolder.SUIActive = (cb.enabled and (cb.position or "BELOW") == "DETACHED") and true or false
 	end
-	SetCVar("spellDiminishPVPOnlyTriggerableByMe", c.drOnlyMine and "1" or "0")
+	ns:RunOOC("arenaRefresh", function()
+		local rc = cfg()
+		for i, f in ipairs(A.frames) do
+			LayoutArenaFrame(f)
+			f:ClearAllPoints()
+			if rc.growth == "UP" then
+				f:SetPoint("BOTTOMLEFT", holder, "BOTTOMLEFT", 0, (i - 1) * step + castH)
+			else
+				f:SetPoint("TOPLEFT", holder, "TOPLEFT", 0, -(i - 1) * step)
+			end
+			f:SetAttribute("*type2", RIGHT_CLICK[rc.rightClick or "focus"])
+			if f.preview then
+				ShowPreview(f, true)
+			else
+				UpdateSpec(f)
+				UF.SafeUpdateAll(f)
+			end
+		end
+		SetCVar("spellDiminishPVPOnlyTriggerableByMe", rc.drOnlyMine and "1" or "0")
+	end)
 end
 
 ns:RegisterModule("Arena", A)

@@ -99,7 +99,7 @@ function UF.SyncPowerBar(f)
 		-- Frame can't shrink until combat ends; stretch health bar to avoid an empty gap underneath.
 		f.Health:SetHeight(f:GetHeight())
 	end
-	ns:RunOOC(function()
+	ns:RunOOC("ufPower_" .. tostring(f.unit), function()
 		local c = ns.db.units and ns.db.units.player
 		if not c then return end
 		local show = UF.ShouldShowPower(f, c)
@@ -150,7 +150,7 @@ function UF.UpdateDruidMana(f, immediate)
 		return
 	end
 	local max = UnitPowerMax("player", manaType)
-	if not ns.IsUsable(max) or not max or max <= 0 then
+	if ns.IsUsable(max) and (not max or max <= 0) then
 		dm:Hide()
 		return
 	end
@@ -641,9 +641,14 @@ function UF.UpdateAll(f)
 	UF.UpdateOOC(f)
 	UF.UpdatePortrait(f)
 	if f.PostUpdate then f:PostUpdate() end
-	if f.Auras then ns.SetAuraUnit(f.Auras, f.unit) end
-	if f.CCIcon then ns.SetAuraUnit(f.CCIcon, f.unit) end
-	if f.Buffs then ns.SetAuraUnit(f.Buffs, f.unit) end
+	local uc = ns.db and ns.db.units and ns.db.units[f.unit]
+	if uc then
+		local a = uc.auras
+		local on = (not a) or a.enabled ~= false
+		if f.Auras then ns.SetAuraUnit(f.Auras, (on and (not a or a.showSmall ~= false)) and f.unit or nil) end
+		if f.CCIcon then ns.SetAuraUnit(f.CCIcon, (on and (not a or a.ccIcon ~= false)) and f.unit or nil) end
+		if f.Buffs then ns.SetAuraUnit(f.Buffs, (on and a and a.buffs) and f.unit or nil) end
+	end
 	UF.UpdateDispel(f)
 	if f.Castbar and f.Castbar.unit then f.Castbar:ForceUpdate() end
 end

@@ -8,6 +8,7 @@ local _, ns = ...
 
 local B = {}
 ns.Buffs = B
+local issecret = ns.issecret
 
 local function cfg() return ns.db.buffs end
 
@@ -30,7 +31,8 @@ local function SkinButton(button, debuff)
 	if not (icon and icon.SetTexCoord) then return end -- private aura anchors have no texture
 	local c = cfg()
 	local on = c.enabled and c.skin
-	local isEnchant = (button.TempEnchantBorder and button.TempEnchantBorder:IsShown()) and true or false
+	local teShown = button.TempEnchantBorder and button.TempEnchantBorder:IsShown()
+	local isEnchant = (not issecret(teShown) and teShown) and true or false
 	local st = buttonState[button]
 	if st and st.ver == skinVersion and st.enchant == isEnchant then return end
 	if not st then st = {}; buttonState[button] = st end
@@ -111,7 +113,11 @@ local function SetFrameAlpha(frame, alpha)
 end
 
 local function MouseOver(frame)
-	return frame and frame:IsVisible() and frame:IsMouseOver(8, -8, -8, 8)
+	if not frame then return false end
+	local vis = frame:IsVisible()
+	if issecret(vis) or not vis then return false end
+	local over = frame:IsMouseOver(8, -8, -8, 8)
+	return (not issecret(over) and over) and true or false
 end
 
 function B.UpdateVisibility()

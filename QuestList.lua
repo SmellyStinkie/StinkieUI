@@ -795,7 +795,8 @@ function QL.PlaceItems()
 			b:SetAttribute("item", "item:" .. item.id)
 			b.logIndex = quest.index
 			b.icon:SetTexture(item.texture)
-			b.count:SetText(item.charges and item.charges > 1 and item.charges or "")
+			local ch = item.charges
+			b.count:SetText((not ns.issecret(ch) and type(ch) == "number" and ch > 1) and ch or "")
 			b:ClearAllPoints()
 			-- same scale as the list, so its screen position works as an offset from UIParent's corner
 			b:SetPoint("TOPRIGHT", UIParent, "BOTTOMLEFT", list:GetRight() or 0, row:GetTop() or 0)

@@ -1843,7 +1843,7 @@ function TP.GetCooldown(spellID)
 	elseif GetSpellCooldown then
 		start, dur, enabled = GetSpellCooldown(spellID)
 	end
-	if issecret(start) or issecret(dur) or not start or not dur then return 0, 0, 0 end
+	if issecret(start) or issecret(dur) or issecret(enabled) or not start or not dur then return 0, 0, 0 end
 	if enabled == false or enabled == 0 or start == 0 or dur <= 1.5 then return 0, 0, 0 end
 	local rem = (start + dur) - GetTime()
 	if rem <= 0 then return 0, 0, 0 end
@@ -1876,8 +1876,10 @@ local function BuildTeleportFrame()
 	f:RegisterForDrag("LeftButton")
 	f:SetScript("OnDragStart", function(self) if not InCombatLockdown() then self:StartMoving() end end)
 	f:SetScript("OnDragStop", function(self)
-		self:StopMovingOrSizing()
-		if not InCombatLockdown() then tpcfg().point = ns.CalculatePoint(self) end
+		if not InCombatLockdown() then
+			self:StopMovingOrSizing()
+			tpcfg().point = ns.CalculatePoint(self)
+		end
 	end)
 	local bg = f:CreateTexture(nil, "BACKGROUND")
 	bg:SetAllPoints()
@@ -2020,6 +2022,7 @@ function TP.Show(spellID, dungeonName, mapID, isTest)
 		f.btn.dungeon:SetText(dLabel)
 		f.title:SetText(isTest and "M+ TELEPORT (PREVIEW)" or "M+ TELEPORT")
 		ns:ApplyPoint(f, tpcfg().point)
+		f:SetAlpha(1)
 		f:Show()
 		if f.Raise then f:Raise() end
 		SyncTPActiveEvents(true)
@@ -2043,11 +2046,17 @@ function TP.Hide(reason)
 		TP.lastCDNoticeKey = nil
 	end
 	if reason then TP.lastHideReason = reason end
-	TP.spellID, TP.mapID, TP.isTest, TP.sawInGroup = nil, nil, nil, nil
 	SyncTPActiveEvents(false)
+	if InCombatLockdown() and TP.frame and TP.frame:IsShown() then
+		TP.frame:SetAlpha(0)
+	end
 	-- Same OOC key as TP.Show so a hide during combat cancels any queued show
 	ns:RunOOC("mplusTeleport", function()
-		if TP.frame then TP.frame:Hide() end
+		TP.spellID, TP.mapID, TP.isTest, TP.sawInGroup = nil, nil, nil, nil
+		if TP.frame then
+			TP.frame:SetAlpha(1)
+			TP.frame:Hide()
+		end
 	end)
 end
 
@@ -2745,10 +2754,14 @@ local function SpecRuleTable(mode, create)
 	return st.bySpec[mode]
 end
 
--- Gets per-spec rule for mode ("pvp"|"dungeon"):
+-- Gets per-spec rule for mode ("pvp"|"dungeon"|"raid"):
 -- nil / "check" | { mode = "off" } | { mode = "wrong_spec" } | { mode = "loadout", configID, loadoutName }
+local function ValidLoadoutMode(mode)
+	return mode == "pvp" or mode == "dungeon" or mode == "raid"
+end
+
 function REM.GetSpecRule(mode, specID)
-	if not (specID and (mode == "pvp" or mode == "dungeon")) then return nil end
+	if not (specID and ValidLoadoutMode(mode)) then return nil end
 	local by = SpecRuleTable(mode, false)
 	if by and by[specID] then return by[specID] end
 	-- Backward compat with single-entry saved expected loadout
@@ -2776,12 +2789,16 @@ function REM.GetSpecRuleValue(mode, specID)
 end
 
 function REM.SetSpecRule(mode, specID, value)
-	if not (specID and (mode == "pvp" or mode == "dungeon")) then return nil end
+	if not (specID and ValidLoadoutMode(mode)) then return nil end
 	local st = LoadoutStore(true)
 	if not st then return nil end
-	-- Once per-spec rules are edited, migrate away from legacy single-entry storage
-	st[mode] = nil
 	local by = SpecRuleTable(mode, true)
+	-- Preserve any legacy single-entry rule on its original spec before clearing legacy slot
+	local legacy = st[mode]
+	if legacy and legacy.specID and not by[legacy.specID] then
+		by[legacy.specID] = { mode = "loadout", configID = legacy.configID, loadoutName = legacy.loadoutName }
+	end
+	st[mode] = nil
 	if not value or value == "" or value == "check" then
 		by[specID] = nil
 	elseif value == "off" then
@@ -2836,11 +2853,16 @@ end
 
 function REM.GetExpectedLoadout(mode)
 	local st = LoadoutStore(false)
-	return st and st[mode] or nil
+	if not st then return nil end
+	local specID = REM.CurrentSpecAndLoadout()
+	if specID and st.bySpec and st.bySpec[mode] and st.bySpec[mode][specID] then
+		return st.bySpec[mode][specID]
+	end
+	return st[mode] or nil
 end
 
 function REM.SetExpectedLoadout(mode)
-	if mode ~= "pvp" and mode ~= "dungeon" then return nil end
+	if not ValidLoadoutMode(mode) then return nil end
 	local specID, specName, specIcon, configID, loadoutName = REM.CurrentSpecAndLoadout()
 	if not specID then return nil end
 	local st = LoadoutStore(true)
@@ -2876,29 +2898,111 @@ function REM.IsRatedPvP()
 	return false
 end
 
+local function ReadInstanceKey()
+	local instName, kind, instID
+	if GetInstanceInfo then
+		local n, t, _, _, _, _, _, id = GetInstanceInfo()
+		instName, kind, instID = n, t, id
+	end
+	if not kind and IsInInstance then kind = select(2, IsInInstance()) end
+	if issecret(instName) then instName = nil end
+	if issecret(instID) then instID = nil end
+	local instKey = tostring(instID or instName or kind or "")
+	return instName, kind, instKey
+end
+
+-- Tracks auto-dismiss transitions across PvP/Shuffle rounds, M+ start, and Raid first pull.
+function REM.TrackLoadoutAutoDismiss(event)
+	local _, kind, instKey = ReadInstanceKey()
+
+	if event == "PLAYER_ENTERING_WORLD" then
+		REM.pvpGatesOpened = false
+		REM.pvpSawPrep = false
+		REM.mplusStarted = nil
+		if kind ~= "raid" or REM.raidPulledInst ~= instKey then
+			REM.raidPulledInst = nil
+			REM.raidPulledSpec = nil
+		end
+	end
+
+	if kind ~= "arena" and kind ~= "pvp" then
+		REM.pvpGatesOpened = false
+		REM.pvpSawPrep = false
+	else
+		local state = C_PvP and C_PvP.GetActiveMatchState and C_PvP.GetActiveMatchState()
+		local MS = Enum and Enum.PvPMatchState
+		local engaged = (not issecret(state) and state and MS
+			and (state == MS.Engaged or state == MS.PostRound or state == MS.Complete))
+		if event == "PVP_MATCH_ACTIVE" or event == "PLAYER_REGEN_DISABLED" or engaged then
+			REM.pvpGatesOpened = true
+		elseif REM.BeforePvPGates() then
+			REM.pvpSawPrep = true
+		elseif REM.pvpSawPrep then
+			REM.pvpGatesOpened = true
+		end
+	end
+
+	if kind ~= "party" then
+		REM.mplusStarted = nil
+	elseif event == "CHALLENGE_MODE_START" then
+		REM.mplusStarted = instKey
+	elseif event == "CHALLENGE_MODE_RESET" then
+		REM.mplusStarted = nil
+	end
+
+	if kind ~= "raid" then
+		REM.raidPulledInst = nil
+		REM.raidPulledSpec = nil
+	else
+		if event == "PLAYER_SPECIALIZATION_CHANGED" then
+			local specID = REM.CurrentSpecAndLoadout()
+			if specID and REM.raidPulledSpec and specID ~= REM.raidPulledSpec then
+				REM.raidPulledInst = nil
+				REM.raidPulledSpec = nil
+				REM.dismissedLoadoutKey = nil
+			end
+		elseif event == "ENCOUNTER_START" or event == "PLAYER_REGEN_DISABLED" then
+			local specID = REM.CurrentSpecAndLoadout()
+			REM.raidPulledInst = instKey
+			REM.raidPulledSpec = specID
+		end
+	end
+end
+
 function REM.LoadoutReminderState()
 	local c = rcfg()
 	if not c.loadoutReminder then return nil end
 	if UnitAffectingCombat("player") or (UnitIsDeadOrGhost and UnitIsDeadOrGhost("player")) then return nil end
-	local instName, kind = GetInstanceInfo and GetInstanceInfo() or nil, select(2, IsInInstance())
-	if issecret(instName) then instName = nil end
+	local instName, kind, instKey = ReadInstanceKey()
+	local specID, specName, specIcon, configID, loadoutName = REM.CurrentSpecAndLoadout()
 	local mode
-	if c.loadoutPvP ~= false and REM.BeforePvPGates() and REM.IsRatedPvP() then
-		mode = "pvp"
+	if c.loadoutPvP ~= false and (kind == "arena" or kind == "pvp") and REM.IsRatedPvP() then
+		if not REM.pvpGatesOpened and REM.BeforePvPGates() then
+			REM.pvpSawPrep = true
+			mode = "pvp"
+		end
 	elseif c.loadoutDungeon ~= false and kind == "party" then
 		local activeMPlus = C_ChallengeMode and C_ChallengeMode.IsChallengeModeActive and C_ChallengeMode.IsChallengeModeActive()
-		if not activeMPlus then mode = "dungeon" end
+		if not activeMPlus and REM.mplusStarted ~= instKey then mode = "dungeon" end
+	elseif c.loadoutRaid ~= false and kind == "raid" then
+		local raidDone = (REM.raidPulledInst == instKey) and (not REM.raidPulledSpec or not specID or REM.raidPulledSpec == specID)
+		if not raidDone then
+			if REM.raidPulledInst == instKey and specID and REM.raidPulledSpec and specID ~= REM.raidPulledSpec then
+				REM.raidPulledInst = nil
+				REM.raidPulledSpec = nil
+			end
+			mode = "raid"
+		end
 	end
 	if not mode then
 		REM.dismissedLoadoutKey = nil
 		return nil
 	end
-	local specID, specName, specIcon, configID, loadoutName = REM.CurrentSpecAndLoadout()
 	if not specID then return nil end
 	local ctxKey = mode .. ":" .. tostring(instName or kind or "") .. ":" .. tostring(specID) .. ":" .. tostring(configID or 0)
 	if REM.dismissedLoadoutKey == ctxKey then return nil end
 	local rule = REM.GetSpecRule(mode, specID)
-	local whereLabel = mode == "pvp" and "Rated PvP" or "Dungeon"
+	local whereLabel = mode == "pvp" and "Rated PvP" or (mode == "raid" and "Raid" or "Dungeon")
 	if rule then
 		if rule.mode == "off" then return nil end
 		if rule.mode == "wrong_spec" then
@@ -2906,11 +3010,14 @@ function REM.LoadoutReminderState()
 			local expNote = rule.expectedSpecName
 				and string.format("\nExpected for %s: %s (%s)", whereLabel, rule.expectedSpecName, rule.expectedLoadoutName or "Custom")
 				or string.format("\n%s is marked as wrong spec for %s.", specName or "This spec", whereLabel)
+			local text = rule.expectedSpecName
+				and string.format("SPEC: WRONG (expected %s)", rule.expectedSpecName)
+				or string.format("SPEC: WRONG (%s)", whereLabel)
 			return {
 				mode = mode, mismatch = true, ctxKey = ctxKey,
 				icon = specIcon or 132222,
-				text = string.format("WRONG %s SPEC: %s", whereLabel:upper(), specName or "?"),
-				detail = string.format("Current: %s%s\nClick to dismiss until next match/dungeon.", curStr, expNote),
+				text = text,
+				detail = string.format("Current: %s%s\nClick to dismiss.", curStr, expNote),
 			}
 		end
 		if rule.mode == "loadout" then
@@ -2922,17 +3029,80 @@ function REM.LoadoutReminderState()
 			return {
 				mode = mode, mismatch = true, ctxKey = ctxKey,
 				icon = specIcon or 132222,
-				text = string.format("WRONG %s LOADOUT: %s — expected %s", whereLabel:upper(), curStr, expName),
-				detail = string.format("Current: %s\nExpected for %s (%s): %s\nClick to dismiss until next match/dungeon.", curStr, specName or "?", whereLabel, expName),
+				text = string.format("SPEC: %s (expected %s)", loadoutName or "Custom", expName),
+				detail = string.format("Current: %s\nExpected for %s (%s): %s\nClick to dismiss.", curStr, specName or "?", whereLabel, expName),
 			}
 		end
 	end
 	return {
 		mode = mode, mismatch = false, ctxKey = ctxKey,
 		icon = specIcon or 132222,
-		text = string.format("CHECK %s LOADOUT: %s — %s", whereLabel:upper(), specName or "?", loadoutName or "Custom"),
+		text = string.format("SPEC: %s", loadoutName or "Custom"),
 		detail = string.format("Current: %s (%s)\nPick a preferred loadout for %s in Quality of Life > Reminders to only warn on mismatches.\nClick to dismiss.", specName or "?", loadoutName or "Custom", specName or "this spec"),
 	}
+end
+
+-- Missing PvP Medallion / CC-breaker trinket check before PvP gates open.
+local PVP_TRINKET_SPELLS = {
+	[336126] = true, -- Gladiator's Medallion (Retail)
+	[336135] = true, -- Adaptation
+	[336128] = true, -- Relentless
+	[208683] = true, -- Gladiator's Medallion (legacy)
+	[195710] = true, -- Honorable Medallion
+	[42292]  = true, -- PvP Trinket (Classic / WoW Forever)
+	[5579]   = true, -- Insignia of the Alliance/Horde (Classic)
+	[23273]  = true, [23274] = true, [23276] = true, [23277] = true, -- Classic class Insignias
+	[24497]  = true, [25824] = true,
+}
+
+function REM.HasPvPTrinket()
+	if not GetInventoryItemID then return true end
+	local uncached = false
+	for _, slot in ipairs({ 13, 14 }) do
+		local itemID = GetInventoryItemID("player", slot)
+		if itemID and not issecret(itemID) then
+			local sawData = false
+			local getSpell = (C_Item and C_Item.GetItemSpell) or _G.GetItemSpell
+			if getSpell then
+				local ok, sName, sID = pcall(getSpell, itemID)
+				if ok then
+					if not issecret(sID) and sID and PVP_TRINKET_SPELLS[sID] then return true end
+					if not issecret(sName) and type(sName) == "string" and sName ~= "" then
+						sawData = true
+						local low = sName:lower()
+						if low:find("medallion", 1, true) or low:find("pvp trinket", 1, true) or low:find("adaptation", 1, true) then
+							return true
+						end
+					end
+				end
+			end
+			local getName = (C_Item and C_Item.GetItemNameByID) or (C_Item and C_Item.GetItemInfo) or _G.GetItemInfo
+			if getName then
+				local okN, iName = pcall(getName, itemID)
+				if okN and not issecret(iName) and type(iName) == "string" and iName ~= "" then
+					sawData = true
+					local low = iName:lower()
+					if low:find("medallion", 1, true) or low:find("insignia of the", 1, true) or low:find("sigil of adaptation", 1, true) then
+						return true
+					end
+				end
+			end
+			if not sawData then
+				uncached = true
+				if C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, itemID) end
+			end
+		end
+	end
+	if uncached then return true end
+	return false
+end
+
+function REM.MissingPvPTrinket()
+	local c = rcfg()
+	if not c.pvpTrinket then return false end
+	if UnitAffectingCombat("player") or (UnitIsDeadOrGhost and UnitIsDeadOrGhost("player")) then return false end
+	if not REM.BeforePvPGates() then return false end
+	return not REM.HasPvPTrinket()
 end
 
 -- GPU-driven pulsing flash/glow aura for high-visibility reminders (zero OnUpdate CPU).
@@ -3181,11 +3351,11 @@ function REM.Update()
 		local sz = c.loadoutSize or 36
 		local st = REM.LoadoutReminderState()
 		if not st and REM.testing and c.loadoutReminder then
-			local _, sName, sIcon, _, lName = REM.CurrentSpecAndLoadout()
+			local _, _, sIcon, _, lName = REM.CurrentSpecAndLoadout()
 			st = {
 				mismatch = false, icon = sIcon or 132222,
-				text = string.format("CHECK LOADOUT: %s — %s", sName or "Demonology", lName or "Mythic+"),
-				detail = "Preview: Spec & Talent Loadout reminder (Rated PvP before gates & Dungeons before key starts).",
+				text = string.format("SPEC: %s", lName or "Mythic+"),
+				detail = "Preview: Spec & Talent Loadout reminder (Rated PvP before gates, Dungeons before key starts & Raids before first pull).",
 			}
 		end
 		f.loadoutState = st
@@ -3202,6 +3372,22 @@ function REM.Update()
 			f:Show()
 			SetReminderGlow(f, c.loadoutGlow, st.mismatch and { 1.00, 0.25, 0.25 } or { 1.00, 0.78, 0.22 })
 		else
+			ns:ApplyPoint(f, c.loadoutPoint)
+			f:Hide()
+			SetReminderGlow(f, false)
+		end
+	end
+	if REM.trinketFrame then
+		local f = REM.trinketFrame
+		local sz = c.pvpTrinketSize or 36
+		local showTrk = REM.MissingPvPTrinket() or (REM.testing and c.pvpTrinket)
+		f.SUIActive = c.pvpTrinket and true or false
+		if showTrk then
+			LayoutAlertBox(f, sz, "NO PVP TRINKET!", c.pvpTrinketTextStyle, c.pvpTrinketPoint)
+			f:Show()
+			SetReminderGlow(f, c.pvpTrinketGlow, { 1.00, 0.25, 0.20 })
+		else
+			ns:ApplyPoint(f, c.pvpTrinketPoint)
 			f:Hide()
 			SetReminderGlow(f, false)
 		end
@@ -3241,6 +3427,7 @@ local function InitReminders()
 		function(p) rcfg().consumablesPoint = p end)
 	REM.consFrame:Hide()
 	REM.loadoutFrame = CreateAlertBox("StinkieUI_LoadoutReminder", "loadoutReminder", "Spec & Loadout Reminder", "loadoutPoint", 132222, { 1.00, 0.78, 0.22 })
+	REM.trinketFrame = CreateAlertBox("StinkieUI_PvPTrinketReminder", "pvpTrinket", "Missing PvP Trinket", "pvpTrinketPoint", [[Interface\Icons\INV_Jewelry_TrinketPVP_01]], { 1.00, 0.30, 0.22 })
 	REM.loadoutFrame:EnableMouse(true)
 	REM.loadoutFrame:SetScript("OnMouseUp", function(self)
 		if self.loadoutState and self.loadoutState.ctxKey then
@@ -3262,33 +3449,55 @@ local function InitReminders()
 	local remAuraEv = CreateFrame("Frame")
 	remAuraEv:SetScript("OnEvent", function(_, event, unit)
 		if event == "BAG_UPDATE_DELAYED" or event == "UNIT_INVENTORY_CHANGED" then
-			if rcfg().consumables then QueueReminders() end
-		elseif unit == "player" or (type(unit) == "string" and (unit:find("^party") or unit:find("^raid"))) then
+			if rcfg().consumables or rcfg().pvpTrinket then QueueReminders() end
+		elseif not issecret(unit) and (unit == "player" or (type(unit) == "string" and (unit:find("^party") or unit:find("^raid")))) then
+			if unit == "player" then REM.TrackLoadoutAutoDismiss("UNIT_AURA") end
 			QueueReminders()
 		end
 	end)
 	local function SyncRemAuraEvent(inCombat)
 		local c = rcfg()
-		local want = (not inCombat) and (c.missingPet or c.missingBuffs or c.soulstoneRaid or c.consumables) and true or false
-		if want and not remAuraEv.listening then
-			remAuraEv.listening = true
+		local wantAny = (not inCombat) and (c.missingPet or c.missingBuffs or c.soulstoneRaid or c.consumables or c.loadoutReminder or c.pvpTrinket) and true or false
+		local wantGroup = wantAny and (c.missingBuffs or c.soulstoneRaid) and (IsInGroup and IsInGroup() or IsInRaid and IsInRaid()) and true or false
+		local mode = not wantAny and false or (wantGroup and "all" or "player")
+		local wantInv = wantAny and (c.consumables or c.pvpTrinket) and true or false
+		local wantBags = wantAny and c.consumables and true or false
+		if remAuraEv.listening == mode and remAuraEv.wantInv == wantInv and remAuraEv.wantBags == wantBags then return end
+		remAuraEv.listening = mode
+		remAuraEv.wantInv = wantInv
+		remAuraEv.wantBags = wantBags
+		remAuraEv:UnregisterAllEvents()
+		if mode == "all" then
 			remAuraEv:RegisterEvent("UNIT_AURA")
-			remAuraEv:RegisterEvent("BAG_UPDATE_DELAYED")
+		elseif mode == "player" then
+			remAuraEv:RegisterUnitEvent("UNIT_AURA", "player")
+		end
+		if wantInv then
+			if wantBags then remAuraEv:RegisterEvent("BAG_UPDATE_DELAYED") end
 			remAuraEv:RegisterUnitEvent("UNIT_INVENTORY_CHANGED", "player")
-		elseif not want and remAuraEv.listening then
-			remAuraEv.listening = nil
-			remAuraEv:UnregisterAllEvents()
 		end
 	end
 	REM.SyncAuraEvent = SyncRemAuraEvent
 
 	for _, ev in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA",
-		"UNIT_PET", "GROUP_ROSTER_UPDATE", "PVP_MATCH_STATE_CHANGED", "PLAYER_MOUNT_DISPLAY_CHANGED", "PLAYER_DEAD", "PLAYER_ALIVE",
+		"UNIT_PET", "GROUP_ROSTER_UPDATE", "PVP_MATCH_STATE_CHANGED", "PVP_MATCH_ACTIVE",
+		"PLAYER_MOUNT_DISPLAY_CHANGED", "PLAYER_DEAD", "PLAYER_ALIVE",
 		"PLAYER_UNGHOST", "PLAYER_SPECIALIZATION_CHANGED", "PLAYER_TALENT_UPDATE", "TRAIT_CONFIG_UPDATED",
-		"ACTIVE_COMBAT_CONFIG_CHANGED", "SPELLS_CHANGED", "CHALLENGE_MODE_START" }) do
-		ns:On(ev, QueueReminders)
+		"ACTIVE_COMBAT_CONFIG_CHANGED", "SPELLS_CHANGED", "CHALLENGE_MODE_START", "CHALLENGE_MODE_RESET",
+		"ENCOUNTER_START" }) do
+		ns:On(ev, function(event)
+			if event == "GROUP_ROSTER_UPDATE" or event == "PLAYER_ENTERING_WORLD" then
+				SyncRemAuraEvent(UnitAffectingCombat("player") and true or false)
+			end
+			REM.TrackLoadoutAutoDismiss(event)
+			QueueReminders()
+		end)
 	end
-	ns:On("PLAYER_REGEN_DISABLED", function() SyncRemAuraEvent(true); QueueReminders() end)
+	ns:On("PLAYER_REGEN_DISABLED", function(event)
+		REM.TrackLoadoutAutoDismiss(event)
+		SyncRemAuraEvent(true)
+		QueueReminders()
+	end)
 	ns:On("PLAYER_REGEN_ENABLED", function() SyncRemAuraEvent(false); QueueReminders() end)
 	table.insert(ns.lockCallbacks, function(unlocked)
 		REM.SetTestMode(unlocked)
@@ -3585,6 +3794,10 @@ function BR.Refresh()
 	btn.Cooldown:SetCountdownFont(ns.GetCountdownFont(tsize))
 	ns.ZoomIcon(btn.Icon)
 
+	-- Event registration is never combat-protected: keep cooldown/dead-member events active even if
+	-- BR.Refresh() runs during combat (e.g. reload mid-pull or ENCOUNTER_START in combat).
+	if BR.SyncActiveEvents then BR.SyncActiveEvents(eligible and not preview, eligible and not preview and c.onlyWhenDead) end
+
 	if show and btn:IsShown() then
 		BR.UpdateVisibility()
 		BR.UpdateCooldown()
@@ -3615,7 +3828,6 @@ function BR.Refresh()
 		else
 			btn:Show()
 		end
-		if BR.SyncActiveEvents then BR.SyncActiveEvents(eligible and not preview, eligible and not preview and c.onlyWhenDead) end
 		BR.UpdateVisibility()
 		if show then BR.UpdateCooldown() end
 	end)
@@ -3665,9 +3877,12 @@ local function InitBattleRes()
 			BR.UpdateCooldown()
 		end
 	end)
+	local BR_GROUP_UNITS = {}
+	for i = 1, 4 do BR_GROUP_UNITS["party" .. i] = true end
+	for i = 1, 40 do BR_GROUP_UNITS["raid" .. i] = true end
 	deadEv:SetScript("OnEvent", function(_, event, unit)
 		if event == "UNIT_HEALTH" or event == "UNIT_FLAGS" then
-			if issecret(unit) or type(unit) ~= "string" or not (unit:match("^party%d+$") or unit:match("^raid%d+$")) then
+			if issecret(unit) or not BR_GROUP_UNITS[unit] then
 				return
 			end
 			-- Fast O(1) short-circuit during heavy raid AoE: skip full roster scans unless a
@@ -3813,6 +4028,8 @@ local MT_SAMPLE = {
 	},
 }
 
+local BOSS_DONE_ICON = "|TInterface\\RaidFrame\\ReadyCheck-Ready:0:0|t"
+
 local function BuildMPlusTimer()
 	if MT.frame then return MT.frame end
 	local B = ns.BRAND
@@ -3843,14 +4060,32 @@ local function BuildMPlusTimer()
 	local tbar = ns.CreateBar(f)
 	tbar:SetPoint("TOPLEFT", 8, -46)
 	tbar:SetPoint("TOPRIGHT", -8, -46)
-	tbar:SetHeight(10)
+	tbar:SetHeight(12)
 	ns.CreateBackdrop(tbar, 0, true)
-	tbar.tick3 = tbar:CreateTexture(nil, "OVERLAY")
-	tbar.tick3:SetColorTexture(0, 0, 0, 0.85)
-	tbar.tick3:SetWidth(1)
-	tbar.tick2 = tbar:CreateTexture(nil, "OVERLAY")
-	tbar.tick2:SetColorTexture(0, 0, 0, 0.85)
-	tbar.tick2:SetWidth(1)
+	-- Raised overlay frame so +3 (60%) and +2 (80%) split lines render crisply ABOVE the filled StatusBar.
+	local tickLayer = CreateFrame("Frame", nil, tbar)
+	tickLayer:SetAllPoints()
+	tickLayer:SetFrameLevel((tbar:GetFrameLevel() or 1) + 3)
+	local function MakeSplitTick()
+		local sh = tickLayer:CreateTexture(nil, "BORDER")
+		sh:SetColorTexture(0, 0, 0, 0.95)
+		sh:SetWidth(4)
+		local ln = tickLayer:CreateTexture(nil, "OVERLAY")
+		ln:SetColorTexture(1.00, 0.96, 0.72, 0.98)
+		ln:SetWidth(2)
+		if ln.SetSnapToPixelGrid then ln:SetSnapToPixelGrid(false) end
+		if ln.SetTexelSnappingBias then ln:SetTexelSnappingBias(0) end
+		return ln, sh
+	end
+	tbar.tick3, tbar.tick3Shadow = MakeSplitTick()
+	tbar.tick2, tbar.tick2Shadow = MakeSplitTick()
+	tbar.tick1, tbar.tick1Shadow = MakeSplitTick()
+	tbar.tag3 = ns.CreateText(tickLayer, 9, "CENTER")
+	tbar.tag3:SetText("+3")
+	tbar.tag2 = ns.CreateText(tickLayer, 9, "CENTER")
+	tbar.tag2:SetText("+2")
+	tbar.tag1 = ns.CreateText(tickLayer, 9, "CENTER")
+	tbar.tag1:SetText("+1")
 	f.timerBar = tbar
 
 	f.splitsText = ns.CreateText(f, 10, "CENTER")
@@ -3860,7 +4095,10 @@ local function BuildMPlusTimer()
 	local fbar = ns.CreateBar(f)
 	fbar:SetHeight(14)
 	ns.CreateBackdrop(fbar, 0, true)
-	fbar.text = ns.CreateText(fbar, 10, "CENTER")
+	local fbarTextLayer = CreateFrame("Frame", nil, fbar)
+	fbarTextLayer:SetAllPoints()
+	fbarTextLayer:SetFrameLevel((fbar:GetFrameLevel() or 1) + 2)
+	fbar.text = ns.CreateText(fbarTextLayer, 10, "CENTER")
 	fbar.text:SetPoint("CENTER")
 	f.forcesBar = fbar
 
@@ -3889,6 +4127,7 @@ function MT.Render()
 	end
 	local f = BuildMPlusTimer()
 	f.SUIActive = true
+	f:SetScale(c.scale or 1.0)
 	ns:ApplyPoint(f, c.point)
 	local st = MT.testMode and MT_SAMPLE or MT.ReadState()
 	if not st then
@@ -3896,7 +4135,26 @@ function MT.Render()
 		return
 	end
 	local w = c.width or 236
+	local barH = c.barHeight or 12
+	local hdrSz = c.headerSize or 13
+	local tmrSz = c.timerSize or 16
+	local txtSz = c.textSize or 11
+	local flags = ns.OutlineFlags(c.outline or "OUTLINE")
 	f:SetWidth(w)
+
+	ns.SetFont(f.keyText, hdrSz, flags)
+	ns.SetFont(f.deathText, math.max(8, hdrSz - 2), flags)
+	ns.SetFont(f.clockText, tmrSz, flags)
+	ns.SetFont(f.deltaText, math.max(9, tmrSz - 3), flags)
+	ns.SetFont(f.splitsText, math.max(8, txtSz - 1), flags)
+	ns.SetFont(f.forcesBar.text, math.max(8, txtSz - 1), flags)
+	if f.timerBar.tag3 then ns.SetFont(f.timerBar.tag3, math.max(8, math.min(11, barH - 2)), "OUTLINE") end
+	if f.timerBar.tag2 then ns.SetFont(f.timerBar.tag2, math.max(8, math.min(11, barH - 2)), "OUTLINE") end
+	if f.timerBar.tag1 then ns.SetFont(f.timerBar.tag1, math.max(8, math.min(11, barH - 2)), "OUTLINE") end
+
+	local y = 7
+	f.keyText:ClearAllPoints(); f.keyText:SetPoint("TOPLEFT", 8, -y)
+	f.deathText:ClearAllPoints(); f.deathText:SetPoint("TOPRIGHT", -8, -(y + 1))
 
 	local lvlStr = st.level and st.level > 0 and ("+" .. st.level .. " ") or ""
 	f.keyText:SetText(lvlStr .. (st.name or "Mythic+"))
@@ -3912,6 +4170,10 @@ function MT.Render()
 	else
 		f.deathText:Hide()
 	end
+
+	y = y + hdrSz + 5
+	f.clockText:ClearAllPoints(); f.clockText:SetPoint("TOPLEFT", 8, -y)
+	f.deltaText:ClearAllPoints(); f.deltaText:SetPoint("TOPRIGHT", -8, -(y + math.max(0, math.floor((tmrSz - math.max(9, tmrSz - 3)) * 0.5))))
 
 	local par = math.max(1, st.par or 1800)
 	local el = math.max(0, st.elapsed or 0)
@@ -3939,18 +4201,46 @@ function MT.Render()
 		f.deltaText:SetTextColor(1.00, 0.32, 0.32)
 		f.timerBar:SetStatusBarColor(0.85, 0.22, 0.22)
 	end
+
+	y = y + tmrSz + 5
+	f.timerBar:ClearAllPoints()
+	f.timerBar:SetPoint("TOPLEFT", 8, -y)
+	f.timerBar:SetPoint("TOPRIGHT", -8, -y)
+	f.timerBar:SetHeight(barH)
 	f.timerBar:SetMinMaxValues(0, par)
 	f.timerBar:SetValue(math.min(par, el))
 	local bw = w - 16
-	f.timerBar.tick3:ClearAllPoints()
-	f.timerBar.tick3:SetPoint("TOP", f.timerBar, "TOPLEFT", bw * 0.60, 0)
-	f.timerBar.tick3:SetPoint("BOTTOM", f.timerBar, "BOTTOMLEFT", bw * 0.60, 0)
-	f.timerBar.tick2:ClearAllPoints()
-	f.timerBar.tick2:SetPoint("TOP", f.timerBar, "TOPLEFT", bw * 0.80, 0)
-	f.timerBar.tick2:SetPoint("BOTTOM", f.timerBar, "BOTTOMLEFT", bw * 0.80, 0)
+	local function PlaceSplitTick(ln, sh, tag, frac, active)
+		local x = math.floor(bw * frac + 0.5)
+		sh:ClearAllPoints()
+		sh:SetPoint("TOP", f.timerBar, "TOPLEFT", x, 2)
+		sh:SetPoint("BOTTOM", f.timerBar, "BOTTOMLEFT", x, -2)
+		ln:ClearAllPoints()
+		ln:SetPoint("TOP", f.timerBar, "TOPLEFT", x, 2)
+		ln:SetPoint("BOTTOM", f.timerBar, "BOTTOMLEFT", x, -2)
+		if active then
+			ln:SetColorTexture(1.00, 0.96, 0.65, 1)
+		else
+			ln:SetColorTexture(0.65, 0.65, 0.65, 0.80)
+		end
+		if tag then
+			tag:ClearAllPoints()
+			tag:SetPoint("RIGHT", ln, "LEFT", -2, 0)
+			if active then tag:SetTextColor(1.00, 0.96, 0.72) else tag:SetTextColor(0.65, 0.65, 0.65) end
+			tag:SetShown(c.showSplits and barH >= 10)
+		end
+		ln:SetShown(c.showSplits and true or false)
+		sh:SetShown(c.showSplits and true or false)
+	end
+	PlaceSplitTick(f.timerBar.tick3, f.timerBar.tick3Shadow, f.timerBar.tag3, 0.60, el <= t3)
+	PlaceSplitTick(f.timerBar.tick2, f.timerBar.tick2Shadow, f.timerBar.tag2, 0.80, el <= t2)
+	PlaceSplitTick(f.timerBar.tick1, f.timerBar.tick1Shadow, f.timerBar.tag1, 1.00, el <= par)
 
-	local y = 60
+	y = y + barH + 5
 	if c.showSplits then
+		f.splitsText:ClearAllPoints()
+		f.splitsText:SetPoint("TOPLEFT", 8, -y)
+		f.splitsText:SetPoint("TOPRIGHT", -8, -y)
 		local function splitFmt(tag, target)
 			local hit = el <= target
 			local col = hit and ns.ACCENT_HEX or "666666"
@@ -3958,14 +4248,16 @@ function MT.Render()
 		end
 		f.splitsText:SetText(splitFmt("+3", t3) .. "   " .. splitFmt("+2", t2) .. "   " .. splitFmt("+1", par))
 		f.splitsText:Show()
-		y = 74
+		y = y + math.max(12, txtSz + 3)
 	else
 		f.splitsText:Hide()
 	end
 
+	local forcesH = math.max(14, txtSz + 4)
 	f.forcesBar:ClearAllPoints()
 	f.forcesBar:SetPoint("TOPLEFT", 8, -y)
 	f.forcesBar:SetPoint("TOPRIGHT", -8, -y)
+	f.forcesBar:SetHeight(forcesH)
 	local pct = math.max(0, math.min(100, st.forcesPct or 0))
 	f.forcesBar:SetMinMaxValues(0, 100)
 	f.forcesBar:SetValue(pct)
@@ -3979,25 +4271,27 @@ function MT.Render()
 	else
 		f.forcesBar.text:SetText(string.format("Forces: %.1f%%", pct))
 	end
-	y = y + 20
+	y = y + forcesH + 6
 
 	local bosses = (c.showBosses and st.bosses) or {}
+	local lineStep = math.max(14, txtSz + 4)
 	for i, b in ipairs(bosses) do
 		local line = f.bossLines[i]
 		if not line then
-			line = ns.CreateText(f, 11, "LEFT")
+			line = ns.CreateText(f, txtSz, "LEFT")
 			f.bossLines[i] = line
 		end
+		ns.SetFont(line, txtSz, flags)
 		line:ClearAllPoints()
 		line:SetPoint("TOPLEFT", 10, -y)
 		line:SetPoint("TOPRIGHT", -8, -y)
 		if b.done then
-			line:SetText("|cff55dd66✓|r |cff888888" .. b.name .. "|r")
+			line:SetText(BOSS_DONE_ICON .. " |cff888888" .. b.name .. "|r")
 		else
-			line:SetText("|cff" .. ns.ACCENT_HEX .. "•|r " .. b.name)
+			line:SetText("|cff" .. ns.ACCENT_HEX .. "-|r " .. b.name)
 		end
 		line:Show()
-		y = y + 15
+		y = y + lineStep
 	end
 	for i = #bosses + 1, #f.bossLines do f.bossLines[i]:Hide() end
 	f:SetHeight(y + 6)
@@ -4005,6 +4299,7 @@ function MT.Render()
 end
 
 function MT.SetTestMode(on)
+	if not (ns.Modules and ns.Modules.Loaded("misc")) then return end
 	MT.testMode = on and true or nil
 	MT.Render()
 end
@@ -4055,9 +4350,19 @@ local WORLD_MARKERS = {
 }
 
 function UB.InWhere(where)
+	if where == "never" then return false end
 	if where == "always" then return true end
 	if where == "group" then return (IsInGroup and IsInGroup()) and true or false end
 	local _, inst = IsInInstance()
+	if where == "mplusRaid" then
+		if inst == "raid" then return true end
+		if inst == "party" then
+			if C_ChallengeMode and C_ChallengeMode.IsChallengeModeActive and C_ChallengeMode.IsChallengeModeActive() then return true end
+			local diff = GetInstanceInfo and select(3, GetInstanceInfo())
+			return diff == 8 or diff == 23
+		end
+		return false
+	end
 	return inst == "party" or inst == "raid"
 end
 
@@ -4241,78 +4546,149 @@ local function BuildUtilityBar()
 end
 
 function UB.Refresh()
-	local c = ubcfg()
-	local show = c.enabled and (UB.testMode or ns.unlocked or UB.InWhere(c.where))
-	if not c.enabled and not UB.frame then return end
+	if ns.Skins and ns.Skins.ApplyRaidManagerVisibility then
+		pcall(ns.Skins.ApplyRaidManagerVisibility)
+	end
+	if not (ns.Modules and ns.Modules.Loaded("misc")) then return end
+	local c0 = ubcfg()
+	if not c0.enabled and not UB.testMode and not UB.frame then return end
 	ns:RunOOC("utilityBarRefresh", function()
+		local c = ubcfg()
+		local show = UB.testMode or (c.enabled and c.where ~= "never" and (ns.unlocked or UB.InWhere(c.where)))
 		local f = BuildUtilityBar()
 		local sz = c.buttonSize or 22
 		local gap, pad = 3, 5
 		local ctrlW = math.max(46, sz * 2 + 4)
 		f.pullBtn.text:SetText("Pull " .. (c.pullSeconds or 10) .. "s")
 
-		local x = pad
-		local y = -pad
-		f.readyBtn:SetSize(ctrlW, sz)
-		f.readyBtn:ClearAllPoints()
-		f.readyBtn:SetPoint("TOPLEFT", x, y)
-		x = x + ctrlW + gap
+		local totalW, totalH
+		if c.orientation == "VERTICAL" then
+			local cols = (c.showTargets and c.showWorldMarkers) and 2 or 1
+			local markerW = cols * sz + (cols - 1) * gap
+			local barInnerW = math.max(ctrlW + 6, markerW)
+			local y = -pad
+			f.readyBtn:SetSize(barInnerW, sz)
+			f.readyBtn:ClearAllPoints()
+			f.readyBtn:SetPoint("TOPLEFT", pad, y)
+			y = y - (sz + gap)
 
-		f.pullBtn:SetSize(ctrlW + 6, sz)
-		f.pullBtn:ClearAllPoints()
-		f.pullBtn:SetPoint("TOPLEFT", x, y)
-		x = x + ctrlW + 6 + gap
+			f.pullBtn:SetSize(barInnerW, sz)
+			f.pullBtn:ClearAllPoints()
+			f.pullBtn:SetPoint("TOPLEFT", pad, y)
+			y = y - (sz + gap + 2)
 
-		local row1W = x - gap + pad
-		if c.showTargets then
-			x = x + 3
-			for i = 1, 8 do
-				local b = f.targetBtns[i]
-				b:SetSize(sz, sz)
-				b:ClearAllPoints()
-				b:SetPoint("TOPLEFT", x, y)
-				b:Show()
+			local startY = y
+			local colX = pad + math.floor((barInnerW - markerW) / 2)
+			local bottomY = startY
+			if c.showTargets then
+				local ty = startY
+				for i = 1, 8 do
+					local b = f.targetBtns[i]
+					b:SetSize(sz, sz)
+					b:ClearAllPoints()
+					b:SetPoint("TOPLEFT", colX, ty)
+					b:Show()
+					ty = ty - (sz + gap)
+				end
+				f.clearTargetBtn:SetSize(sz, sz)
+				f.clearTargetBtn:ClearAllPoints()
+				f.clearTargetBtn:SetPoint("TOPLEFT", colX, ty)
+				f.clearTargetBtn:Show()
+				ty = ty - (sz + gap)
+				bottomY = math.min(bottomY, ty)
+				colX = colX + sz + gap
+			else
+				for i = 1, 8 do f.targetBtns[i]:Hide() end
+				f.clearTargetBtn:Hide()
+			end
+
+			if c.showWorldMarkers then
+				local wy = startY
+				for i = 1, 8 do
+					local b = f.worldBtns[i]
+					b:SetSize(sz, sz)
+					b:ClearAllPoints()
+					b:SetPoint("TOPLEFT", colX, wy)
+					b:Show()
+					wy = wy - (sz + gap)
+				end
+				f.clearWorldBtn:SetSize(sz, sz)
+				f.clearWorldBtn:ClearAllPoints()
+				f.clearWorldBtn:SetPoint("TOPLEFT", colX, wy)
+				f.clearWorldBtn:Show()
+				wy = wy - (sz + gap)
+				bottomY = math.min(bottomY, wy)
+			else
+				for i = 1, 8 do f.worldBtns[i]:Hide() end
+				f.clearWorldBtn:Hide()
+			end
+			totalW = pad + barInnerW + pad
+			totalH = math.abs(bottomY) - gap + pad
+		else
+			local x = pad
+			local y = -pad
+			f.readyBtn:SetSize(ctrlW, sz)
+			f.readyBtn:ClearAllPoints()
+			f.readyBtn:SetPoint("TOPLEFT", x, y)
+			x = x + ctrlW + gap
+
+			f.pullBtn:SetSize(ctrlW + 6, sz)
+			f.pullBtn:ClearAllPoints()
+			f.pullBtn:SetPoint("TOPLEFT", x, y)
+			x = x + ctrlW + 6 + gap
+
+			local row1W = x - gap + pad
+			if c.showTargets then
+				x = x + 3
+				for i = 1, 8 do
+					local b = f.targetBtns[i]
+					b:SetSize(sz, sz)
+					b:ClearAllPoints()
+					b:SetPoint("TOPLEFT", x, y)
+					b:Show()
+					x = x + sz + gap
+				end
+				f.clearTargetBtn:SetSize(sz, sz)
+				f.clearTargetBtn:ClearAllPoints()
+				f.clearTargetBtn:SetPoint("TOPLEFT", x, y)
+				f.clearTargetBtn:Show()
 				x = x + sz + gap
+				row1W = x - gap + pad
+			else
+				for i = 1, 8 do f.targetBtns[i]:Hide() end
+				f.clearTargetBtn:Hide()
 			end
-			f.clearTargetBtn:SetSize(sz, sz)
-			f.clearTargetBtn:ClearAllPoints()
-			f.clearTargetBtn:SetPoint("TOPLEFT", x, y)
-			f.clearTargetBtn:Show()
-			x = x + sz + gap
-			row1W = x - gap + pad
-		else
-			for i = 1, 8 do f.targetBtns[i]:Hide() end
-			f.clearTargetBtn:Hide()
-		end
 
-		local totalH = pad + sz + pad
-		local totalW = row1W
-		if c.showWorldMarkers then
-			local wx = pad
-			local wy = -(pad + sz + gap)
-			for i = 1, 8 do
-				local b = f.worldBtns[i]
-				b:SetSize(sz, sz)
-				b:ClearAllPoints()
-				b:SetPoint("TOPLEFT", wx, wy)
-				b:Show()
+			totalH = pad + sz + pad
+			totalW = row1W
+			if c.showWorldMarkers then
+				local wx = pad
+				local wy = -(pad + sz + gap)
+				for i = 1, 8 do
+					local b = f.worldBtns[i]
+					b:SetSize(sz, sz)
+					b:ClearAllPoints()
+					b:SetPoint("TOPLEFT", wx, wy)
+					b:Show()
+					wx = wx + sz + gap
+				end
+				f.clearWorldBtn:SetSize(sz, sz)
+				f.clearWorldBtn:ClearAllPoints()
+				f.clearWorldBtn:SetPoint("TOPLEFT", wx, wy)
+				f.clearWorldBtn:Show()
 				wx = wx + sz + gap
+				totalW = math.max(totalW, wx - gap + pad)
+				totalH = pad + sz + gap + sz + pad
+			else
+				for i = 1, 8 do f.worldBtns[i]:Hide() end
+				f.clearWorldBtn:Hide()
 			end
-			f.clearWorldBtn:SetSize(sz, sz)
-			f.clearWorldBtn:ClearAllPoints()
-			f.clearWorldBtn:SetPoint("TOPLEFT", wx, wy)
-			f.clearWorldBtn:Show()
-			wx = wx + sz + gap
-			totalW = math.max(totalW, wx - gap + pad)
-			totalH = pad + sz + gap + sz + pad
-		else
-			for i = 1, 8 do f.worldBtns[i]:Hide() end
-			f.clearWorldBtn:Hide()
 		end
 
+		f:SetScale(ns.db.scale or 1)
 		f:SetSize(totalW, totalH)
 		ns:ApplyPoint(f, c.point)
-		f.SUIActive = c.enabled and true or false
+		f.SUIActive = (c.enabled and c.where ~= "never") and true or false
 		f:SetShown(show and true or false)
 		ApplyBarAlpha()
 	end)
@@ -4324,11 +4700,12 @@ function UB.SetTestMode(on)
 end
 
 local function InitUtilityBar()
-	for _, ev in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "GROUP_ROSTER_UPDATE" }) do
+	for _, ev in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "GROUP_ROSTER_UPDATE",
+		"CHALLENGE_MODE_START", "CHALLENGE_MODE_RESET", "CHALLENGE_MODE_COMPLETED", "PLAYER_DIFFICULTY_CHANGED" }) do
 		ns:On(ev, function() UB.Refresh() end)
 	end
 	table.insert(ns.lockCallbacks, function(unlocked)
-		if unlocked and ubcfg().enabled then
+		if unlocked and ubcfg().enabled and ubcfg().where ~= "never" then
 			UB.testFromUnlock = not UB.testMode
 			UB.SetTestMode(true)
 		elseif UB.testFromUnlock then

@@ -151,7 +151,8 @@ end
 -- Healers to watch: your party's healer(s) in arena, every healer in a battleground raid.
 local function FindHealers()
 	local list = {}
-	if UnitGroupRolesAssigned("player") == "HEALER" then return list end
+	local myRole = UnitGroupRolesAssigned("player")
+	if readable(myRole) and myRole == "HEALER" then return list end
 	local prefix, n = "party", 4
 	if IsInRaid() and InstanceType() ~= "arena" then prefix, n = "raid", 40 end
 	for i = 1, n do
@@ -178,10 +179,12 @@ function AA:UpdateHealers()
 		if u then
 			local w = HealerContainer(i)
 			w.unit = u
+			w.wasVisible = true
 			ns.SetAuraUnit(w.container, u)
 			StyleHealerButtons(w.container)
 		elseif healerWatch[i] then
 			healerWatch[i].unit = nil
+			healerWatch[i].wasVisible = nil
 			ns.SetAuraUnit(healerWatch[i].container, nil)
 		end
 	end
@@ -194,7 +197,11 @@ local function GateFarHealers()
 		if w.unit then
 			local visible = UnitIsVisible(w.unit)
 			if issecret(visible) then visible = true end
-			ns.SetAuraUnit(w.container, visible and w.unit or nil)
+			visible = visible and true or false
+			if w.wasVisible ~= visible then
+				w.wasVisible = visible
+				ns.SetAuraUnit(w.container, visible and w.unit or nil)
+			end
 		end
 	end
 end
@@ -413,6 +420,7 @@ end
 local TEST_KICKS = { { "Emberfall", "MAGE" }, { "Longshot", "HUNTER" }, { "Nightblade", "ROGUE" } }
 
 function AA:SetTestMode(on)
+	if not (AA.healerPreview and AA.precogPreview) then return end
 	AA.testMode = on or nil
 	local c = cfg()
 	AA.healerPreview:SetShown(on and c.healerCC and true or false)
@@ -466,14 +474,25 @@ function AA:Init()
 	for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "GROUP_ROSTER_UPDATE", "PLAYER_ROLES_ASSIGNED" }) do
 		ev:RegisterEvent(e)
 	end
-	ev:SetScript("OnEvent", function() AA:Refresh() end)
+	ev:SetScript("OnEvent", function(_, event)
+		if event == "GROUP_ROSTER_UPDATE" or event == "PLAYER_ROLES_ASSIGNED" then
+			AA:UpdateHealers()
+			if AA.SyncTicker then AA.SyncTicker() end
+		else
+			AA:Refresh()
+		end
+	end)
 	AA.RestoreKBVolume()
 	-- Dedicated 0.5s ticker frame sleeps whenever neither raid healer gating nor kick expiry is needed.
 	local ticker = CreateFrame("Frame")
 	ticker:Hide()
 	AA.ticker = ticker
 	function AA.SyncTicker()
-		local want = (IsInRaid() and not AA.testMode and cfg().healerCC) or (#AA.kicks > 0)
+		local hasWatched = false
+		if IsInRaid() and not AA.testMode and cfg().healerCC and Allowed(cfg().healerWhere) then
+			for _, w in ipairs(healerWatch) do if w.unit then hasWatched = true; break end end
+		end
+		local want = hasWatched or (#AA.kicks > 0)
 		ticker:SetShown(want and true or false)
 	end
 	local elapsed = 0

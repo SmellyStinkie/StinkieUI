@@ -956,9 +956,15 @@ local placingSocial = false
 function CH.PlaceSocial()
 	local b, side = _G.QuickJoinToastButton, _G.ChatFrame1ButtonFrame
 	if placingSocial or not (b and side and CH.active and cfg().socialByTabs) then return end
+	if InCombatLockdown() and b.IsProtected and b:IsProtected() then
+		ns:RunOOC("chatPlaceSocial", CH.PlaceSocial)
+		return
+	end
 	placingSocial = true
-	b:ClearAllPoints()
-	b:SetPoint("BOTTOM", side, "TOP", 0, 1)
+	pcall(function()
+		b:ClearAllPoints()
+		b:SetPoint("BOTTOM", side, "TOP", 0, 1)
+	end)
 	placingSocial = false
 end
 
@@ -1117,19 +1123,19 @@ local function SetAlphaTo(frame, a)
 end
 
 local hoveredCache = {}
+local function IsHovered(f)
+	local v = hoveredCache[f]
+	if v == nil then
+		v = Hovered(f)
+		hoveredCache[f] = v
+	end
+	return v
+end
 local function Tick()
 	local c = cfg()
 	local now = GetTime()
 	local frames = FillChatFrames(tickFrames, tickSeen)
 	wipe(hoveredCache)
-	local function IsHovered(f)
-		local v = hoveredCache[f]
-		if v == nil then
-			v = Hovered(f)
-			hoveredCache[f] = v
-		end
-		return v
-	end
 	-- docked windows share one dock, so they fade together
 	local dockShown = not c.mouseover
 	if c.mouseover then

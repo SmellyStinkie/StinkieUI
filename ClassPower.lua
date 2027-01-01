@@ -220,7 +220,7 @@ function CP:Update()
 		max, secretMax, cur = MAELSTROM_WEAPON_MAX, false, 0
 		if C_UnitAuras and C_UnitAuras.GetPlayerAuraBySpellID then
 			local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, MAELSTROM_WEAPON_SPELL)
-			if ok and ns.istable(aura) and aura.applications ~= nil then
+			if ok and ns.istable(aura) and (issecret(aura.applications) or aura.applications ~= nil) then
 				cur = aura.applications
 			end
 		end
@@ -281,12 +281,12 @@ function CP:UpdateResource()
 	end
 	if CP.bar then
 		CP.bar:SetStatusBarColor(c[1], c[2], c[3])
-		if CP.powerType == "MAELSTROM_WEAPON" then
+		if cfg.enabled and CP.powerType == "MAELSTROM_WEAPON" then
 			CP.bar:RegisterUnitEvent("UNIT_AURA", "player")
 		else
 			CP.bar:UnregisterEvent("UNIT_AURA")
 		end
-		if CP.powerType == "RUNES" then
+		if cfg.enabled and CP.powerType == "RUNES" then
 			CP.bar:RegisterEvent("RUNE_POWER_UPDATE")
 		else
 			CP.bar:UnregisterEvent("RUNE_POWER_UPDATE")
@@ -318,10 +318,14 @@ function CP:Init()
 	bar:Hide()
 	CP.bar = bar
 
-	-- Animates recharging DK runes smoothly; sleeps (hidden, 0 CPU) whenever all 6 runes are ready.
+	-- Animates recharging DK runes smoothly (~25 Hz); sleeps (hidden, 0 CPU) whenever all 6 runes are ready.
 	local runeDriver = CreateFrame("Frame")
 	runeDriver:Hide()
-	runeDriver:SetScript("OnUpdate", ns.Timed("Class runes", function()
+	local runeAcc = 0
+	runeDriver:SetScript("OnUpdate", ns.Timed("Class runes", function(_, dt)
+		runeAcc = runeAcc + dt
+		if runeAcc < 0.04 then return end
+		runeAcc = 0
 		if CP.powerType == "RUNES" and bar:IsShown() then UpdateRunes(bar) else runeDriver:Hide() end
 	end))
 	CP.runeDriver = runeDriver
@@ -330,16 +334,25 @@ function CP:Init()
 		function() return ns.db.classPower.point end,
 		function(p) ns.db.classPower.point = p end)
 
-	bar:RegisterUnitEvent("UNIT_POWER_FREQUENT", "player")
-	bar:RegisterUnitEvent("UNIT_POWER_UPDATE", "player")
-	bar:RegisterUnitEvent("UNIT_MAXPOWER", "player")
-	bar:RegisterUnitEvent("UNIT_DISPLAYPOWER", "player")
-	bar:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
-	bar:RegisterEvent("UPDATE_SHAPESHIFT_FORM")
-	bar:RegisterEvent("PLAYER_TARGET_CHANGED")
-	bar:RegisterEvent("COMBO_TARGET_CHANGED")
-	bar:RegisterEvent("PLAYER_ENTERING_WORLD")
-	bar:RegisterEvent("SPELLS_CHANGED")
+	function CP.SyncEvents(on)
+		if on and not bar.eventsOn then
+			bar.eventsOn = true
+			bar:RegisterUnitEvent("UNIT_POWER_FREQUENT", "player")
+			bar:RegisterUnitEvent("UNIT_POWER_UPDATE", "player")
+			bar:RegisterUnitEvent("UNIT_MAXPOWER", "player")
+			bar:RegisterUnitEvent("UNIT_DISPLAYPOWER", "player")
+			bar:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
+			bar:RegisterEvent("UPDATE_SHAPESHIFT_FORM")
+			bar:RegisterEvent("PLAYER_TARGET_CHANGED")
+			bar:RegisterEvent("COMBO_TARGET_CHANGED")
+			bar:RegisterEvent("PLAYER_ENTERING_WORLD")
+			bar:RegisterEvent("SPELLS_CHANGED")
+		elseif not on and bar.eventsOn then
+			bar.eventsOn = nil
+			bar:UnregisterAllEvents()
+		end
+	end
+	CP.SyncEvents(cfg.enabled)
 	bar:SetScript("OnEvent", function(_, event)
 		if ns.unlocked then return end
 		if event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" or event == "UNIT_MAXPOWER"
@@ -392,6 +405,7 @@ function CP:Refresh()
 	ns.UpdateBackdrop(bar)
 	ns.ApplyText(bar.Text, cfg.textStyle)
 	bar.lastWidth = nil
+	if CP.SyncEvents then CP.SyncEvents(cfg.enabled) end
 	CP:UpdateResource()
 end
 

@@ -35,7 +35,18 @@ local MPLUS_S17_ROTATION = {
 	["den of nalorakk"] = true,
 	["altar of fangs"] = true,
 }
+local MPLUS_S17_LIST = {
+	"Altar of Fangs",
+	"Den of Nalorakk",
+	"Kings' Rest",
+	"Murder Row",
+	"Ruby Life Pools",
+	"Temple of Sethraliss",
+	"The Blinding Vale",
+	"Voidscar Arena",
+}
 D.MPLUS_S17_ROTATION = MPLUS_S17_ROTATION
+D.MPLUS_S17_LIST = MPLUS_S17_LIST
 
 local function NormDungeonName(name)
 	if type(name) ~= "string" then return nil end
@@ -82,19 +93,19 @@ end
 function D.SeasonName(id, mode)
 	local n = tonumber(id)
 	if not n then return tostring(id or "") end
-	local map = (mode == "mplus" or mode == "raid") and PVE_SEASONS or PVP_SEASONS
+	local map = (mode == "mplus" or mode == "raid" or mode == "delves") and PVE_SEASONS or PVP_SEASONS
 	return map[n] or ("Season " .. tostring(n))
 end
 
 ---------------------------------------------------------------------------
--- Archive: StinkieUIMatchHistory = { v = 1, dict = { strings }, records = { lines }, statNames = {} }
+-- Archive: StinkieUIMatchHistory = { v = 1, dict = { strings }, records = { lines }, statNames = {}, recaps = {} }
 -- Strings that repeat (player names, maps, races, loadouts) are stored once in dict and written
 -- as "#n" in the lines.
 ---------------------------------------------------------------------------
 local archive, reverse
 
 function D.Archive()
-	if archive and archive.meta and archive.heroNames then return archive end
+	if archive and archive.meta and archive.heroNames and archive.recaps then return archive end
 	if not archive then
 		if type(StinkieUIMatchHistory) ~= "table" then StinkieUIMatchHistory = {} end
 		archive = StinkieUIMatchHistory
@@ -105,13 +116,24 @@ function D.Archive()
 	archive.statNames = archive.statNames or {}
 	archive.heroNames = archive.heroNames or {}
 	archive.meta = archive.meta or {}
+	archive.recaps = archive.recaps or {}
 	return archive
 end
 
--- Stable key for match metadata (notes & bookmarks) that survives record re-indexing or sorting.
+-- Stable key for match metadata (notes, bookmarks & top-spell recaps) that survives record re-indexing or sorting.
 function D.MatchKey(s)
 	if not s then return nil end
 	return tostring(s.t or 0) .. "|" .. tostring(s.char or "") .. "|" .. tostring(s.bracket or "")
+end
+
+function D.GetRecap(s)
+	local k = type(s) == "string" and s or D.MatchKey(s)
+	return k and D.Archive().recaps[k] or nil
+end
+
+function D.SetRecap(key, recap)
+	if not (key and type(recap) == "table") then return end
+	D.Archive().recaps[key] = recap
 end
 
 function D.GetMeta(s)
@@ -194,13 +216,14 @@ function D.Resolve(v)
 end
 
 -- inline line (from the recorder) -> archive line
-function D.Add(line, statNames, heroNames)
+function D.Add(line, statNames, heroNames, recapKey, recap)
 	local m = Codec.Decode(line)
 	if not m then return false end
 	local a = D.Archive()
 	a.records[#a.records + 1] = Codec.Encode(m, D.Intern)
 	for id, name in pairs(statNames or {}) do a.statNames[id] = name end
 	for id, name in pairs(heroNames or {}) do a.heroNames[id] = name end
+	if recapKey and type(recap) == "table" then a.recaps[recapKey] = recap end
 	D.dirty = true
 	return true
 end
@@ -221,9 +244,14 @@ end
 function D.MergeInbox()
 	local box = StinkieUIMatchInbox
 	if type(box) ~= "table" or type(box.records) ~= "table" then return 0 end
+	local a = D.Archive()
 	local n = 0
 	for _, line in ipairs(box.records) do
 		if D.Add(line, box.statNames, box.heroNames) then n = n + 1 end
+	end
+	if type(box.recaps) == "table" then
+		for k, rec in pairs(box.recaps) do a.recaps[k] = rec end
+		box.recaps = {}
 	end
 	box.records = {}
 	return n
@@ -235,7 +263,21 @@ function D.Get(index)
 end
 
 function D.Delete(index)
-	table.remove(D.Archive().records, index)
+	local a = D.Archive()
+	local m = D.Get(index)
+	local key = m and D.MatchKey(m)
+	table.remove(a.records, index)
+	if key and ((a.recaps and a.recaps[key]) or (a.meta and a.meta[key])) then
+		local stillUsed = false
+		for i = 1, #a.records do
+			local om = D.Get(i)
+			if om and D.MatchKey(om) == key then stillUsed = true break end
+		end
+		if not stillUsed then
+			if a.recaps then a.recaps[key] = nil end
+			if a.meta then a.meta[key] = nil end
+		end
+	end
 	D.dirty = true
 end
 
@@ -269,6 +311,7 @@ end
 function D.ModeOf(bracket)
 	if bracket == "mplus" then return "mplus" end
 	if type(bracket) == "string" and bracket:find("^raid") then return "raid" end
+	if type(bracket) == "string" and bracket:find("^delve") then return "delves" end
 	return "pvp"
 end
 
@@ -320,7 +363,7 @@ function D.Summarize(m, index)
 	}
 	if not me then return s end
 	local shuffle = m.bracket == "shuffle" or m.bracket == "shuffle-u"
-	local pve = mode == "mplus" or mode == "raid"
+	local pve = mode == "mplus" or mode == "raid" or mode == "delves"
 	local teamDmg = {}
 	for pi, p in ipairs(m.players) do
 		if p.name then s.names[#s.names + 1] = p.name:lower() end
@@ -502,8 +545,57 @@ local GROUPS = {
 	blitzAll = { blitz = true, ["blitz-u"] = true },
 	bgAll = { bg = true, rbg = true, blitz = true, ["blitz-u"] = true, brawl = true },
 	raidAll = { ["raid-lfr"] = true, ["raid-normal"] = true, ["raid-heroic"] = true, ["raid-mythic"] = true, raid = true },
+	delveBoss = { ["delve-q"] = true, ["delve-qq"] = true },
+	delveAll = { delve = true, ["delve-q"] = true, ["delve-qq"] = true },
 }
 D.BRACKET_GROUPS = GROUPS
+
+local affixNameCache = {}
+function D.AffixName(id)
+	local n = tonumber(id)
+	if not n then return tostring(id or "") end
+	if affixNameCache[n] then return affixNameCache[n] end
+	if C_ChallengeMode and C_ChallengeMode.GetAffixInfo then
+		local ok, name = pcall(C_ChallengeMode.GetAffixInfo, n)
+		if ok and type(name) == "string" and name ~= "" then
+			affixNameCache[n] = name
+			return name
+		end
+	end
+	return "Affix " .. tostring(n)
+end
+
+function D.AffixIDs(s)
+	local out = {}
+	if not (s and s.affixes and s.affixes ~= "") then return out end
+	local seen = {}
+	for tok in tostring(s.affixes):gmatch("%d+") do
+		local id = tonumber(tok)
+		if id and id > 0 and not seen[id] then
+			seen[id] = true
+			out[#out + 1] = id
+		end
+	end
+	return out
+end
+
+function D.Affixes(list)
+	local counts = {}
+	for _, s in ipairs(list or {}) do
+		for _, id in ipairs(D.AffixIDs(s)) do
+			counts[id] = (counts[id] or 0) + 1
+		end
+	end
+	local out = {}
+	for id, cnt in pairs(counts) do
+		out[#out + 1] = { id = id, name = D.AffixName(id), count = cnt }
+	end
+	table.sort(out, function(a, b)
+		if a.count ~= b.count then return a.count > b.count end
+		return a.name < b.name
+	end)
+	return out
+end
 
 local SHUFFLE_ROUND_GROUPS = { teammate = true, opponent = true, enemySpec = true, enemyClass = true, comp = true, allyComp = true }
 
@@ -534,6 +626,16 @@ function D.Match(s, f)
 		elseif s.bracket ~= f.bracket then return false end
 	end
 	if f.keyMin and (not s.keyLevel or s.keyLevel < f.keyMin) then return false end
+	if f.affix then
+		local want = tonumber(f.affix)
+		local hit = false
+		if want then
+			for _, id in ipairs(D.AffixIDs(s)) do
+				if id == want then hit = true break end
+			end
+		end
+		if not hit then return false end
+	end
 	if f.boss and s.boss ~= f.boss then return false end
 	if f.char and s.char ~= f.char then return false end
 	if f.role and s.role ~= f.role then return false end
@@ -596,8 +698,12 @@ function D.SearchText(s)
 	local extra = ""
 	if s.mode == "mplus" then
 		extra = (s.keyLevel and ("+" .. s.keyLevel .. " ") or "") .. (s.result == "W" and "timed" or (s.result == "A" and "abandoned" or "depleted"))
+		for _, aid in ipairs(D.AffixIDs(s)) do extra = extra .. " " .. D.AffixName(aid) end
 	elseif s.mode == "raid" then
 		extra = (s.boss or "") .. " " .. (s.result == "W" and "kill" or "wipe")
+	elseif s.mode == "delves" then
+		local diffWord = s.bracket == "delve-qq" and "?? nemesis boss" or (s.bracket == "delve-q" and "? nemesis boss" or (s.keyLevel and ("tier " .. s.keyLevel .. " delve") or "delve"))
+		extra = diffWord .. " " .. (s.boss or "") .. " " .. (s.result == "W" and "clear kill" or "wipe fail")
 	end
 	local parts = { s.map or "", s.bracket or "", RESULT_WORDS[s.result or ""] or "", s.char or "", D.GetNote(s) or "", extra }
 	local SH = StinkieUI_Shared
@@ -734,6 +840,10 @@ D.GROUP_BY = {
 	season = function(s) return s.season end,
 	boss = function(s) return s.boss end,
 	keyLevel = function(s) return s.keyLevel end,
+	affix = function(s)
+		local ids = D.AffixIDs(s)
+		return #ids > 0 and ids or nil
+	end,
 	upgrade = function(s)
 		if s.mode ~= "mplus" then return nil end
 		if s.result == "A" then return "Abandoned" end
@@ -1055,6 +1165,10 @@ function D.MatchSummaryText(m, specName, heroName)
 		res = m.result == "W" and ("Timed (+" .. math.max(1, m.upgrade or 1) .. ")") or (m.result == "A" and "Abandoned" or "Depleted")
 	elseif m.bracket and m.bracket:find("^raid") then
 		res = m.result == "W" and "Kill" or "Wipe"
+	elseif m.bracket == "delve-q" or m.bracket == "delve-qq" then
+		res = m.result == "W" and "Kill" or "Wipe"
+	elseif m.bracket == "delve" then
+		res = m.result == "W" and "Cleared" or "Failed"
 	else
 		res = (m.rounds and (m.bracket == "shuffle" or m.bracket == "shuffle-u")) and (m.rounds .. "-" .. (6 - m.rounds))
 			or (m.result == "W" and "Win" or m.result == "L" and "Loss" or m.result == "D" and "Draw" or "-")
@@ -1069,6 +1183,12 @@ function D.MatchSummaryText(m, specName, heroName)
 		end
 	elseif m.bracket and m.bracket:find("^raid") then
 		head = string.format("%s %s (%s) | %s | %s", labels[m.bracket] or "Raid", m.boss or "?", m.map or "?", res, dur)
+	elseif m.bracket == "delve-q" or m.bracket == "delve-qq" then
+		local diffLbl = m.bracket == "delve-qq" and "?? Boss" or "? Boss"
+		head = string.format("Delve %s %s (%s) | %s | %s", diffLbl, m.boss or "?", m.map or "?", res, dur)
+	elseif m.bracket == "delve" then
+		local tierStr = m.keyLevel and ("Tier " .. m.keyLevel .. " ") or ""
+		head = string.format("Delve %s%s | %s | %s", tierStr, m.map or "?", res, dur)
 	else
 		head = string.format("%s | %s | %s | %s", labels[m.bracket] or m.bracket or "?", D.NormalizeMap(m.map) or "?", res, dur)
 		if m.rating and m.ratingAfter then
@@ -1106,6 +1226,19 @@ function D.MatchSummaryText(m, specName, heroName)
 		end
 		addGroup("My Team:", allies)
 		addGroup("Enemy Team:", foes)
+	end
+	local recap = D.GetRecap(m)
+	if recap then
+		local function fmtTop(arr)
+			local parts = {}
+			for i = 1, math.min(3, #(arr or {})) do
+				local sp = arr[i]
+				parts[#parts + 1] = string.format("%s %s (%.1f%%)", sp.n or ("Spell " .. tostring(sp.id)), shortNum(sp.a), sp.p or 0)
+			end
+			return table.concat(parts, ", ")
+		end
+		if recap.d and #recap.d > 0 then lines[#lines + 1] = ""; lines[#lines + 1] = "My Top Damage: " .. fmtTop(recap.d) end
+		if recap.h and #recap.h > 0 then lines[#lines + 1] = "My Top Healing: " .. fmtTop(recap.h) end
 	end
 	return table.concat(lines, "\n")
 end
@@ -1264,6 +1397,185 @@ function D.KeyLevelDist(list)
 	}
 end
 
+-- 8-Dungeon Season Matrix for Mythic+: shows every dungeon in the active rotation (plus any
+-- extra dungeons present in `list`), best timed key, best depleted key, timed rate, fastest run,
+-- average party deaths, and flags the lowest-bestTimed dungeon(s) as push targets.
+function D.MPlusDungeonMatrix(list, includeRotation)
+	if includeRotation == nil then includeRotation = true end
+	local byNorm = {}
+	local function ensure(displayName)
+		local k = NormDungeonName(displayName)
+		if not k or k == "" then return nil end
+		local row = byNorm[k]
+		if not row then
+			row = {
+				map = displayName, norm = k, runs = 0, timed = 0, depleted = 0, abandoned = 0,
+				bestTimed = nil, bestDepleted = nil, bestLevel = 0,
+				fastestTimed = nil, deathSum = 0, deathN = 0, inRotation = false,
+			}
+			byNorm[k] = row
+		end
+		return row
+	end
+	if includeRotation then
+		local liveFound = false
+		if C_ChallengeMode and C_ChallengeMode.GetMapTable and C_ChallengeMode.GetMapUIInfo then
+			local ok, tbl = pcall(C_ChallengeMode.GetMapTable)
+			if ok and type(tbl) == "table" and #tbl > 0 then
+				for _, id in ipairs(tbl) do
+					local nOk, nm = pcall(C_ChallengeMode.GetMapUIInfo, id)
+					if nOk and type(nm) == "string" and nm ~= "" then
+						local r = ensure(nm)
+						if r then r.inRotation = true; liveFound = true end
+					end
+				end
+			end
+		end
+		if not liveFound then
+			for _, nm in ipairs(MPLUS_S17_LIST) do
+				local r = ensure(nm)
+				if r then r.inRotation = true end
+			end
+		end
+	end
+	for _, s in ipairs(list or {}) do
+		if (s.mode or D.ModeOf(s.bracket)) == "mplus" and s.map and s.map ~= "" then
+			local row = ensure(s.map)
+			if row then
+				row.runs = row.runs + 1
+				if s.pveDeaths ~= nil then row.deathSum, row.deathN = row.deathSum + s.pveDeaths, row.deathN + 1 end
+				if s.result == "W" then
+					row.timed = row.timed + 1
+					local lvl = s.keyLevel or 0
+					local upg = s.upgrade or 1
+					if lvl > row.bestLevel then row.bestLevel = lvl end
+					local bt = row.bestTimed
+					if not bt or lvl > bt.level or (lvl == bt.level and upg > bt.upgrade)
+						or (lvl == bt.level and upg == bt.upgrade and s.dur and bt.dur and s.dur < bt.dur) then
+						row.bestTimed = { level = lvl, upgrade = upg, dur = s.dur, par = s.par, score = s.ratingAfter, summary = s }
+					end
+					if s.dur and s.dur > 0 and (not row.fastestTimed or s.dur < row.fastestTimed) then
+						row.fastestTimed = s.dur
+					end
+				elseif s.result == "A" then
+					row.abandoned = row.abandoned + 1
+				else
+					row.depleted = row.depleted + 1
+					local lvl = s.keyLevel or 0
+					local bd = row.bestDepleted
+					if not bd or lvl > bd.level or (lvl == bd.level and s.dur and bd.dur and s.dur < bd.dur) then
+						row.bestDepleted = { level = lvl, dur = s.dur, par = s.par, summary = s }
+					end
+				end
+			end
+		end
+	end
+	local rows = {}
+	local minBest, anyTimed = math.huge, false
+	local restrictRot = includeRotation and true or false
+	for _, row in pairs(byNorm) do
+		local dec = row.timed + row.depleted + row.abandoned
+		row.timedRate = dec > 0 and (row.timed / dec) or nil
+		row.avgDeaths = row.deathN > 0 and (row.deathSum / row.deathN) or nil
+		if row.bestLevel > 0 then anyTimed = true end
+		if (not restrictRot or row.inRotation) and row.bestLevel < minBest then minBest = row.bestLevel end
+		rows[#rows + 1] = row
+	end
+	if anyTimed and minBest < math.huge then
+		for _, row in ipairs(rows) do
+			if (not restrictRot or row.inRotation) and row.bestLevel == minBest then row.isLowest = true end
+		end
+	end
+	table.sort(rows, function(a, b)
+		if a.inRotation ~= b.inRotation then return a.inRotation end
+		if a.bestLevel ~= b.bestLevel then return a.bestLevel > b.bestLevel end
+		if a.runs ~= b.runs then return a.runs > b.runs end
+		return a.map < b.map
+	end)
+	return rows
+end
+
+-- Delve Nemesis (? and ??) boss attempt progression: tracks pulls, wipes, kills,
+-- pulls-to-first-kill, fastest kill, longest wipe, and best DPS/HPS per (boss, difficulty).
+function D.DelveBossProgress(list)
+	local byKey = {}
+	-- Walk oldest-first so pullsToFirstKill counts exact attempts in chronological order.
+	for i = #(list or {}), 1, -1 do
+		local s = list[i]
+		if s.bracket == "delve-q" or s.bracket == "delve-qq" then
+			local boss = (s.boss and s.boss ~= "") and s.boss or (s.map or "Nemesis Boss")
+			local key = boss .. "|" .. s.bracket
+			local b = byKey[key]
+			if not b then
+				b = {
+					key = key, boss = boss, bracket = s.bracket,
+					diffLabel = s.bracket == "delve-qq" and "??" or "?",
+					map = s.map, attempts = 0, kills = 0, wipes = 0,
+					durSum = 0, durN = 0, fastestKill = nil, longestWipe = nil,
+					bestDPS = nil, bestHPS = nil, lastT = 0,
+					pullsToFirstKill = nil, firstKillSummary = nil,
+				}
+				byKey[key] = b
+			end
+			b.attempts = b.attempts + 1
+			if s.t and s.t > b.lastT then b.lastT = s.t end
+			if s.result == "W" then
+				b.kills = b.kills + 1
+				if not b.pullsToFirstKill then
+					b.pullsToFirstKill = b.attempts
+					b.firstKillSummary = s
+				end
+				if s.dur and s.dur > 0 and (not b.fastestKill or s.dur < b.fastestKill) then b.fastestKill = s.dur end
+			else
+				b.wipes = b.wipes + 1
+				if s.dur and s.dur > 0 and (not b.longestWipe or s.dur > b.longestWipe) then b.longestWipe = s.dur end
+			end
+			if s.dur and s.dur > 0 then
+				b.durSum, b.durN = b.durSum + s.dur, b.durN + 1
+				if s.dmg and s.dmg > 0 then
+					local dps = s.dmg / s.dur
+					if not b.bestDPS or dps > b.bestDPS then b.bestDPS = dps end
+				end
+				if s.heal and s.heal > 0 then
+					local hps = s.heal / s.dur
+					if not b.bestHPS or hps > b.bestHPS then b.bestHPS = hps end
+				end
+			end
+		end
+	end
+	local out = {}
+	for _, b in pairs(byKey) do
+		b.killRate = b.attempts > 0 and (b.kills / b.attempts) or nil
+		b.avgDur = b.durN > 0 and (b.durSum / b.durN) or nil
+		out[#out + 1] = b
+	end
+	table.sort(out, function(x, y)
+		if x.bracket ~= y.bracket then return x.bracket == "delve-qq" end
+		if x.attempts ~= y.attempts then return x.attempts > y.attempts end
+		return x.lastT > y.lastT
+	end)
+	return out
+end
+
+-- Returns (attemptIndex, totalAttempts) for a ? / ?? Nemesis boss summary within `list` (newest-first).
+function D.DelveAttemptInfo(list, target)
+	if not (target and (target.bracket == "delve-q" or target.bracket == "delve-qq")) then return nil, nil end
+	local boss = (target.boss and target.boss ~= "") and target.boss or target.map
+	local same = {}
+	for i = #(list or {}), 1, -1 do
+		local s = list[i]
+		if s.bracket == target.bracket and (((s.boss and s.boss ~= "") and s.boss or s.map) == boss) then
+			same[#same + 1] = s
+		end
+	end
+	for idx, s in ipairs(same) do
+		if s.i == target.i or (s.t == target.t and s.char == target.char) then
+			return idx, #same
+		end
+	end
+	return nil, #same
+end
+
 -- Raid per-boss progression stats (kills, wipes, kill %, fastest kill, best DPS/HPS).
 function D.BossProgress(list)
 	local byBoss = {}
@@ -1407,6 +1719,7 @@ function D.PersonalRecords(list, specName, mode)
 		shuffle = "Shuffle", ["shuffle-u"] = "Shuffle",
 		["2v2"] = "2v2", ["3v3"] = "3v3", rbg = "RBG", bg = "BG", skirmish = "Skirmish", brawl = "Brawl",
 		mplus = "Mythic+", ["raid-lfr"] = "LFR", ["raid-normal"] = "Normal", ["raid-heroic"] = "Heroic", ["raid-mythic"] = "Mythic", raid = "Raid",
+		delve = "Delve", ["delve-q"] = "? Boss", ["delve-qq"] = "?? Boss",
 	}
 	local function br(s)
 		local b = s and s.bracket
@@ -1470,6 +1783,50 @@ function D.PersonalRecords(list, specName, mode)
 		if fastWin then push("fast", "Fastest Boss Kill", ClockStr(fastWin.dur), subParts(sp(fastWin), br(fastWin), place(fastWin)), fastWin, "accent") end
 		if longKill then push("longKill", "Longest Boss Kill", ClockStr(longKill.dur), subParts(sp(longKill), br(longKill), place(longKill)), longKill, "plum") end
 		if longMatch and longMatch ~= longKill then push("long", "Longest Pull", ClockStr(longMatch.dur), subParts(sp(longMatch), br(longMatch), place(longMatch)), longMatch, "plum") end
+		return out
+	elseif mode == "delves" then
+		local qqKill, qKill, highTier, fastDelve, fastQQ
+		local bossProgress = D.DelveBossProgress(list)
+		local topAttempts = bossProgress[1]
+		for _, bp in ipairs(bossProgress) do
+			if bp.attempts > (topAttempts and topAttempts.attempts or 0) then topAttempts = bp end
+		end
+		for _, s in ipairs(list or {}) do
+			if s.bracket == "delve-qq" and s.result == "W" then
+				if not qqKill or (s.t or 0) > (qqKill.t or 0) then qqKill = s end
+				if s.dur and s.dur > 0 and (not fastQQ or s.dur < fastQQ.dur) then fastQQ = s end
+			elseif s.bracket == "delve-q" and s.result == "W" then
+				if not qKill or (s.t or 0) > (qKill.t or 0) then qKill = s end
+			elseif s.bracket == "delve" and s.result == "W" then
+				if s.keyLevel and s.keyLevel > 0 and (not highTier or s.keyLevel > highTier.keyLevel) then highTier = s end
+				if s.dur and s.dur > 0 and (not fastDelve or s.dur < fastDelve.dur) then fastDelve = s end
+			end
+		end
+		if qqKill then push("qqKill", "?? Nemesis Slain", qqKill.boss or qqKill.map or "?? Boss", subParts(sp(qqKill), ClockStr(qqKill.dur), date("%m/%d", qqKill.t)), qqKill, "gold") end
+		if qKill then push("qKill", "? Nemesis Slain", qKill.boss or qKill.map or "? Boss", subParts(sp(qKill), ClockStr(qKill.dur), date("%m/%d", qKill.t)), qKill, "gold") end
+		if highTier then push("highTier", "Highest Delve Tier", "Tier " .. highTier.keyLevel, subParts(sp(highTier), highTier.map, ClockStr(highTier.dur)), highTier, "gold") end
+		if topAttempts and topAttempts.attempts >= 1 then
+			local ref = topAttempts.firstKillSummary
+			if not ref then
+				for _, s in ipairs(list or {}) do
+					if s.bracket == topAttempts.bracket and (((s.boss and s.boss ~= "") and s.boss or s.map) == topAttempts.boss) then ref = s break end
+				end
+			end
+			local statusStr = topAttempts.kills > 0
+				and ("Killed pull #" .. tostring(topAttempts.pullsToFirstKill or topAttempts.attempts))
+				or (topAttempts.wipes .. " wipes so far")
+			push("delveAttempts", topAttempts.diffLabel .. " Boss Attempts", topAttempts.attempts .. " Pulls", subParts(topAttempts.boss, statusStr), ref, "red")
+		end
+		if fastQQ then push("fastQQ", "Fastest ?? Kill", ClockStr(fastQQ.dur), subParts(sp(fastQQ), fastQQ.boss or fastQQ.map), fastQQ, "accent") end
+		if fastDelve then push("fastDelve", "Fastest Delve Clear", ClockStr(fastDelve.dur), subParts(sp(fastDelve), fastDelve.keyLevel and ("T" .. fastDelve.keyLevel) or nil, fastDelve.map), fastDelve, "accent") end
+		if bestWin >= 2 and bestWinSum then push("streak", "Best Clear Streak", bestWin .. " Runs", subParts(sp(bestWinSum), place(bestWinSum), date("%m/%d", bestWinSum.t)), bestWinSum, "accent") end
+		if dps then push("dps", "Top DPS", ShortNum(dps.dmg / dps.dur) .. "/s", subParts(sp(dps), br(dps), place(dps)), dps, "orange") end
+		if dmg then push("dmg", "Top Damage", ShortNum(dmg.dmg), subParts(sp(dmg), br(dmg), place(dmg)), dmg, "orange") end
+		if heal then push("heal", "Top Healing", ShortNum(heal.heal), subParts(sp(heal), br(heal), place(heal)), heal, "green") end
+		if hps then push("hps", "Top HPS", ShortNum(hps.heal / hps.dur) .. "/s", subParts(sp(hps), br(hps), place(hps)), hps, "green") end
+		if dtak then push("dtak", "Most Damage Taken", ShortNum(dtak.dtak), subParts(sp(dtak), br(dtak), place(dtak)), dtak, "blue") end
+		if intr then push("int", "Most Interrupts", tostring(intr.int), subParts(sp(intr), br(intr), place(intr)), intr, "blue") end
+		if longMatch then push("long", "Longest Delve / Pull", ClockStr(longMatch.dur), subParts(sp(longMatch), br(longMatch), place(longMatch)), longMatch, "plum") end
 		return out
 	end
 

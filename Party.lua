@@ -370,6 +370,7 @@ local function CreatePartyFrame(unit, index)
 			maxWidth = (ms + 3) * perRow,
 			assistCountdown = true,
 		})
+		f.DefIcons:SetFrameLevel(f.TextLayer:GetFrameLevel() + 2)
 	end
 	do
 		local s = Party.DispelSize(cfg)
@@ -613,7 +614,7 @@ end
 function Party:UpdateVisibility()
 	local holder = Party.holder
 	if not holder then return end
-	ns:RunOOC(function()
+	ns:RunOOC("partyVis", function()
 		local cfg = ns.db.party
 		local _, t = IsInInstance()
 		local preview = ns.unlocked or Party.testMode
@@ -678,9 +679,13 @@ function Party:Init()
 		end
 	end))
 	Party.rangeDriver = rangeDriver
-	holder:HookScript("OnShow", function() rangeDriver:Show() end)
-	holder:HookScript("OnHide", function() rangeDriver:Hide() end)
-	rangeDriver:SetShown(holder:IsShown())
+	local function SyncRangeDriver()
+		rangeDriver:SetShown(holder:IsShown() and (Party.testMode or (IsInGroup and IsInGroup())) and true or false)
+	end
+	Party.SyncRangeDriver = SyncRangeDriver
+	holder:HookScript("OnShow", SyncRangeDriver)
+	holder:HookScript("OnHide", SyncRangeDriver)
+	SyncRangeDriver()
 
 	local ev = CreateFrame("Frame")
 	for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "ARENA_PREP_OPPONENT_SPECIALIZATIONS",
@@ -705,6 +710,7 @@ function Party:Init()
 		else
 			if event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" or event == "GROUP_ROSTER_UPDATE" then
 				Party:UpdateVisibility()
+				SyncRangeDriver()
 				for _, f in ipairs(Party.frames) do
 					if not f.preview then PostUpdate(f) end
 				end
@@ -1000,8 +1006,9 @@ end
 
 -- preset: "party" (tank, healer, two damage), "three" (you and two teammates) or "arena" (two teammates)
 function Party.PreviewCount()
-	if Party.testPreset ~= "three" then return nil end
-	return ns.db.party.showPlayer and 3 or 2
+	if Party.testPreset == "arena" then return #PREVIEW.arena end
+	if Party.testPreset == "three" then return ns.db.party.showPlayer and 3 or 2 end
+	return nil
 end
 
 function Party:SetTestMode(on, preset)
@@ -1055,6 +1062,22 @@ function Party:SetTestMode(on, preset)
 	if not on then RequestTrinkets() end
 	Party:UpdateVisibility()
 	if ns.PartyTargets and ns.PartyTargets.holder and not ns.unlocked then ns.PartyTargets:SetTestMode(on, Party.PreviewCount()) end
+end
+
+-- /stinkie party: prints party major cooldown container status for live troubleshooting.
+function Party.Debug()
+	local cfg = ns.db.party
+	local _, itype = IsInInstance()
+	ns:Print(string.format("Party major CDs: def=%s, off=%s, where=%s (allowed=%s, inst=%s)",
+		tostring(cfg.defensiveIcon), tostring(cfg.offensiveIcon), tostring(cfg.majorCDWhere),
+		tostring(Party.MajorCDAllowed(cfg.majorCDWhere)), tostring(itype)))
+	for i, f in ipairs(Party.frames) do
+		local d = f.DefIcons
+		local unit = d and d.GetUnit and d:GetUnit()
+		local btns = d and d.SUIButtons and #d.SUIButtons or 0
+		ns:Print(string.format("  Party%d (%s): shown=%s defShown=%s unit=%s buttons=%d",
+			i, tostring(f.unit), tostring(f:IsShown()), tostring(d and d:IsShown()), tostring(unit), btns))
+	end
 end
 
 ns:RegisterModule("Party", Party)

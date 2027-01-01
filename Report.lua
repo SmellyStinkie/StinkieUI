@@ -214,6 +214,11 @@ end
 -- the game stopping an addon from doing something protected
 local function OnBlocked(event, addon, func)
 	if not E.installed then return end
+	-- Core.lua catches refused Reload() calls and offers a secure /reload button; don't log them as crashes.
+	if addon == ns.name and type(func) == "string" and func:find("Reload", 1, true)
+		and ns.reloading and (not GetTime or (GetTime() - ns.reloading) < 1) then
+		return
+	end
 	pcall(E.Catch, ("%s: the game %s it from calling %s."):format(tostring(addon),
 		event == "ADDON_ACTION_FORBIDDEN" and "forbade" or "blocked", tostring(func)))
 end

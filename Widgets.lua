@@ -24,6 +24,8 @@ function ns.CreateBackdrop(frame, alpha, flatOnly)
 	local edges = {}
 	for i = 1, 4 do
 		local t = frame:CreateTexture(nil, "BORDER", nil, 7)
+		if t.SetSnapToPixelGrid then t:SetSnapToPixelGrid(false) end
+		if t.SetTexelSnappingBias then t:SetTexelSnappingBias(0) end
 		t:SetColorTexture(0, 0, 0, 1)
 		edges[i] = t
 	end
@@ -289,7 +291,7 @@ local customHealthColor = CreateColor(1, 1, 1)
 function ns.GetUnitClassColor(unit)
 	local _, class = UnitClass(unit)
 	if issecret(class) then
-		return C_ClassColor.GetClassColor(class)
+		return C_ClassColor.GetClassColor(class) or grey
 	elseif class then
 		return C_ClassColor.GetClassColor(class) or grey
 	end

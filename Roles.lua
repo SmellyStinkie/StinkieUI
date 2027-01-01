@@ -44,13 +44,36 @@ end
 
 function R.GetRole(unit)
 	if not unit then return nil end
+	-- A class with no healing spec (Warrior, Mage, Rogue, Hunter, Warlock, DK, DH) can never be a healer.
+	local canHeal = (not ns.CanHeal) or ns.CanHeal(unit)
+	-- Inside Arena, never trust stale town inspects or laggy Shuffle group roles for enemy players;
+	-- Nameplates/Arena use live Arena opponent specs instead.
+	local instType = IsInInstance and select(2, IsInInstance())
+	if instType == "arena" then
+		local hostile = UnitCanAttack and UnitCanAttack("player", unit)
+		if not issecret(hostile) and hostile then return nil end
+	end
 	local role = UnitGroupRolesAssigned(unit)
-	if readable(role) and role ~= "NONE" then return role end
+	if readable(role) and role ~= "NONE" then
+		if role == "HEALER" and not canHeal then return "DAMAGER" end
+		return role
+	end
 	local guid = UnitGUID(unit)
-	if readable(guid) and byGUID[guid] then return byGUID[guid] end
+	if readable(guid) and byGUID[guid] then
+		local t = timeByGUID[guid]
+		local age = (t and GetTime) and (GetTime() - t) or 0
+		if age <= SPEC_TTL * 5 then
+			local cached = byGUID[guid]
+			if cached == "HEALER" and not canHeal then return "DAMAGER" end
+			return cached
+		end
+	end
 	if ns.BGEnemies and ns.BGEnemies.RoleForUnit then
 		local r = ns.BGEnemies.RoleForUnit(unit)
-		if r then return r end
+		if r then
+			if r == "HEALER" and not canHeal then return "DAMAGER" end
+			return r
+		end
 	end
 	return nil
 end
@@ -84,12 +107,10 @@ end
 local function NeedsInspect(unit, guid, forSpec, allowRefresh)
 	if not byGUID[guid] then return true end
 	if forSpec and not (iconByGUID[guid] and specByGUID[guid]) then return true end
-	if allowRefresh then
-		local role = UnitGroupRolesAssigned and UnitGroupRolesAssigned(unit)
-		if readable(role) and role ~= "NONE" and byGUID[guid] ~= role then return true end
-		local t = timeByGUID[guid]
-		if not t or ((GetTime and GetTime() or 0) - t) >= SPEC_TTL then return true end
-	end
+	local role = UnitGroupRolesAssigned and UnitGroupRolesAssigned(unit)
+	if readable(role) and role ~= "NONE" and byGUID[guid] ~= role then return true end
+	local t = timeByGUID[guid]
+	if not t or ((GetTime and GetTime() or 0) - t) >= SPEC_TTL then return true end
 	return false
 end
 
@@ -105,7 +126,7 @@ end
 
 function R.Request(unit, forSpec)
 	local np = ns.db.nameplates
-	if not (np.inspectHealers or (forSpec and np.specIcons)) then return end
+	if not (np.inspectHealers or (forSpec and (np.specIcons or np.specIconsFriendly))) then return end
 	EnqueueUnit(unit, forSpec)
 end
 
@@ -159,7 +180,25 @@ end
 function R:Init()
 	local f = CreateFrame("Frame")
 	f:RegisterEvent("INSPECT_READY")
-	f:SetScript("OnEvent", function(_, _, guid)
+	f:RegisterEvent("PLAYER_ENTERING_WORLD")
+	f:SetScript("OnEvent", function(_, event, guid)
+		if event == "PLAYER_ENTERING_WORLD" then
+			local inst = IsInInstance and select(2, IsInInstance())
+			if inst == "arena" or inst == "pvp" then
+				-- Wipe stale town inspects and queued town work on entering PvP so respecs never cause
+				-- false healer marks and the inspect ticker sleeps during matches.
+				wipe(byGUID)
+				wipe(iconByGUID)
+				wipe(specByGUID)
+				wipe(timeByGUID)
+				wipe(queue)
+				wipe(queued)
+				pending = nil
+				cacheCount = 0
+				SyncTicker()
+			end
+			return
+		end
 		if not (pending and readable(guid) and guid == pending.guid) then return end
 		local u = pending.unit
 		pending = nil

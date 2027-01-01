@@ -69,6 +69,7 @@ SK.WINDOWS = {
 	{ key = "settings", label = "Game Options", frame = "SettingsPanel", safe = true, kind = "settings" },
 	{ key = "addonList", label = "AddOns List", frame = "AddonList", safe = true, kind = "addonList" },
 	{ key = "helpFrame", label = "Support", frame = "HelpFrame", safe = true, kind = "helpFrame" },
+	{ key = "raidManager", label = "Party / Raid Control Bar", frame = "CompactRaidFrameManager", safe = true, kind = "raidManager" },
 }
 
 local function Hide(region)
@@ -509,6 +510,62 @@ local function SkinInsetPanel(sub)
 	safeInsetPanels[sub] = bg
 end
 
+local groupLootHooked = setmetatable({}, { __mode = "k" })
+
+-- Keeps Group Loot Roll buttons (Need dice, Transmog, Disenchant, Greed, Pass) cleanly
+-- right-aligned on the right side of the toast, with the item name between the icon and buttons.
+function SK.LayoutGroupLoot(frame)
+	if not frame then return end
+	if frame.IconFrame then
+		frame.IconFrame:ClearAllPoints()
+		frame.IconFrame:SetPoint("LEFT", frame, "LEFT", 8, 4)
+		if frame.IconFrame.Icon then ns.ZoomIcon(frame.IconFrame.Icon) end
+		if frame.IconFrame.Border then Hide(frame.IconFrame.Border) end
+	end
+	local checkShown = frame.IsShown and frame:IsShown()
+	local btns = {}
+	for _, k in ipairs({ "PassButton", "GreedButton", "DisenchantButton", "TransmogButton", "NeedButton" }) do
+		local b = frame[k]
+		if b and (not checkShown or not b.IsShown or b:IsShown()) then
+			btns[#btns + 1] = b
+		end
+	end
+	local leftmost
+	for i, b in ipairs(btns) do
+		b:SetSize(24, 24)
+		b:ClearAllPoints()
+		if i == 1 then
+			b:SetPoint("RIGHT", frame, "RIGHT", -8, 4)
+		else
+			b:SetPoint("RIGHT", btns[i - 1], "LEFT", -3, 0)
+		end
+		leftmost = b
+	end
+	if frame.Name then
+		frame.Name:ClearAllPoints()
+		if frame.IconFrame then
+			frame.Name:SetPoint("LEFT", frame.IconFrame, "RIGHT", 8, 0)
+		else
+			frame.Name:SetPoint("LEFT", frame, "LEFT", 52, 4)
+		end
+		if leftmost then
+			frame.Name:SetPoint("RIGHT", leftmost, "LEFT", -8, 0)
+		else
+			frame.Name:SetPoint("RIGHT", frame, "RIGHT", -8, 4)
+		end
+		if frame.Name.SetJustifyH then frame.Name:SetJustifyH("LEFT") end
+		if frame.Name.SetWordWrap then frame.Name:SetWordWrap(false) end
+	end
+	if frame.Timer then
+		frame.Timer:ClearAllPoints()
+		frame.Timer:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 6, 4)
+		frame.Timer:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -6, 4)
+		frame.Timer:SetHeight(6)
+		if frame.Timer.SetStatusBarTexture then frame.Timer:SetStatusBarTexture(ns.TEXTURE) end
+		if frame.Timer.Background then Hide(frame.Timer.Background) end
+	end
+end
+
 local function SkinGameMenuButtons(frame)
 	if frame.buttonPool and frame.buttonPool.EnumerateActive then
 		for b in frame.buttonPool:EnumerateActive() do
@@ -529,6 +586,26 @@ end
 -- Protected window skins (bags, world map, talents & spellbook, game menu, options).
 -- Never writes any field onto Blizzard frames, never re-anchors protected containers,
 -- and never touches item / spell / talent buttons or map pins. Runs out of combat.
+local function CenterBagTitle(frame)
+	local tc = frame and frame.TitleContainer
+	if not tc then return end
+	local isCombined = (frame == _G.ContainerFrameCombinedBags)
+	local leftPad = isCombined and 26 or 6
+	local rightPad = -26 -- reserve the close X button area on the right
+	tc:ClearAllPoints()
+	tc:SetPoint("TOPLEFT", frame, "TOPLEFT", leftPad, -1)
+	tc:SetPoint("TOPRIGHT", frame, "TOPRIGHT", rightPad, -1)
+	tc:SetHeight(24)
+	if tc.TitleText then
+		tc.TitleText:ClearAllPoints()
+		tc.TitleText:SetPoint("LEFT", tc, "LEFT", 0, 0)
+		tc.TitleText:SetPoint("RIGHT", tc, "RIGHT", 0, 0)
+		if tc.TitleText.SetJustifyH then tc.TitleText:SetJustifyH("CENTER") end
+		if tc.TitleText.SetWordWrap then tc.TitleText:SetWordWrap(false) end
+	end
+end
+SK.CenterBagTitle = CenterBagTitle
+
 local function SkinSafeFrame(frame, kind, alpha)
 	if not frame then return false end
 	if kind == "bag" then
@@ -549,6 +626,8 @@ local function SkinSafeFrame(frame, kind, alpha)
 		Hide(frame.FilterIcon)
 		Backdrop(frame, alpha, true)
 		SkinTitle(frame, true)
+		CenterBagTitle(frame)
+		if SK.UpdateBagInfo then pcall(SK.UpdateBagInfo, frame) end
 		safeSkinned[frame] = true
 		return true
 	elseif kind == "map" then
@@ -766,6 +845,21 @@ local function SkinSafeFrame(frame, kind, alpha)
 		local bd = Backdrop(frame, alpha, true)
 		bd:SetFrameLevel(math.max(0, (frame:GetFrameLevel() or 1) - 1))
 		TitleBand(frame, 2, 0, true)
+		SK.LayoutGroupLoot(frame)
+		if not groupLootHooked[frame] then
+			groupLootHooked[frame] = true
+			if frame.HookScript then
+				frame:HookScript("OnShow", function(self)
+					if not (cfg().enabled and cfg().groupLoot) then return end
+					pcall(SK.LayoutGroupLoot, self)
+					if C_Timer and C_Timer.After then
+						C_Timer.After(0, function()
+							if self:IsShown() and cfg().enabled and cfg().groupLoot then pcall(SK.LayoutGroupLoot, self) end
+						end)
+					end
+				end)
+			end
+		end
 		safeSkinned[frame] = true
 		return true
 	elseif kind == "flightMap" then
@@ -1001,6 +1095,118 @@ local function SkinSafeFrame(frame, kind, alpha)
 		local bd = Backdrop(frame, alpha, true)
 		ns.SetBorderColor(bd, 0.30, 0.28, 0.26, 0.95)
 		SkinTitle(frame, true, true)
+		safeSkinned[frame] = true
+		return true
+	elseif kind == "raidManager" then
+		KeepHidden(frame.NineSlice)
+		HideBackdropEdges(frame.NineSlice)
+		KeepHidden(frame.Bg)
+		KeepHidden(frame.Background)
+		for _, k in ipairs({
+			"BorderTopLeft", "BorderTop", "BorderTopRight",
+			"BorderBottomLeft", "BorderBottom", "BorderBottomRight", "BorderRight",
+		}) do
+			KeepHidden(frame[k] or _G["CompactRaidFrameManager" .. k])
+		end
+		KeepHiddenRegions(frame)
+		local bd = Backdrop(frame, alpha, true)
+		ns.SetBorderColor(bd, 0.30, 0.28, 0.26, 0.95)
+		TitleBand(frame, 20, 0, true)
+		local df = frame.displayFrame or _G.CompactRaidFrameManagerDisplayFrame
+		if df then
+			KeepHidden(df.Background)
+			KeepHidden(df.Border)
+			KeepHidden(df.HeaderBackground)
+			KeepHidden(df.HeaderDoodad)
+			KeepHiddenRegions(df)
+			local hdrLabel = df.label or _G.CompactRaidFrameManagerDisplayFrameHeaderLabel
+			if hdrLabel and hdrLabel.SetFont then StyleTitle(hdrLabel, 12) end
+			local btnNames = {
+				"ReadyCheckButton", "RolePollButton", "CountdownButton", "ConvertToRaid",
+				"HiddenModeToggle", "LockedModeToggle", "RestrictPingsButton",
+			}
+			for _, bn in ipairs(btnNames) do
+				local b = df[bn] or _G["CompactRaidFrameManagerDisplayFrame" .. bn]
+					or (df.leaderOptions and (df.leaderOptions[bn] or _G["CompactRaidFrameManagerDisplayFrameLeaderOptions" .. bn]))
+					or (df.filterOptions and df.filterOptions[bn])
+				if b and not (b.IsProtected and b:IsProtected() and InCombatLockdown()) then
+					pcall(SkinFlatButton, b, 11)
+				end
+			end
+			if df.leaderOptions then
+				KeepHiddenRegions(df.leaderOptions)
+				for _, bn in ipairs({ "InitiateReadyCheck", "InitiateRolePoll", "Countdown", "RaidWorldMarkerButton" }) do
+					local b = df.leaderOptions[bn] or _G["CompactRaidFrameManagerDisplayFrameLeaderOptions" .. bn]
+					if b and not (b.IsProtected and b:IsProtected() and InCombatLockdown()) then
+						pcall(SkinFlatButton, b, 11)
+					end
+				end
+			end
+			if df.filterOptions then
+				KeepHiddenRegions(df.filterOptions)
+				for i = 1, 8 do
+					local gb = _G["CompactRaidFrameManagerDisplayFrameFilterOptionsFilterGroup" .. i]
+					if gb and not (gb.IsProtected and gb:IsProtected() and InCombatLockdown()) then
+						pcall(SkinFlatButton, gb, 10)
+					end
+				end
+				for _, rk in ipairs({ "Tank", "Healer", "Damager" }) do
+					local rb = _G["CompactRaidFrameManagerDisplayFrameFilterOptionsFilterRole" .. rk]
+					if rb and not (rb.IsProtected and rb:IsProtected() and InCombatLockdown()) then
+						pcall(SkinFlatButton, rb, 10)
+					end
+				end
+			end
+		end
+		local tb = frame.toggleButton or _G.CompactRaidFrameManagerToggleButton
+		if tb then
+			KeepHidden(tb.GetNormalTexture and tb:GetNormalTexture())
+			KeepHidden(tb.GetPushedTexture and tb:GetPushedTexture())
+			KeepHidden(tb.GetHighlightTexture and tb:GetHighlightTexture())
+			KeepHidden(tb.GetDisabledTexture and tb:GetDisabledTexture())
+			KeepHiddenRegions(tb)
+			if not safeTabFlats[tb] then
+				local tab = CreateFrame("Frame", nil, tb)
+				tab:SetAllPoints()
+				tab:SetFrameLevel(math.max(0, (tb:GetFrameLevel() or 1) + 1))
+				local bg = tab:CreateTexture(nil, "BACKGROUND")
+				bg:SetAllPoints()
+				bg:SetColorTexture(0.11, 0.08, 0.10, 0.96)
+				ns.CreateBackdrop(tab, 0)
+				ns.SetBorderColor(tab, 0.43, 0.20, 0.26, 1)
+				local arrow = tab:CreateFontString(nil, "OVERLAY")
+				arrow:SetPoint("CENTER", 0, 0)
+				ns.SetFont(arrow, 11, "OUTLINE")
+				arrow:SetTextColor(0.95, 0.92, 0.84)
+				arrow:SetText(frame.collapsed and ">" or "<")
+				tab.bg, tab.arrow = bg, arrow
+				safeTabFlats[tb] = tab
+				tb:HookScript("OnEnter", function()
+					bg:SetColorTexture(0.22, 0.12, 0.16, 0.98)
+					ns.SetBorderColor(tab, 0.75, 0.80, 0.16, 1)
+				end)
+				tb:HookScript("OnLeave", function()
+					bg:SetColorTexture(0.11, 0.08, 0.10, 0.96)
+					ns.SetBorderColor(tab, 0.43, 0.20, 0.26, 1)
+				end)
+			end
+			local tab = safeTabFlats[tb]
+			if tab and tab.arrow then tab.arrow:SetText(frame.collapsed and ">" or "<") end
+		end
+		if not SK.raidMgrArrowHooked then
+			SK.raidMgrArrowHooked = true
+			local function SyncArrow(mgr)
+				local b = mgr and (mgr.toggleButton or _G.CompactRaidFrameManagerToggleButton)
+				local tab = b and safeTabFlats[b]
+				if tab and tab.arrow then tab.arrow:SetText(mgr.collapsed and ">" or "<") end
+			end
+			if _G.CompactRaidFrameManager_Expand then
+				hooksecurefunc("CompactRaidFrameManager_Expand", function(mgr) pcall(SyncArrow, mgr) end)
+			end
+			if _G.CompactRaidFrameManager_Collapse then
+				hooksecurefunc("CompactRaidFrameManager_Collapse", function(mgr) pcall(SyncArrow, mgr) end)
+			end
+		end
 		safeSkinned[frame] = true
 		return true
 	end
@@ -1350,7 +1556,7 @@ local function SkinOneFrame(frameName, def)
 	local c = cfg()
 	if def.safe then
 		if InCombatLockdown and InCombatLockdown() then
-			ns:RunOOC(function()
+			ns:RunOOC("skinSafe_" .. tostring(frameName), function()
 				if cfg().enabled and cfg()[def.key] then
 					local ok, done = pcall(SkinSafeFrame, frame, def.kind, cfg().alpha)
 					if ok and done then SkinFrameCloseButton(frame, frameName) end
@@ -1451,6 +1657,10 @@ local function HookFrame(frameName, def)
 				local col = (th and th.windowSkins == "curved" and th.panelBg) or Color()
 				bd.tex:SetColorTexture(col[1], col[2], col[3], c.alpha)
 				bd:Show()
+			end
+			if def.kind == "bag" then
+				pcall(CenterBagTitle, frame)
+				if SK.UpdateBagInfo then pcall(SK.UpdateBagInfo, frame) end
 			end
 			return
 		end
@@ -2222,7 +2432,7 @@ function SK.SkinCriteriaToast(frame, achievementID, criteriaString)
 
 	local card = toastCards[frame]
 	if not card then
-		card = CreateToastCard(frame, 300, 58, true)
+		card = CreateToastCard(frame, 300, 62, true)
 		card:SetPoint("CENTER", frame, "CENTER", 0, 0)
 		card:SetFrameLevel((frame:GetFrameLevel() or 1) + 5)
 		card:HookScript("OnHide", function() toastLastAt[frame] = nil end)
@@ -2237,6 +2447,10 @@ function SK.SkinCriteriaToast(frame, achievementID, criteriaString)
 	card.sub:SetText(type(name) == "string" and name or "")
 	card.sub:SetShown(type(name) == "string" and name ~= "")
 	card.badge:Hide()
+	if card.kicker then card.kicker:ClearAllPoints(); card.kicker:SetPoint("TOPLEFT", 68, -7); card.kicker:SetPoint("TOPRIGHT", card, "TOPRIGHT", -12, 0) end
+	if card.kickerRule then card.kickerRule:ClearAllPoints(); card.kickerRule:SetPoint("TOPLEFT", card.kicker, "BOTTOMLEFT", 0, -2); card.kickerRule:SetPoint("TOPRIGHT", card, "TOPRIGHT", -16, 0) end
+	if card.title then ns.SetFont(card.title, 13, "OUTLINE"); card.title:ClearAllPoints(); card.title:SetPoint("TOPLEFT", card.kickerRule, "BOTTOMLEFT", 0, -2); card.title:SetPoint("TOPRIGHT", card, "TOPRIGHT", -12, 0) end
+	if card.sub then card.sub:ClearAllPoints(); card.sub:SetPoint("TOPLEFT", card.title, "BOTTOMLEFT", 0, -2); card.sub:SetPoint("TOPRIGHT", card, "TOPRIGHT", -12, 0) end
 	card:Show()
 	SilenceBlizzardToastEffects(frame)
 	PlayToastAnim(card, true)
@@ -2245,15 +2459,17 @@ end
 local function RestyleToastFontString(fs, isHeader, accent)
 	if not (fs and fs.GetFont and fs.SetFont) then return end
 	local _, sz = fs:GetFont()
-	ns.SetFont(fs, (type(sz) == "number" and sz > 0) and sz or 12, "OUTLINE")
+	local fsz = (not issecret(sz) and type(sz) == "number" and sz > 0) and sz or 12
+	ns.SetFont(fs, fsz, "OUTLINE")
 	if fs.GetTextColor and fs.SetTextColor then
 		local ok, r, g, b, a = pcall(fs.GetTextColor, fs)
 		if ok and type(r) == "number" and type(g) == "number" and type(b) == "number"
 			and not issecret(r) and not issecret(g) and not issecret(b) then
-			-- Parchment-backed toasts (e.g. Housing Endeavor Task Completed) use dark ink text
-			-- that becomes unreadable on our dark card; brighten dark ink to crisp gold/white.
+			-- Parchment-backed toasts (e.g. Housing Endeavor Task Completed) use dark low-saturation ink
+			-- that becomes unreadable on our dark card; keep Rare blue / Epic purple loot colors intact!
 			local lum = 0.299 * r + 0.587 * g + 0.114 * b
-			if lum < 0.45 then
+			local hi = math.max(r, g, b)
+			if lum < 0.30 and hi < 0.45 then
 				local alpha = (type(a) == "number" and not issecret(a) and a > 0) and a or 1
 				if isHeader and accent then
 					fs:SetTextColor(accent[1] * 0.45 + 0.55, accent[2] * 0.45 + 0.55, accent[3] * 0.45 + 0.55, alpha)
@@ -2339,6 +2555,88 @@ local function SyncOtherToastLayer(frame, card)
 	end
 end
 
+local toastOrigH = setmetatable({}, { __mode = "k" })
+
+-- Re-lays out internal icon and text of tall subdued toasts (LootWonAlertFrame, Mount/Pet/Toy,
+-- LootUpgrade, etc.) after compacting the frame to 58px / card to 54px so the icon and item name
+-- stay cleanly centered inside the card instead of overflowing the bottom border.
+local function LayoutCompactToast(frame, card)
+	if not (frame and card) then return end
+	local iconAnchor
+	if frame.lootItem then
+		local li = frame.lootItem
+		if li.SetSize then li:SetSize(40, 40) end
+		if li.ClearAllPoints and li.SetPoint then
+			li:ClearAllPoints()
+			li:SetPoint("LEFT", card, "LEFT", 10, 0)
+		end
+		if li.Icon and li.Icon.ClearAllPoints and li.Icon.SetAllPoints then
+			li.Icon:ClearAllPoints()
+			li.Icon:SetAllPoints(li)
+		end
+		for _, k in ipairs({ "IconOverlay", "IconOverlay2" }) do
+			if li[k] and li[k].ClearAllPoints and li[k].SetAllPoints then
+				li[k]:ClearAllPoints()
+				li[k]:SetAllPoints(li)
+			end
+		end
+		iconAnchor = li
+	elseif frame.Icon and frame.Icon.ClearAllPoints and frame.Icon.SetPoint then
+		if frame.Icon.SetSize then frame.Icon:SetSize(40, 40) end
+		frame.Icon:ClearAllPoints()
+		frame.Icon:SetPoint("LEFT", card, "LEFT", 10, 0)
+		if frame.Icon.Texture and frame.Icon.Texture.ClearAllPoints and frame.Icon.Texture.SetAllPoints then
+			frame.Icon.Texture:ClearAllPoints()
+			frame.Icon.Texture:SetAllPoints(frame.Icon)
+		end
+		iconAnchor = frame.Icon
+	elseif frame.IconTexture and frame.IconTexture.ClearAllPoints and frame.IconTexture.SetPoint then
+		if frame.IconTexture.SetSize then frame.IconTexture:SetSize(40, 40) end
+		frame.IconTexture:ClearAllPoints()
+		frame.IconTexture:SetPoint("LEFT", card, "LEFT", 10, 0)
+		iconAnchor = frame.IconTexture
+	end
+
+	local leftX = iconAnchor and 58 or 12
+	local lbl = frame.Label or frame.Title or frame.Unlocked
+	local nameFS = frame.ItemName or frame.Name
+	if lbl and nameFS and lbl ~= nameFS and lbl.ClearAllPoints and nameFS.ClearAllPoints then
+		lbl:ClearAllPoints()
+		lbl:SetPoint("TOPLEFT", card, "TOPLEFT", leftX, -8)
+		lbl:SetPoint("TOPRIGHT", card, "TOPRIGHT", -10, -8)
+		if lbl.SetJustifyH then lbl:SetJustifyH("LEFT") end
+		if lbl.SetWordWrap then lbl:SetWordWrap(false) end
+		ns.SetFont(lbl, 11, "OUTLINE")
+
+		nameFS:ClearAllPoints()
+		nameFS:SetPoint("TOPLEFT", lbl, "BOTTOMLEFT", 0, -2)
+		nameFS:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -10, 6)
+		if nameFS.SetJustifyH then nameFS:SetJustifyH("LEFT") end
+		if nameFS.SetJustifyV then nameFS:SetJustifyV("MIDDLE") end
+		if nameFS.SetWordWrap then nameFS:SetWordWrap(true) end
+		if nameFS.SetMaxLines then nameFS:SetMaxLines(2) end
+		ns.SetFont(nameFS, 12, "OUTLINE")
+	elseif nameFS and nameFS.ClearAllPoints then
+		nameFS:ClearAllPoints()
+		nameFS:SetPoint("LEFT", card, "LEFT", leftX, 0)
+		nameFS:SetPoint("RIGHT", card, "RIGHT", -10, 0)
+		if nameFS.SetJustifyH then nameFS:SetJustifyH("LEFT") end
+		if nameFS.SetJustifyV then nameFS:SetJustifyV("MIDDLE") end
+		if nameFS.SetWordWrap then nameFS:SetWordWrap(true) end
+		if nameFS.SetMaxLines then nameFS:SetMaxLines(2) end
+	end
+
+	if frame.RollTypeIcon and frame.RollTypeIcon.ClearAllPoints then
+		frame.RollTypeIcon:ClearAllPoints()
+		frame.RollTypeIcon:SetPoint("TOPRIGHT", card, "TOPRIGHT", -8, -7)
+		if frame.RollValue and frame.RollValue.ClearAllPoints then
+			frame.RollValue:ClearAllPoints()
+			frame.RollValue:SetPoint("RIGHT", frame.RollTypeIcon, "LEFT", -2, 0)
+		end
+	end
+end
+SK.LayoutCompactToast = LayoutCompactToast
+
 function SK.SkinOtherToast(frame, accent, subdued)
 	local c = cfg()
 	if not (c.enabled and c.otherToasts and frame) then
@@ -2358,13 +2656,18 @@ function SK.SkinOtherToast(frame, accent, subdued)
 	end
 	-- Restyle Blizzard toast fonts (and brighten dark parchment-ink text so it reads cleanly)
 	RestyleToastFonts(frame, col)
+	local fw = (frame.GetWidth and frame:GetWidth()) or 280
+	local fh = (frame.GetHeight and frame:GetHeight()) or 64
+	if issecret(fw) or type(fw) ~= "number" or fw < 180 then fw = 280 end
+	if issecret(fh) or type(fh) ~= "number" or fh < 48 then fh = 64 end
+	if not toastOrigH[frame] then toastOrigH[frame] = fh end
+	local origH = toastOrigH[frame]
+	local cw = math.min(340, math.max(250, fw - 12))
+	local ch = subdued and 54 or math.min(80, math.max(58, origH - 10))
+	local compact = subdued and origH > 60
 	local card = otherToastCards[frame]
 	if not card then
-		local fw = (frame.GetWidth and frame:GetWidth()) or 280
-		local fh = (frame.GetHeight and frame:GetHeight()) or 64
-		if issecret(fw) or type(fw) ~= "number" or fw < 180 then fw = 280 end
-		if issecret(fh) or type(fh) ~= "number" or fh < 48 then fh = 64 end
-		card = CreateToastCard(frame, math.min(340, math.max(250, fw - 12)), math.min(84, math.max(54, fh - 10)), false)
+		card = CreateToastCard(frame, cw, ch, false)
 		card:SetPoint("CENTER", frame, "CENTER", 0, 0)
 		card:HookScript("OnHide", function() toastLastAt[frame] = nil end)
 		if frame.HookScript then
@@ -2374,7 +2677,14 @@ function SK.SkinOtherToast(frame, accent, subdued)
 			end)
 		end
 		otherToastCards[frame] = card
+	else
+		card:SetSize(cw, ch)
+		if card.sheen then card.sheen:SetHeight(math.floor(ch * 0.45)) end
 	end
+	if compact and not (InCombatLockdown and InCombatLockdown()) and frame.SetHeight then
+		pcall(frame.SetHeight, frame, 58)
+	end
+	if compact then pcall(LayoutCompactToast, frame, card) end
 	SyncOtherToastLayer(frame, card)
 	if not (InCombatLockdown and InCombatLockdown()) and frame.SetScale then
 		pcall(frame.SetScale, frame, subdued and MinorToastScale() or ToastScale())
@@ -2390,6 +2700,7 @@ function SK.SkinOtherToast(frame, accent, subdued)
 				SyncOtherToastLayer(frame, card)
 				HideToastRegions(frame, false)
 				RestyleToastFonts(frame, col)
+				if compact then pcall(LayoutCompactToast, frame, card) end
 			end
 		end)
 	end
@@ -2818,7 +3129,25 @@ function SK.PreviewToast(kind)
 			if not self.dragging then return end
 			self.dragging = nil
 			self:StopMovingOrSizing()
-			local pt = ns.CalculatePoint and ns.CalculatePoint(self)
+			-- Compute the saved point against toastAnchor's own scale (and move dragged toast to slot 1)
+			-- so minor-scale or stacked preview toasts never jump on drop.
+			local a = EnsureToastAnchor()
+			local cx, cy = self:GetCenter()
+			local sSelf = (self.GetEffectiveScale and self:GetEffectiveScale()) or 1
+			local sAnchor = (a and a.GetEffectiveScale and a:GetEffectiveScale()) or 1
+			local pt
+			if a and cx and cy and sAnchor > 0 then
+				a:ClearAllPoints()
+				a:SetPoint("CENTER", UIParent, "BOTTOMLEFT", (cx * sSelf) / sAnchor, (cy * sSelf) / sAnchor)
+				pt = ns.CalculatePoint and ns.CalculatePoint(a)
+			else
+				pt = ns.CalculatePoint and ns.CalculatePoint(self)
+			end
+			-- Promote dragged preview to slot 1 so it stays right where dropped
+			for i = #activePreviews, 1, -1 do
+				if activePreviews[i] == self then table.remove(activePreviews, i); break end
+			end
+			table.insert(activePreviews, 1, self)
 			if pt then
 				cfg().toastPoint = pt
 				cfg().toastMove = true
@@ -2851,7 +3180,7 @@ function SK.PreviewToast(kind)
 		end)
 		p:SetScript("OnClick", function(self, btn)
 			if self.dragging then return end
-			if btn == "RightButton" or btn == "LeftButton" or btn == nil then DismissPreviewToast(self) end
+			if btn == "RightButton" or btn == nil then DismissPreviewToast(self) end
 		end)
 		local ag = p:CreateAnimationGroup()
 		local fadeIn = ag:CreateAnimation("Alpha")
@@ -2870,6 +3199,60 @@ function SK.PreviewToast(kind)
 	if p.fadeOutAG then p.fadeOutAG:Stop() end
 	p:SetAlpha(1)
 	local card = p.card
+	local rightAnchor = spec.badge and card.badge or card
+	local rightPt = spec.badge and "TOPLEFT" or "TOPRIGHT"
+	local rightOff = spec.badge and -10 or -12
+	if spec.subdued then
+		p:SetSize(312, 54)
+		if card.sheen then card.sheen:SetHeight(math.floor(54 * 0.45)) end
+		if card.iconBox then card.iconBox:SetSize(36, 36) end
+		if card.kicker then
+			card.kicker:ClearAllPoints()
+			card.kicker:SetPoint("TOPLEFT", 14 + 36 + 10, -6)
+			card.kicker:SetPoint("TOPRIGHT", rightAnchor, rightPt, rightOff, 0)
+		end
+		if card.kickerRule then
+			card.kickerRule:ClearAllPoints()
+			card.kickerRule:SetPoint("TOPLEFT", card.kicker, "BOTTOMLEFT", 0, -2)
+			card.kickerRule:SetPoint("TOPRIGHT", rightAnchor, rightPt, rightOff - 6, 0)
+		end
+		if card.title then
+			ns.SetFont(card.title, 13, "OUTLINE")
+			card.title:ClearAllPoints()
+			card.title:SetPoint("TOPLEFT", card.kickerRule, "BOTTOMLEFT", 0, -2)
+			card.title:SetPoint("TOPRIGHT", rightAnchor, rightPt, rightOff, 0)
+		end
+		if card.sub then
+			card.sub:ClearAllPoints()
+			card.sub:SetPoint("TOPLEFT", card.title, "BOTTOMLEFT", 0, -2)
+			card.sub:SetPoint("TOPRIGHT", rightAnchor, rightPt, rightOff, 0)
+		end
+	else
+		p:SetSize(328, 72)
+		if card.sheen then card.sheen:SetHeight(math.floor(72 * 0.45)) end
+		if card.iconBox then card.iconBox:SetSize(46, 46) end
+		if card.kicker then
+			card.kicker:ClearAllPoints()
+			card.kicker:SetPoint("TOPLEFT", 14 + 46 + 12, -10)
+			card.kicker:SetPoint("TOPRIGHT", rightAnchor, rightPt, rightOff, 0)
+		end
+		if card.kickerRule then
+			card.kickerRule:ClearAllPoints()
+			card.kickerRule:SetPoint("TOPLEFT", card.kicker, "BOTTOMLEFT", 0, -2)
+			card.kickerRule:SetPoint("TOPRIGHT", rightAnchor, rightPt, rightOff - 8, 0)
+		end
+		if card.title then
+			ns.SetFont(card.title, 15, "OUTLINE")
+			card.title:ClearAllPoints()
+			card.title:SetPoint("TOPLEFT", card.kickerRule, "BOTTOMLEFT", 0, -3)
+			card.title:SetPoint("TOPRIGHT", rightAnchor, rightPt, rightOff, 0)
+		end
+		if card.sub then
+			card.sub:ClearAllPoints()
+			card.sub:SetPoint("TOPLEFT", card.title, "BOTTOMLEFT", 0, -3)
+			card.sub:SetPoint("TOPRIGHT", rightAnchor, rightPt, rightOff, 0)
+		end
+	end
 	ApplyToastColors(card, spec.color, spec.subdued)
 	card.icon:SetTexture(ResolvePreviewIcon(spec))
 	ns.ZoomIcon(card.icon)
@@ -3564,8 +3947,11 @@ local function SkinOverlayCastbar()
 		end
 		bar:HookScript("OnShow", function(self) pcall(ApplyOverlayCastbar, self) end)
 		bar:HookScript("OnEvent", function(self, ev)
-			if self:IsShown() and (ev == "UNIT_SPELLCAST_START" or ev == "UNIT_SPELLCAST_CHANNEL_START" or ev == "UNIT_SPELLCAST_EMPOWER_START") then
-				pcall(ApplyOverlayCastbar, self)
+			if ev == "UNIT_SPELLCAST_START" or ev == "UNIT_SPELLCAST_CHANNEL_START" or ev == "UNIT_SPELLCAST_EMPOWER_START" then
+				pcall(function()
+					local shown = self:IsShown()
+					if not issecret(shown) and shown then ApplyOverlayCastbar(self) end
+				end)
 			end
 		end)
 	end
@@ -3574,10 +3960,514 @@ end
 SK.InitToastHooks = InitToastHooks
 SK.SkinOverlayCastbar = SkinOverlayCastbar
 
+-- Hide Blizzard's left-side Party / Raid Control Bar zero-taint via alpha + click-through (never :Hide()).
+-- Tracks SK.raidMgrHidden so Blizzard's frame is never touched when hideRaidManager is off, and records
+-- which children originally had mouse enabled so un-hiding never makes non-interactive overlays clickable.
+local raidMgrMouseWasOn = setmetatable({}, { __mode = "k" })
+local function SetFrameTreeMouse(obj, enabled, depth)
+	if not obj then return end
+	if obj.EnableMouse and not (obj.IsProtected and obj:IsProtected() and InCombatLockdown()) then
+		if not enabled then
+			if obj.IsMouseEnabled then
+				local ok, wasOn = pcall(obj.IsMouseEnabled, obj)
+				if ok and not issecret(wasOn) and wasOn then raidMgrMouseWasOn[obj] = true end
+			else
+				raidMgrMouseWasOn[obj] = true
+			end
+			pcall(obj.EnableMouse, obj, false)
+		elseif raidMgrMouseWasOn[obj] then
+			raidMgrMouseWasOn[obj] = nil
+			pcall(obj.EnableMouse, obj, true)
+		end
+	end
+	if (depth or 0) < 3 and obj.GetChildren then
+		local ok, kids = pcall(function() return { obj:GetChildren() } end)
+		if ok and type(kids) == "table" then
+			for _, kid in ipairs(kids) do SetFrameTreeMouse(kid, enabled, (depth or 0) + 1) end
+		end
+	end
+end
+
+local function ShouldHideRaidManager()
+	local c = cfg()
+	if c and c.hideRaidManager then return true end
+	if ns.Modules and ns.Modules.Loaded and not ns.Modules.Loaded("misc") then return false end
+	local ub = ns.db and ns.db.misc and ns.db.misc.utilityBar
+	if ub and ub.where == "never" then return true end
+	return false
+end
+
+local function ApplyRaidManagerVisibilityNow()
+	local mgr = _G.CompactRaidFrameManager
+	if not mgr then return end
+	local hide = ShouldHideRaidManager()
+	local tb = mgr.toggleButton or _G.CompactRaidFrameManagerToggleButton
+	local df = mgr.displayFrame or _G.CompactRaidFrameManagerDisplayFrame
+	if hide then
+		local wasHidden = SK.raidMgrHidden
+		SK.raidMgrHidden = true
+		if mgr.SetAlpha then mgr:SetAlpha(0) end
+		if tb and tb.SetAlpha then tb:SetAlpha(0) end
+		if df and df.SetAlpha then df:SetAlpha(0) end
+		if not wasHidden then
+			ns:RunOOC("hideRaidManagerMouse", function()
+				if not (ShouldHideRaidManager() and _G.CompactRaidFrameManager) then return end
+				local m = _G.CompactRaidFrameManager
+				if m.EnableMouse then m:EnableMouse(false) end
+				local t = m.toggleButton or _G.CompactRaidFrameManagerToggleButton
+				if t and t.EnableMouse then t:EnableMouse(false) end
+				local d = m.displayFrame or _G.CompactRaidFrameManagerDisplayFrame
+				if d then SetFrameTreeMouse(d, false, 0) end
+			end)
+		end
+	elseif SK.raidMgrHidden then
+		SK.raidMgrHidden = nil
+		if mgr.SetAlpha then mgr:SetAlpha(1) end
+		if tb and tb.SetAlpha then tb:SetAlpha(1) end
+		if df and df.SetAlpha then df:SetAlpha(1) end
+		ns:RunOOC("showRaidManagerMouse", function()
+			if ShouldHideRaidManager() or not _G.CompactRaidFrameManager then return end
+			local m = _G.CompactRaidFrameManager
+			if m.EnableMouse then m:EnableMouse(true) end
+			local t = m.toggleButton or _G.CompactRaidFrameManagerToggleButton
+			if t and t.EnableMouse then t:EnableMouse(true) end
+			local d = m.displayFrame or _G.CompactRaidFrameManagerDisplayFrame
+			if d then SetFrameTreeMouse(d, true, 0) end
+		end)
+	end
+end
+
+function SK.ApplyRaidManagerVisibility()
+	local mgr = _G.CompactRaidFrameManager
+	if mgr and not SK.raidMgrVisHooked then
+		SK.raidMgrVisHooked = true
+		if mgr.HookScript then
+			mgr:HookScript("OnShow", function()
+				if ShouldHideRaidManager() then pcall(ApplyRaidManagerVisibilityNow) end
+			end)
+		end
+		if _G.CompactRaidFrameManager_UpdateShown then
+			hooksecurefunc("CompactRaidFrameManager_UpdateShown", function()
+				if ShouldHideRaidManager() then pcall(ApplyRaidManagerVisibilityNow) end
+			end)
+		end
+		if _G.CompactRaidFrameManager_Expand then
+			hooksecurefunc("CompactRaidFrameManager_Expand", function()
+				if ShouldHideRaidManager() then pcall(ApplyRaidManagerVisibilityNow) end
+			end)
+		end
+		if _G.CompactRaidFrameManager_Collapse then
+			hooksecurefunc("CompactRaidFrameManager_Collapse", function()
+				if ShouldHideRaidManager() then pcall(ApplyRaidManagerVisibilityNow) end
+			end)
+		end
+	end
+	pcall(ApplyRaidManagerVisibilityNow)
+end
+
+local bagInfoBars = setmetatable({}, { __mode = "k" })
+local bagFooterHidden = setmetatable({}, { __mode = "k" })
+local tokenFrameHooked = setmetatable({}, { __mode = "k" })
+
+local function CommaNum(n)
+	local s = tostring(math.floor(n or 0))
+	local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+	return out:gsub("^,", "")
+end
+
+function SK.FormatGold(copper, compact, iconSize)
+	local sz = math.max(10, math.min(24, math.floor((iconSize or 13) * 0.92 + 0.5)))
+	local gIcon = string.format("|TInterface\\MoneyFrame\\UI-GoldIcon:%d:%d:0:0|t", sz, sz)
+	local sIcon = string.format("|TInterface\\MoneyFrame\\UI-SilverIcon:%d:%d:0:0|t", sz, sz)
+	local cIcon = string.format("|TInterface\\MoneyFrame\\UI-CopperIcon:%d:%d:0:0|t", sz, sz)
+	if type(copper) ~= "number" or issecret(copper) or copper < 0 then return "0" .. gIcon end
+	local g = math.floor(copper / 10000)
+	local s = math.floor((copper % 10000) / 100)
+	local c = math.floor(copper % 100)
+	if compact and g >= 1000 then
+		return CommaNum(g) .. gIcon
+	elseif g > 0 then
+		return string.format("%s%s %d%s %d%s", CommaNum(g), gIcon, s, sIcon, c, cIcon)
+	elseif s > 0 then
+		return string.format("%d%s %d%s", s, sIcon, c, cIcon)
+	end
+	return string.format("%d%s", c, cIcon)
+end
+
+local function WarbandCopper()
+	if not (C_Bank and C_Bank.FetchDepositedMoney) then return 0 end
+	local bt = (Enum and Enum.BankType and Enum.BankType.Account) or 2
+	local ok, v = pcall(C_Bank.FetchDepositedMoney, bt)
+	if ok and not issecret(v) and type(v) == "number" and v > 0 then return v end
+	return 0
+end
+
+local function FreeBagSlots()
+	if not (C_Container and C_Container.GetContainerNumFreeSlots and C_Container.GetContainerNumSlots) then return nil, nil end
+	local free, total = 0, 0
+	for bag = 0, 4 do
+		local okT, slots = pcall(C_Container.GetContainerNumSlots, bag)
+		if okT and not issecret(slots) and type(slots) == "number" and slots > 0 then
+			total = total + slots
+			local okF, f = pcall(C_Container.GetContainerNumFreeSlots, bag)
+			if okF and not issecret(f) and type(f) == "number" then free = free + f end
+		end
+	end
+	return free, total
+end
+
+local function GetBagFooterFrames(frame)
+	if not frame then return nil, nil end
+	local mf = frame.MoneyFrame or (frame == _G.ContainerFrame1 and _G.ContainerFrame1MoneyFrame) or nil
+	local tf = frame.TokenFrame or nil
+	local btf = _G.BackpackTokenFrame
+	if not tf and btf then
+		if frame == _G.ContainerFrameCombinedBags or frame == _G.ContainerFrame1 then tf = btf end
+	end
+	return mf, tf, (btf and btf ~= tf and (frame == _G.ContainerFrameCombinedBags or frame == _G.ContainerFrame1)) and btf or nil
+end
+
+local function SetFooterPieceHidden(obj, hide)
+	if not obj then return end
+	if hide then
+		bagFooterHidden[obj] = true
+		if obj.SetAlpha then obj:SetAlpha(0) end
+		if obj.EnableMouse and not (obj.IsProtected and obj:IsProtected() and InCombatLockdown()) then
+			pcall(obj.EnableMouse, obj, false)
+		end
+		for _, k in ipairs({ "GoldButton", "SilverButton", "CopperButton" }) do
+			local btn = obj[k] or (obj.GetName and obj:GetName() and _G[obj:GetName() .. k])
+			if btn and btn.EnableMouse and not (btn.IsProtected and btn:IsProtected() and InCombatLockdown()) then
+				pcall(btn.EnableMouse, btn, false)
+			end
+		end
+		if type(obj.Tokens) == "table" then
+			for _, tok in ipairs(obj.Tokens) do
+				if tok and tok.EnableMouse and not (tok.IsProtected and tok:IsProtected() and InCombatLockdown()) then
+					pcall(tok.EnableMouse, tok, false)
+				end
+			end
+		end
+	elseif bagFooterHidden[obj] then
+		bagFooterHidden[obj] = nil
+		if obj.SetAlpha then obj:SetAlpha(1) end
+		if obj.EnableMouse and not (obj.IsProtected and obj:IsProtected() and InCombatLockdown()) then
+			pcall(obj.EnableMouse, obj, true)
+		end
+		for _, k in ipairs({ "GoldButton", "SilverButton", "CopperButton" }) do
+			local btn = obj[k] or (obj.GetName and obj:GetName() and _G[obj:GetName() .. k])
+			if btn and btn.EnableMouse and not (btn.IsProtected and btn:IsProtected() and InCombatLockdown()) then
+				pcall(btn.EnableMouse, btn, true)
+			end
+		end
+		if type(obj.Tokens) == "table" then
+			for _, tok in ipairs(obj.Tokens) do
+				if tok and tok.EnableMouse and not (tok.IsProtected and tok:IsProtected() and InCombatLockdown()) then
+					pcall(tok.EnableMouse, tok, true)
+				end
+			end
+		end
+	end
+end
+
+local function SetDefaultBagFooterHidden(frame, hide)
+	local mf, tf, btf = GetBagFooterFrames(frame)
+	SetFooterPieceHidden(mf, hide)
+	SetFooterPieceHidden(tf, hide)
+	SetFooterPieceHidden(btf, hide)
+	if hide then
+		for _, t in ipairs({ tf, btf }) do
+			if t and t.HookScript and not tokenFrameHooked[t] then
+				tokenFrameHooked[t] = true
+				t:HookScript("OnShow", function()
+					local c = cfg()
+					if c.enabled and c.bags and c.bagInfo then SK.RefreshBagInfo() end
+				end)
+			end
+		end
+	end
+end
+
+function SK.StyleBagFonts(frame)
+	if not frame then return end
+	local c = cfg()
+	if not (c.enabled and c.bags) then return end
+	local gSz = math.min(16, c.bagGoldSize or 13)
+	local cSz = math.min(16, c.bagCurrencySize or 12)
+	local mf, tf = GetBagFooterFrames(frame)
+	if mf then
+		for _, k in ipairs({ "GoldButton", "SilverButton", "CopperButton" }) do
+			local btn = mf[k] or (mf.GetName and mf:GetName() and _G[mf:GetName() .. k])
+			local fs = btn and ((btn.GetFontString and btn:GetFontString()) or btn.Text)
+			if fs then ns.SetFont(fs, gSz, "OUTLINE") end
+		end
+	end
+	if tf then
+		local list = tf.Tokens
+		if type(list) == "table" then
+			for _, tok in ipairs(list) do
+				if tok and tok.Count then ns.SetFont(tok.Count, cSz, "OUTLINE") end
+			end
+		end
+		if tf.GetChildren then
+			for _, ch in ipairs({ tf:GetChildren() }) do
+				if ch and ch.Count then ns.SetFont(ch.Count, cSz, "OUTLINE") end
+			end
+		end
+	end
+end
+
+local function IsPrimaryBagFrame(frame)
+	if frame == _G.ContainerFrameCombinedBags then return true end
+	if frame == _G.ContainerFrame1 and not (_G.ContainerFrameCombinedBags and _G.ContainerFrameCombinedBags:IsShown()) then return true end
+	return false
+end
+
+function SK.UpdateBagInfo(frame)
+	if not frame then return end
+	local c = cfg()
+	local bar = bagInfoBars[frame]
+	if not (c.enabled and c.bags and c.bagInfo and IsPrimaryBagFrame(frame)) then
+		if bar then bar:Hide() end
+		SetDefaultBagFooterHidden(frame, false)
+		if c.enabled and c.bags then SK.StyleBagFonts(frame) end
+		return
+	end
+	SK.StyleBagFonts(frame)
+	SetDefaultBagFooterHidden(frame, true)
+	if not bar then
+		if InCombatLockdown and InCombatLockdown() then
+			ns:RunOOC("bagInfoCreate", function()
+				if frame and frame.IsShown and frame:IsShown() then pcall(SK.UpdateBagInfo, frame) end
+			end)
+			return
+		end
+		bar = CreateFrame("Frame", nil, frame)
+		bar:EnableMouse(true)
+		bar.bg = bar:CreateTexture(nil, "BACKGROUND")
+		bar.bg:SetAllPoints()
+		ns.CreateBackdrop(bar, 0, true)
+		bar.gold = ns.CreateText(bar, 13, "RIGHT")
+		bar.gold:SetPoint("TOPRIGHT", bar, "TOPRIGHT", -10, -4)
+		bar.gold:SetWordWrap(false)
+		bar.wbGold = ns.CreateText(bar, 12, "LEFT")
+		bar.wbGold:SetPoint("TOPLEFT", bar, "TOPLEFT", 8, -4)
+		bar.wbGold:SetPoint("RIGHT", bar.gold, "LEFT", -6, 0)
+		bar.wbGold:SetWordWrap(false)
+		bar.sep = bar:CreateTexture(nil, "BORDER")
+		bar.sep:SetHeight(1)
+		bar.sep:SetColorTexture(1, 1, 1, 0.08)
+		bar.currSlots = {}
+		bar.curr = ns.CreateText(bar, 12, "RIGHT")
+		bar.curr:Hide()
+		bar:SetScript("OnEnter", function(self)
+			if not GameTooltip then return end
+			GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+			GameTooltip:SetText("Gold & Currencies", 1, 0.82, 0.25)
+			local myG = GetMoney and GetMoney() or 0
+			local myGNum = (not issecret(myG) and type(myG) == "number") and myG or nil
+			local wbG = WarbandCopper()
+			GameTooltip:AddDoubleLine("Character", SK.FormatGold(myG), 0.9, 0.9, 0.9, 1, 1, 1)
+			if wbG > 0 then
+				GameTooltip:AddDoubleLine("Warband Bank", SK.FormatGold(wbG), 0.65, 0.82, 1.0, 1, 1, 1)
+				if myGNum then
+					GameTooltip:AddDoubleLine("Total", SK.FormatGold(myGNum + wbG), 1, 0.82, 0.25, 1, 1, 1)
+				end
+			end
+			local free, total = FreeBagSlots()
+			if free and total then
+				GameTooltip:AddDoubleLine("Free bag slots", string.format("%d / %d", free, total), 0.8, 0.8, 0.8, 1, 1, 1)
+			end
+			if C_CurrencyInfo and C_CurrencyInfo.GetBackpackCurrencyInfo then
+				local addedHeader = false
+				for i = 1, 20 do
+					local ok, info = pcall(C_CurrencyInfo.GetBackpackCurrencyInfo, i)
+					if not (ok and ns.istable(info)) then break end
+					if not issecret(info.name) and info.name and not issecret(info.quantity) then
+						if not addedHeader then
+							GameTooltip:AddLine(" ")
+							GameTooltip:AddLine("Tracked Currencies", 1, 0.82, 0.25)
+							addedHeader = true
+						end
+						local iconStr = (info.iconFileID and not issecret(info.iconFileID)) and ("|T" .. tostring(info.iconFileID) .. ":14:14:0:0|t ") or ""
+						GameTooltip:AddDoubleLine(iconStr .. info.name, CommaNum(info.quantity), 0.9, 0.9, 0.9, 1, 1, 1)
+					end
+				end
+			end
+			GameTooltip:Show()
+		end)
+		bar:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+		bagInfoBars[frame] = bar
+	end
+
+	local mf = GetBagFooterFrames(frame)
+	local anchorTop = (mf and mf.IsShown and mf:IsShown()) and mf or nil
+	bar:ClearAllPoints()
+	if anchorTop then
+		bar:SetPoint("TOP", anchorTop, "TOP", 0, 2)
+		bar:SetPoint("LEFT", frame, "LEFT", 0, 0)
+		bar:SetPoint("RIGHT", frame, "RIGHT", 0, 0)
+		local lvl = (anchorTop.GetFrameLevel and anchorTop:GetFrameLevel()) or (frame.GetFrameLevel and frame:GetFrameLevel()) or 1
+		bar:SetFrameLevel(lvl + 5)
+	else
+		bar:SetPoint("TOPLEFT", frame, "BOTTOMLEFT", 0, -1)
+		bar:SetPoint("TOPRIGHT", frame, "BOTTOMRIGHT", 0, -1)
+	end
+
+	local frameW = (frame.GetWidth and frame:GetWidth()) or 320
+	if issecret(frameW) or type(frameW) ~= "number" or frameW < 120 then frameW = 320 end
+	local gSz = c.bagGoldSize or 13
+	local cSz = c.bagCurrencySize or 12
+	local col = Color()
+	bar.bg:SetColorTexture(col[1], col[2], col[3], math.max(0.92, c.alpha or 0.92))
+	ns.SetFont(bar.gold, gSz, "OUTLINE")
+	ns.SetFont(bar.wbGold, math.max(10, gSz - 1), "OUTLINE")
+	ns.SetFont(bar.curr, cSz, "OUTLINE")
+
+	local myG = GetMoney and GetMoney() or 0
+	bar.gold:SetText(SK.FormatGold(myG, false, gSz))
+	local wbG = (c.bagWarbandGold ~= false) and WarbandCopper() or 0
+
+	local items = {}
+	if C_CurrencyInfo and C_CurrencyInfo.GetBackpackCurrencyInfo then
+		for i = 1, 20 do
+			local ok, info = pcall(C_CurrencyInfo.GetBackpackCurrencyInfo, i)
+			if not (ok and ns.istable(info)) then break end
+			if not issecret(info.quantity) and info.quantity ~= nil then
+				local iconID = (info.iconFileID and not issecret(info.iconFileID)) and info.iconFileID or nil
+				items[#items + 1] = { count = CommaNum(info.quantity), icon = iconID }
+			end
+		end
+	end
+
+	local gRowH = math.max(18, gSz + 5)
+	local footerH = 26
+	if anchorTop and anchorTop.GetTop and frame.GetBottom then
+		local mt, fb = anchorTop:GetTop(), frame:GetBottom()
+		if type(mt) == "number" and type(fb) == "number" and not issecret(mt) and not issecret(fb) then
+			local span = mt - fb + 2
+			if span >= 20 and span <= 90 then footerH = math.ceil(span) end
+		end
+	end
+
+	if wbG > 0 and frameW >= 260 then
+		bar.wbGold:SetText("|cff88bbffWB|r " .. SK.FormatGold(wbG, true, math.max(10, gSz - 1)))
+		bar.wbGold:Show()
+	elseif #items == 0 and frameW >= 260 then
+		local free, total = FreeBagSlots()
+		bar.wbGold:SetText((free and total) and string.format("|cffaaaaaaFree: %d/%d|r", free, total) or "")
+		bar.wbGold:SetShown(free ~= nil)
+	else
+		bar.wbGold:SetText("")
+		bar.wbGold:Hide()
+	end
+
+	local slots = bar.currSlots
+	if not slots then slots = {}; bar.currSlots = slots end
+	if #items > 0 then
+		local wide = frameW >= 260
+		local rightPad, leftPad = 8, 8
+		local gap = wide and 10 or 7
+		local iconSz = math.max(12, math.min(22, cSz + 1))
+		local cLineH = math.max(iconSz + 2, cSz + 4)
+		local availW = math.max(80, frameW - leftPad - rightPad)
+		local row, cursor = 0, 0
+		-- Place tracked currencies right-to-left: index 1 (oldest/first tracked) on the far right,
+		-- most recently tracked on the left, using real Texture + FontString slots so icons never
+		-- bleed outside the bag border.
+		for i, it in ipairs(items) do
+			local s = slots[i]
+			if not s then
+				s = {
+					icon = bar:CreateTexture(nil, "ARTWORK"),
+					text = ns.CreateText(bar, cSz, "RIGHT"),
+				}
+				s.text:SetWordWrap(false)
+				slots[i] = s
+			end
+			ns.SetFont(s.text, cSz, "OUTLINE")
+			s.text:SetText(it.count)
+			local hasIcon = it.icon ~= nil
+			if hasIcon then
+				s.icon:SetSize(iconSz, iconSz)
+				s.icon:SetTexture(it.icon)
+				ns.ZoomIcon(s.icon)
+				s.icon:Show()
+			else
+				s.icon:Hide()
+			end
+			local tw = s.text.GetStringWidth and s.text:GetStringWidth() or 0
+			if issecret(tw) or type(tw) ~= "number" or tw <= 0 then
+				tw = #it.count * (cSz * 0.62)
+			end
+			local slotW = math.ceil(tw) + (hasIcon and (iconSz + 3) or 0)
+			if cursor > 0 and (cursor + gap + slotW) > availW then
+				row = row + 1
+				cursor = 0
+			end
+			local xOff = -(rightPad + cursor + (cursor > 0 and gap or 0))
+			local yOff = -(gRowH + 6 + row * (cLineH + 2))
+			local iconY = yOff - math.floor(math.max(0, cLineH - iconSz) / 2)
+			if hasIcon then
+				s.icon:ClearAllPoints()
+				s.icon:SetPoint("TOPRIGHT", bar, "TOPRIGHT", xOff, iconY)
+				s.text:ClearAllPoints()
+				s.text:SetPoint("RIGHT", s.icon, "LEFT", -3, 0)
+			else
+				s.text:ClearAllPoints()
+				s.text:SetPoint("TOPRIGHT", bar, "TOPRIGHT", xOff, yOff)
+			end
+			s.xOff = xOff
+			s.row = row
+			s.text:Show()
+			cursor = (cursor > 0 and (cursor + gap) or 0) + slotW
+		end
+		for i = #items + 1, #slots do
+			slots[i].icon:Hide()
+			slots[i].text:Hide()
+		end
+		local numRows = row + 1
+		local cRowH = numRows * cLineH + (numRows > 1 and (numRows - 1) * 2 or 0)
+		bar.sep:ClearAllPoints()
+		bar.sep:SetPoint("TOPLEFT", bar, "TOPLEFT", 6, -(gRowH + 3))
+		bar.sep:SetPoint("TOPRIGHT", bar, "TOPRIGHT", -6, -(gRowH + 3))
+		bar.sep:Show()
+		bar:SetHeight(math.max(footerH, gRowH + cRowH + 10))
+	else
+		for i = 1, #slots do
+			slots[i].icon:Hide()
+			slots[i].text:Hide()
+		end
+		bar.sep:Hide()
+		bar:SetHeight(math.max(footerH, gRowH + 8))
+	end
+	bar:Show()
+end
+
+function SK.RefreshBagInfo()
+	local c = cfg()
+	for _, name in ipairs({ "ContainerFrameCombinedBags", "ContainerFrame1" }) do
+		local f = _G[name]
+		if f then
+			if c.enabled and c.bags and f.IsShown and f:IsShown() then
+				pcall(SK.UpdateBagInfo, f)
+			elseif not (c.enabled and c.bags and c.bagInfo) then
+				if bagInfoBars[f] then bagInfoBars[f]:Hide() end
+				SetDefaultBagFooterHidden(f, false)
+			end
+		end
+	end
+end
+SK.BagInfoBarFor = function(f) return bagInfoBars[f] end
+
 function SK:Init()
 	ns:On("ACHIEVEMENT_EARNED", function(_, id, alreadyEarned)
 		SK.OnAchievementEarned(id, alreadyEarned)
 	end)
+	for _, ev in ipairs({ "PLAYER_MONEY", "ACCOUNT_MONEY", "CURRENCY_DISPLAY_UPDATE", "BAG_UPDATE_DELAYED" }) do
+		ns:On(ev, function() SK.RefreshBagInfo() end)
+	end
+	SK.ApplyRaidManagerVisibility()
 	if not cfg().enabled then return end
 	if not SK.panelTabsHooked then
 		SK.panelTabsHooked = true
@@ -3636,6 +4526,8 @@ function SK:Refresh()
 		RestoreAlertFramePoint()
 	end
 	if ns.RefreshCloseButtons then ns.RefreshCloseButtons() end
+	SK.ApplyRaidManagerVisibility()
+	SK.RefreshBagInfo()
 end
 
 ns:RegisterModule("Skins", SK)

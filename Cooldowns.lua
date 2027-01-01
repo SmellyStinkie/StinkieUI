@@ -25,7 +25,8 @@ local skinned = setmetatable({}, { __mode = "k" })
 local function Restyle(fs, outline)
 	if not fs or not fs.GetFont then return end
 	local _, size = fs:GetFont()
-	ns.SetFont(fs, size or 14, outline or "OUTLINE")
+	if ns.issecret(size) or type(size) ~= "number" or size <= 0 then size = 14 end
+	ns.SetFont(fs, size, outline or "OUTLINE")
 	fs:SetShadowOffset(0, 0)
 end
 
@@ -33,8 +34,11 @@ local function StripMaskAndOverlay(holder, icon)
 	for _, r in ipairs({ holder:GetRegions() }) do
 		if r:IsObjectType("MaskTexture") then
 			icon:RemoveMaskTexture(r)
-		elseif r ~= icon and r:IsObjectType("Texture") and r:GetAtlas() == OVERLAY_ATLAS then
-			r:SetAlpha(0)
+		elseif r ~= icon and r:IsObjectType("Texture") then
+			local atlas = r:GetAtlas()
+			if not ns.issecret(atlas) and atlas == OVERLAY_ATLAS then
+				r:SetAlpha(0)
+			end
 		end
 	end
 end
@@ -86,7 +90,9 @@ local function SkinItem(item, force)
 		if cd then
 			cd:SetSwipeTexture(ns.TEXTURE)
 			cd:SetDrawEdge(false)
-			cd:SetCountdownFont(ns.GetCountdownFont(item:GetWidth() * 0.42))
+			local w = item:GetWidth()
+			if ns.issecret(w) or type(w) ~= "number" or w <= 0 then w = 36 end
+			cd:SetCountdownFont(ns.GetCountdownFont(w * 0.42))
 		end
 		if item.ChargeCount then Restyle(item.ChargeCount.Current) end
 		if item.Applications then Restyle(item.Applications.Applications) end
@@ -100,7 +106,7 @@ CD.SkinItem = SkinItem
 -- only: nothing is written into Blizzard's items.
 ---------------------------------------------------------------------------
 function CD.Unusable(spellID)
-	if not (ns.db.cooldowns.grayUnusable and spellID) then return false end
+	if not (ns.db.cooldowns.grayUnusable and spellID and not ns.issecret(spellID)) then return false end
 	local usable = C_Spell.IsSpellUsable(spellID)
 	if ns.issecret(usable) then return false end -- can't be read: leave the icon as Blizzard has it
 	return not usable
@@ -109,7 +115,8 @@ end
 local grayed = setmetatable({}, { __mode = "k" })
 
 function CD.ApplyUsable(item)
-	local icon = item:GetIconTexture()
+	local icon = item and item.GetIconTexture and item:GetIconTexture()
+	if not icon then return end
 	if CD.Unusable(item:GetSpellID()) then
 		grayed[item] = true
 		icon:SetDesaturated(true)
@@ -150,21 +157,27 @@ local function CenterViewer(viewer)
 	local items, total = {}, 0
 	if viewer.itemFramePool then
 		for item in viewer.itemFramePool:EnumerateActive() do
-			if item.layoutIndex then
+			local idx = item.layoutIndex
+			if not ns.issecret(idx) and type(idx) == "number" then
 				total = total + 1
-				if item:IsShown() then table.insert(items, item) end
+				local shown = item:IsShown()
+				if not ns.issecret(shown) and shown then table.insert(items, item) end
 			end
 		end
 	end
 	if #items == 0 then return end
 	table.sort(items, function(a, b) return a.layoutIndex < b.layoutIndex end)
 
-	local stride = math.max(1, viewer.stride or viewer.iconLimit or #items)
-	local pad = viewer.childXPadding or 2
-	local padY = viewer.childYPadding or pad
+	local rawStride = viewer.stride or viewer.iconLimit or #items
+	if ns.issecret(rawStride) or type(rawStride) ~= "number" then rawStride = #items end
+	local stride = math.max(1, rawStride)
+	local pad = (not ns.issecret(viewer.childXPadding) and type(viewer.childXPadding) == "number") and viewer.childXPadding or 2
+	local padY = (not ns.issecret(viewer.childYPadding) and type(viewer.childYPadding) == "number") and viewer.childYPadding or pad
 	local first = items[1]
 	local scale = first:GetScale()
-	local w, h = first:GetWidth() * scale, first:GetHeight() * scale
+	local fw, fh = first:GetWidth(), first:GetHeight()
+	if ns.issecret(scale) or ns.issecret(fw) or ns.issecret(fh) or not scale or scale <= 0 or not fw or not fh then return end
+	local w, h = fw * scale, fh * scale
 	local goingUp = viewer.layoutFramesGoingUp
 
 	-- Blizzard shrinks the viewer to fit only the icons it shows, and Edit Mode keeps whichever
@@ -175,14 +188,15 @@ local function CenterViewer(viewer)
 	local fullCount = math.min(stride, math.max(total, #items))
 	local fullWidth = fullCount * w + (fullCount - 1) * pad
 	local edge, base = "", 0
-	if type(point) == "string" and point:find("LEFT") then
+	if not ns.issecret(point) and type(point) == "string" and point:find("LEFT") then
 		edge, base = "LEFT", fullWidth / 2
-	elseif type(point) == "string" and point:find("RIGHT") then
+	elseif not ns.issecret(point) and type(point) == "string" and point:find("RIGHT") then
 		edge, base = "RIGHT", -fullWidth / 2
 	end
 	local vAnchor = goingUp and "BOTTOM" or "TOP"
 	local relPoint = vAnchor .. edge
 
+	local inCombat = InCombatLockdown()
 	local rows = math.ceil(#items / stride)
 	for row = 0, rows - 1 do
 		local startIndex = row * stride + 1
@@ -190,13 +204,15 @@ local function CenterViewer(viewer)
 		local rowWidth = count * w + (count - 1) * pad
 		for i = 0, count - 1 do
 			local item = items[startIndex + i]
-			local x = base - rowWidth / 2 + i * (w + pad)
-			local y = row * (h + padY)
-			item:ClearAllPoints()
-			if goingUp then
-				item:SetPoint("BOTTOMLEFT", viewer, relPoint, x / scale, y / scale)
-			else
-				item:SetPoint("TOPLEFT", viewer, relPoint, x / scale, -y / scale)
+			if not (inCombat and item.IsProtected and item:IsProtected()) then
+				local x = base - rowWidth / 2 + i * (w + pad)
+				local y = row * (h + padY)
+				item:ClearAllPoints()
+				if goingUp then
+					item:SetPoint("BOTTOMLEFT", viewer, relPoint, x / scale, y / scale)
+				else
+					item:SetPoint("TOPLEFT", viewer, relPoint, x / scale, -y / scale)
+				end
 			end
 		end
 	end
@@ -385,10 +401,11 @@ function ButtonMixin:GetTargetInfo()
 end
 
 function ButtonMixin:GetIsPingable()
-	return self.kind ~= nil
+	return self.kind ~= nil and not self.procHidden
 end
 
 local function OnEnter(self)
+	if self.procHidden then return end
 	GameTooltip:SetOwner(self, "ANCHOR_TOP")
 	if self.kind == "spell" or self.kind == "proc" then
 		GameTooltip:SetSpellByID(CurrentSpell(self.id))
@@ -459,9 +476,12 @@ local function UpdateButton(b)
 	-- Heroic Strike). It keeps its place in the bar, so nothing moves and it works in combat.
 	if kind == "proc" then
 		local upgraded = CurrentSpell(id) ~= id
+		b.procHidden = not upgraded
 		b:SetAlpha(upgraded and 1 or 0)
 		if not upgraded then return end
 		kind = "spell"
+	else
+		b.procHidden = nil
 	end
 	if kind == "spell" then
 		id = CurrentSpell(id)
@@ -566,7 +586,8 @@ local function SetupButton(b, entry)
 		b.kind, b.id, b.itemID = "slot", id, itemID
 		b.Icon:SetTexture(GetInventoryItemTexture("player", id))
 	elseif kind == "item" and id then
-		if C_Item.GetItemCount(id, false, true) == 0 then return false end -- none in your bags
+		local cnt = C_Item.GetItemCount(id, false, true)
+		if not ns.issecret(cnt) and cnt == 0 then return false end -- none in your bags
 		b.kind, b.id, b.itemID = "item", id, id
 		b.Icon:SetTexture(C_Item.GetItemIconByID(id))
 	else
@@ -612,6 +633,12 @@ function CD.RebuildBar(index)
 	local cfg = ns.db.cooldowns.bars[index]
 	if not bar then return end
 	bar.cfg = cfg
+	bar.SUIActive = cfg.enabled
+	if not cfg.enabled then
+		for _, b in ipairs(bar.buttons) do b:Hide() end
+		bar:Hide()
+		return
+	end
 	for _, b in ipairs(bar.buttons) do b:Hide() end
 	local i = 0
 	for _, entry in ipairs(cfg.entries) do
