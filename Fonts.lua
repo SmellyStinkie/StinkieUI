@@ -83,6 +83,51 @@ local WORLD_NAME_FONT_OBJECTS = {
 	"SystemFont_NamePlateCastBar", "SystemFont_World", "SystemFont_World_ThickOutline",
 }
 
+local COMBAT_TEXT_FONT_OBJECTS = {
+	"CombatTextFont", "CombatTextFontOutline",
+}
+
+-- Apply the chosen font to Blizzard_CombatText's font objects and pooled CombatText1..20 lines
+-- whenever combatTextFont or globalFont is on, so scrolling lines (including Absorb) match.
+function GF.ApplyCombatTextFont()
+	if CJK[GetLocale()] then return end
+	local want = ns.db and (ns.db.combatTextFont or ns.db.globalFont)
+	if not want then
+		if GF.combatTextFontApplied then
+			for _, name in ipairs(COMBAT_TEXT_FONT_OBJECTS) do
+				local obj, o = _G[name], original[name]
+				if type(obj) == "table" and obj.SetFont and o and o[1] then
+					obj:SetFont(o[1], o[2], o[3] or "")
+				end
+			end
+			GF.combatTextFontApplied = nil
+		end
+		return
+	end
+	local path = ns.GetFontPath()
+	if not ns.FontLoads(path) then return end
+	for _, name in ipairs(COMBAT_TEXT_FONT_OBJECTS) do
+		local obj = _G[name]
+		if type(obj) == "table" and obj.GetFont and obj.SetFont then
+			local p, size, flags = obj:GetFont()
+			if size and size > 0 then
+				if not original[name] then original[name] = { p, size, flags } end
+				if p ~= path then obj:SetFont(path, size, flags or "") end
+			end
+		end
+	end
+	for i = 1, 20 do
+		local fs = _G["CombatText" .. i]
+		if type(fs) == "table" and fs.GetFont and fs.SetFont then
+			local p, size, flags = fs:GetFont()
+			if size and size > 0 and p ~= path then
+				pcall(fs.SetFont, fs, path, size, flags or "")
+			end
+		end
+	end
+	GF.combatTextFontApplied = true
+end
+
 -- Apply the chosen font to Blizzard's world/nameplate font objects and UNIT_NAME_FONT globals
 -- whenever worldNameFont is on (even if globalFont is off), and restore them if turned off.
 function GF.ApplyWorldNameFont()
@@ -123,9 +168,11 @@ for _, n in ipairs(WORLD_NAME_FONT_OBJECTS) do WORLD_NAME_FONT_SET[n] = true end
 function GF:Apply()
 	GF.ApplyWorldNameSize()
 	GF.ApplyWorldNameFont()
+	GF.ApplyCombatTextFont()
 	if not ns.db.globalFont then
 		if applied then GF:Restore() end
 		GF.ApplyWorldNameFont()
+		GF.ApplyCombatTextFont()
 		return
 	end
 	if CJK[GetLocale()] then return end
@@ -196,6 +243,9 @@ function GF:Init()
 	GF.ApplyWorldNameSize()
 	Queue()
 	ns:On("ADDON_LOADED", function(_, name)
+		if name == "Blizzard_CombatText" then
+			GF.ApplyCombatTextFont()
+		end
 		-- only Blizzard UI addons introduce new Blizzard font objects; skip third-party addons once applied
 		if not applied or (type(name) == "string" and name:find("^Blizzard_") ~= nil) then
 			Queue()

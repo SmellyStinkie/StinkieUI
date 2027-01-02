@@ -294,7 +294,10 @@ function DT:Init()
 	ns:On("PLAYER_ENTERING_WORLD", function() DT.Apply() end)
 	DT.HookScrollingText()
 	ns:On("ADDON_LOADED", function(_, name)
-		if name == "Blizzard_CombatText" then DT.HookScrollingText() end
+		if name == "Blizzard_CombatText" then
+			DT.HookScrollingText()
+			if ns.GlobalFont and ns.GlobalFont.ApplyCombatTextFont then ns.GlobalFont.ApplyCombatTextFont() end
+		end
 	end)
 end
 

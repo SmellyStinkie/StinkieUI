@@ -217,7 +217,7 @@ function BM.ReadObjectives(mapID)
 		local pos = info and info.position
 		local name = info and readable(info.name) and info.name or nil
 		if pos and readable(pos.x) and readable(pos.y) and not L.IsGraveyard(name) then
-			local atlas = readable(info.atlasName) and info.atlasName or nil
+			local atlas = readable(info.atlasName) and info.atlasName ~= "" and info.atlasName or nil
 			local index = readable(info.textureIndex) and info.textureIndex or nil
 			if atlas or index then
 				found[#found + 1] = { kind = "node", name = name, x = pos.x, y = pos.y, atlas = atlas, poiIndex = index }
@@ -233,7 +233,7 @@ function BM.ReadObjectives(mapID)
 				if pos and readable(pos.x) and readable(pos.y) then
 					if L.IsFlagName(name) then
 						found[#found + 1] = { kind = "flag", color = TEAM.Neutral, x = pos.x, y = pos.y }
-					elseif readable(info.atlasName) then
+					elseif readable(info.atlasName) and info.atlasName ~= "" then
 						found[#found + 1] = { kind = "node", name = name, x = pos.x, y = pos.y, atlas = info.atlasName }
 					end
 				end
@@ -312,12 +312,13 @@ local function GetPin(i)
 end
 
 local function SetArt(p, pin)
-	local art = pin.atlas or pin.poiIndex or (pin.healer and "cross") or pin.kind
+	local atlas = (pin.atlas and pin.atlas ~= "") and pin.atlas or nil
+	local art = atlas or pin.poiIndex or (pin.healer and "cross") or pin.kind
 	if p.art == art then return end
 	p.art = art
 	p.icon:SetTexCoord(0, 1, 0, 1)
-	if pin.atlas then
-		p.icon:SetAtlas(pin.atlas)
+	if atlas then
+		p.icon:SetAtlas(atlas)
 	elseif pin.poiIndex then
 		p.icon:SetTexture(POI_ICONS, "CLAMP", "CLAMP", "TRILINEAR")
 		p.icon:SetTexCoord(C_Minimap.GetPOITextureCoords(pin.poiIndex))
@@ -733,6 +734,7 @@ BM.styleRound = 0
 function BM:Refresh()
 	if not BM.frame then return end
 	BM.styleRound = BM.styleRound + 1 -- name text picks up the options on the next draw
+	BM.frame:SetScale(ns.db.scale)
 	if not BM.moving then ns:ApplyPoint(BM.frame, cfg().point) end
 	if BM.Preview() then
 		BM.frame:SetFrameStrata("HIGH")

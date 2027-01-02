@@ -150,7 +150,12 @@ end
 
 -- Like FindRowForUnit but ignores existing bindings (carrier marker).
 function Side:FindRowLoose(unit)
-	if not UnitExists(unit) then return nil end
+	local exists = UnitExists(unit)
+	if not (readable(exists) and exists) then return nil end
+	local isP = UnitIsPlayer(unit)
+	if not (readable(isP) and isP) then return nil end
+	local bound = self.rowByUnit[unit]
+	if bound then return bound end
 	local name, realm = UnitName(unit)
 	if readable(name) then
 		local full = (readable(realm) and realm ~= "") and (name .. "-" .. realm) or name
@@ -158,9 +163,14 @@ function Side:FindRowLoose(unit)
 	end
 	local _, classToken = UnitClass(unit)
 	if not readable(classToken) then return nil end
+	local raceName = UnitRace(unit)
 	local hit, count = nil, 0
 	for _, row in ipairs(self.rows) do
-		if row.entry and row.entry.classToken == classToken then hit, count = row, count + 1 end
+		local e = row.entry
+		if e and e.classToken == classToken
+			and (not readable(raceName) or not e.race or e.race == raceName) then
+			hit, count = row, count + 1
+		end
 	end
 	return count == 1 and hit or nil
 end
@@ -357,8 +367,21 @@ function Side:UpdateRowPower(row)
 	end
 end
 
+local function UnitPriority(unit)
+	if not unit then return 0 end
+	if unit:match("^nameplate") then return 5 end
+	if unit:match("^arena") then return 4 end
+	if unit == "focus" then return 3 end
+	if unit == "target" then return 2 end
+	if unit == "mouseover" then return 1 end
+	return 4
+end
+
 function Side:Bind(row, unit)
 	if row.unit == unit then return end
+	if self.enemy and row.unit and UnitPriority(row.unit) > UnitPriority(unit) then
+		if self:FindRowForUnit(row.unit) == row then return end
+	end
 	local old = self.rowByUnit[unit]
 	if old and old ~= row then self:Unbind(old) end
 	self:Unbind(row)
@@ -805,39 +828,50 @@ function Side:FillRow(row, e)
 end
 
 function Side:ReadRoster()
-	wipe(self.roster)
 	if not (C_PvP and C_PvP.GetScoreInfo) then return end
 	local mine = MyTeam()
 	if not readable(mine) then return end
 	self.team = self.enemy and (1 - mine) or mine
-	for i = 1, (GetNumBattlefieldScores() or 0) do
+	local total = GetNumBattlefieldScores() or 0
+	local newRoster = {}
+	local seenMine, seenEnemy = false, false
+	for i = 1, total do
 		local info = C_PvP.GetScoreInfo(i)
-		local isMine = info and readable(info.faction) and info.faction == mine
-		if info and readable(info.faction) and readable(info.name) and ((self.enemy and not isMine) or (not self.enemy and isMine)) then
-			local entry = {
-				fullName = info.name,
-				baseName = info.name:match("^[^%-]+") or info.name,
-				classToken = info.classToken,
-				race = info.raceName,
-			}
-			local icon, role = SpecIconFor(info.classToken, info.talentSpec)
-			if not role and readable(info.roleAssigned) then role = ROLE_FROM_FLAG[info.roleAssigned] end
-			if icon or role then
-				local old = specMemory[info.name]
-				specMemory[info.name] = { icon = icon or (old and old.icon), role = role or (old and old.role) }
+		if info and readable(info.faction) then
+			local isMine = (info.faction == mine)
+			if isMine then seenMine = true else seenEnemy = true end
+			if readable(info.name) and ((self.enemy and not isMine) or (not self.enemy and isMine)) then
+				local entry = {
+					fullName = info.name,
+					baseName = info.name:match("^[^%-]+") or info.name,
+					classToken = info.classToken,
+					race = info.raceName,
+				}
+				local icon, role = SpecIconFor(info.classToken, info.talentSpec)
+				if not role and readable(info.roleAssigned) then role = ROLE_FROM_FLAG[info.roleAssigned] end
+				if icon or role then
+					local old = specMemory[info.name]
+					specMemory[info.name] = { icon = icon or (old and old.icon), role = role or (old and old.role) }
+				end
+				local mem = specMemory[info.name]
+				entry.specIcon = mem and mem.icon
+				entry.role = mem and mem.role
+				if not entry.role and issecret(info.roleAssigned) then
+					entry.roleRaw = info.roleAssigned -- secret: display-only through the role fonts
+				end
+				if not entry.specIcon and (issecret(info.talentSpec) or (info.talentSpec ~= nil and info.talentSpec ~= "")) then
+					entry.specText = info.talentSpec -- may be secret: display-only
+				end
+				table.insert(newRoster, entry)
 			end
-			local mem = specMemory[info.name]
-			entry.specIcon = mem and mem.icon
-			entry.role = mem and mem.role
-			if not entry.role and issecret(info.roleAssigned) then
-				entry.roleRaw = info.roleAssigned -- secret: display-only through the role fonts
-			end
-			if not entry.specIcon and (issecret(info.talentSpec) or (info.talentSpec ~= nil and info.talentSpec ~= "")) then
-				entry.specText = info.talentSpec -- may be secret: display-only
-			end
-			table.insert(self.roster, entry)
 		end
 	end
+	-- If the player clicked a single-faction tab on Blizzard's scoreboard, keep the filtered-out side's roster
+	if total > 0 and #newRoster == 0 and ((self.enemy and seenMine and not seenEnemy) or (not self.enemy and seenEnemy and not seenMine)) then
+		return
+	end
+	wipe(self.roster)
+	for i = 1, #newRoster do self.roster[i] = newRoster[i] end
 	SortEntries(self.roster)
 end
 
@@ -1235,7 +1269,11 @@ function BG:Init()
 					side:RefreshHiddenInfo()
 				end
 			end)
-		elseif event == "PLAYER_REGEN_ENABLED" or event == "GROUP_ROSTER_UPDATE" or event == "PLAYER_ROLES_ASSIGNED" then
+		elseif event == "PLAYER_REGEN_ENABLED" then
+			EachSide(function(side) side:ApplyRoster() end)
+		elseif event == "GROUP_ROSTER_UPDATE" or event == "PLAYER_ROLES_ASSIGNED" then
+			-- Rebind non-protected ally raidN units and healer icons immediately (even in combat)
+			if A then A:BindAll() end
 			EachSide(function(side) side:ApplyRoster() end)
 		elseif event == "NAME_PLATE_UNIT_ADDED" then
 			if E and not issecret(unit) then E:TryBind(unit) end
@@ -1336,6 +1374,15 @@ function BG:Init()
 						end
 					end
 					if showOOC and row.unit then side:UpdateRowOOC(row) end
+				end
+			end
+			if unbound and side.enemy then
+				for i = 1, 40 do
+					local np = "nameplate" .. i
+					if UnitExists(np) then side:TryBind(np) end
+				end
+				for _, u in ipairs({ "arena1", "arena2", "arena3", "arena4", "arena5", "focus", "target" }) do
+					side:TryBind(u)
 				end
 			end
 			if checkCarriers then side:UpdateCarriers() end

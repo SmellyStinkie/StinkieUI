@@ -549,13 +549,19 @@ function ns.IconBorder(frame, thickness)
 end
 
 function ns.ZoomIcon(texture)
+	if not (texture and texture.SetTexCoord) then return end
+	-- WoW throws "Cannot set tex coords when texture has mask" on masked icons (e.g. NewRecipeLearnedAlertFrame.Icon)
+	if texture.GetNumMaskTextures then
+		local ok, n = pcall(texture.GetNumMaskTextures, texture)
+		if ok and not issecret(n) and type(n) == "number" and n > 0 then return end
+	end
 	local th = ns.Theme and ns.Theme() or nil
 	if th and th.zoomIcons == false then
-		texture:SetTexCoord(0, 1, 0, 1)
+		pcall(texture.SetTexCoord, texture, 0, 1, 0, 1)
 		return
 	end
 	local z = (ns.db and ns.db.cooldowns.iconZoom) or 0.08
-	texture:SetTexCoord(z, 1 - z, z, 1 - z)
+	pcall(texture.SetTexCoord, texture, z, 1 - z, z, 1 - z)
 end
 
 ---------------------------------------------------------------------------

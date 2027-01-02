@@ -817,6 +817,14 @@ local function BuildDetail(parent)
 		if win.matches:IsShown() then H.RenderMatches() end
 	end)
 	p.starBtn:SetPoint("RIGHT", p.copySummary, "LEFT", -4, 0)
+	p.recapBtn = FlatButton(p, "Top Abilities", 92, function()
+		if not p.recapPanel then return end
+		p.recapOverlayOn = not p.recapOverlayOn
+		p.recapPanel:SetShown(p.recapOverlayOn)
+		p.recapBtn:SetSelected(p.recapOverlayOn)
+	end)
+	p.recapBtn:SetPoint("RIGHT", p.starBtn, "LEFT", -4, 0)
+	p.recapBtn:Hide()
 
 	p.line1 = Text(p, 13, "LEFT")
 	p.line1:SetPoint("TOPLEFT", 0, -28)
@@ -1396,7 +1404,16 @@ function H.ShowDetail(summary, returnTab)
 	for _, tr in ipairs(p.teamTotals) do tr:Hide() end
 	local recap = D.GetRecap(m)
 	local hasRecap = recap and ((recap.d and #recap.d > 0) or (recap.h and #recap.h > 0))
-	local bottomLimit = hasRecap and -434 or -550
+	-- On tall scoreboards (e.g. 16-player Blitz or 20-player Raid), keep all player rows visible
+	-- and show a Top Abilities toggle button instead of cutting off the bottom rows.
+	local tallScoreboard = #list > 12
+	local inlineRecap = hasRecap and not tallScoreboard
+	local bottomLimit = inlineRecap and -434 or -550
+	p.recapOverlayOn = false
+	if p.recapBtn then
+		p.recapBtn:SetShown(hasRecap and tallScoreboard)
+		p.recapBtn:SetSelected(false)
+	end
 	local y = hasRounds and -148 or -124
 	local lastTeam
 	local showTotals = (teamOf ~= nil and #list <= 18) or (pve and #list > 0 and #list <= 22)
@@ -1546,7 +1563,8 @@ function H.ShowDetail(summary, returnTab)
 			end
 			paintCol(rp.dmgHdr, rp.dmgRows, recap.d, "My Top Damage Abilities  |cff777777(none)|r", "My Top Damage Abilities")
 			paintCol(rp.healHdr, rp.healRows, recap.h, "My Top Healing Abilities  |cff777777(none)|r", "My Top Healing Abilities")
-			rp:Show()
+			rp:SetFrameLevel(p:GetFrameLevel() + (tallScoreboard and 18 or 6))
+			rp:SetShown(inlineRecap)
 		else
 			rp:Hide()
 		end

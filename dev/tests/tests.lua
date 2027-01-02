@@ -149,7 +149,7 @@ MOCK.flags[2].y = 0.5
 MOCK.Advance(2)
 local droppedShown
 for _, o in ipairs(MOCK.frames) do
-	if o._kind == "FontString" and type(o._text) == "string" and o._text:find("^DROPPED") and o._parent and o._parent._parent and o._parent._parent:IsShown() then droppedShown = true end
+	if o._kind == "FontString" and type(o._text) == "string" and (o._text:find("^DROPPED") or o._text:find("^DROP ")) and o._parent and o._parent._parent and o._parent._parent:IsShown() then droppedShown = true end
 end
 check("dropped flag shown with DROPPED countdown", droppedShown)
 check("carried flag still shown", ns.FlagCap.holder:IsShown())
@@ -6946,11 +6946,12 @@ do
 	local M = ns.Misc
 	local A = ns.db.misc.auto
 	check("blitzAssist is off by default (preset rule)", A.blitzAssist == false)
-	local oldLeader, oldBlitz, oldEveryone, oldPartyInfo = UnitIsGroupLeader, C_PvP.IsRatedSoloRBG, rawget(_G, "IsEveryoneAssistant"), rawget(_G, "C_PartyInfo")
+	local oldLeader, oldBlitz, oldEveryone, oldPartyInfo, oldIsInRaid = UnitIsGroupLeader, C_PvP.IsRatedSoloRBG, rawget(_G, "IsEveryoneAssistant"), rawget(_G, "C_PartyInfo"), IsInRaid
 	local setCalls = 0
 	rawset(_G, "C_PartyInfo", { SetEveryoneIsAssistant = function(v) if v then setCalls = setCalls + 1 end; return true end })
 	rawset(_G, "IsEveryoneAssistant", function() return false end)
 	C_PvP.IsRatedSoloRBG = function() return true end
+	IsInRaid = function() return true end
 	UnitIsGroupLeader = function() return true end
 	M.blitzAssistDone = nil
 	M.ApplyBlitzAssist()
@@ -6964,9 +6965,16 @@ do
 	C_PvP.IsRatedSoloRBG = function() return false end
 	M.ApplyBlitzAssist()
 	check("blitzAssist does nothing outside Blitz", setCalls == 1)
+	-- Duo-queue HOME party leader while NOT instance raid leader must not trigger Blitz assist
+	C_PvP.IsRatedSoloRBG = function() return true end
+	M.blitzAssistDone = nil
+	IsInRaid = function(cat) return cat == nil end -- not in instance raid
+	UnitIsGroupLeader = function(_, cat) return cat == nil end -- HOME leader only
+	M.ApplyBlitzAssist()
+	check("blitzAssist ignores HOME duo-queue party leader when not instance raid leader", setCalls == 1 and not M.blitzAssistDone)
 	A.blitzAssist = false
 	M.blitzAssistDone = nil
-	UnitIsGroupLeader, C_PvP.IsRatedSoloRBG = oldLeader, oldBlitz
+	UnitIsGroupLeader, C_PvP.IsRatedSoloRBG, IsInRaid = oldLeader, oldBlitz, oldIsInRaid
 	rawset(_G, "IsEveryoneAssistant", oldEveryone)
 	rawset(_G, "C_PartyInfo", oldPartyInfo)
 	flushErrors("Blitz auto-assist")
@@ -11941,29 +11949,49 @@ do
 		_G.C_SpecializationInfo, _G.GetSpecializationInfoForClassID = oldCSpec, oldSpecForClass
 	end
 
-	-- 3. ClassPower Death Knight Runes
-	local CP = ns.ClassPower
-	local oldUC, oldRC = UnitClass, rawget(_G, "GetRuneCooldown")
-	local oldCPEn = ns.db.classPower.enabled
-	ns.db.classPower.enabled = true
-	UnitClass = function() return "Death Knight", "DEATHKNIGHT", 6 end
-	local runeState = {
-		{ 0, 0, true }, { 0, 0, true }, { 0, 0, true },
-		{ GetTime() - 4, 10, false }, { GetTime() - 2, 10, false }, { GetTime() - 1, 10, false },
-	}
-	rawset(_G, "GetRuneCooldown", function(i) local r = runeState[i]; return r[1], r[2], r[3] end)
-	CP:UpdateResource()
-	check("Death Knight Class Resource detects RUNES and builds 6 rune bars",
-		CP.powerType == "RUNES" and CP.bar.runes ~= nil and #CP.bar.runes == 6
-		and tostring(CP.bar.Text._text) == "3" and CP.runeDriver:IsShown())
-	for i = 1, 6 do runeState[i] = { 0, 0, true } end
-	CP:Update()
-	check("DK rune animation driver sleeps (0 CPU) once all 6 runes are ready",
-		tostring(CP.bar.Text._text) == "6" and not CP.runeDriver:IsShown())
-	UnitClass = oldUC
-	rawset(_G, "GetRuneCooldown", oldRC)
-	ns.db.classPower.enabled = oldCPEn
-	CP:UpdateResource()
+	-- 3. ClassPower Death Knight Runes + Runic Power
+	(function()
+		local CP = ns.ClassPower
+		local oldUC, oldRC = UnitClass, rawget(_G, "GetRuneCooldown")
+		local oldUP, oldUPM = _G.UnitPower, _G.UnitPowerMax
+		local oldCPEn, oldDKRP = ns.db.classPower.enabled, ns.db.classPower.dkShowRunicPower
+		ns.db.classPower.enabled = true
+		ns.db.classPower.dkShowRunicPower = true
+		UnitClass = function() return "Death Knight", "DEATHKNIGHT", 6 end
+		_G.UnitPower = function(_, pt) if pt == Enum.PowerType.RunicPower then return 75 end return oldUP and oldUP("player", pt) or 0 end
+		_G.UnitPowerMax = function(_, pt) if pt == Enum.PowerType.RunicPower then return 100 end return oldUPM and oldUPM("player", pt) or 100 end
+		local runeState = {
+			{ 0, 0, true }, { 0, 0, true }, { 0, 0, true },
+			{ GetTime() - 4, 10, false }, { GetTime() - 2, 10, false }, { GetTime() - 1, 10, false },
+		}
+		rawset(_G, "GetRuneCooldown", function(i) local r = runeState[i]; return r[1], r[2], r[3] end)
+		CP:UpdateResource()
+		check("Death Knight Class Resource detects RUNES, builds 6 rune bars, and shows Runic Power underneath",
+			CP.powerType == "RUNES" and CP.bar.runes ~= nil and #CP.bar.runes == 6
+			and tostring(CP.bar.Text._text) == "3" and CP.runeDriver:IsShown()
+			and CP.rpBar ~= nil and CP.rpBar:IsShown() and tostring(CP.rpBar.Text._text) == "75")
+		-- Secret Runic Power value passes straight through without error
+		_G.UnitPower = function(_, pt) if pt == Enum.PowerType.RunicPower then return { __secret = true } end return 0 end
+		CP:Update()
+		check("Death Knight Runic Power handles secret combat power values safely", CP.rpBar:IsShown())
+		-- Disabling dkShowRunicPower hides Runic Power while keeping Runes visible
+		ns.db.classPower.dkShowRunicPower = false
+		CP:Refresh()
+		check("Disabling dkShowRunicPower hides Runic Power bar while keeping Runes",
+			CP.bar:IsShown() and not CP.rpBar:IsShown())
+		ns.db.classPower.dkShowRunicPower = true
+		for i = 1, 6 do runeState[i] = { 0, 0, true } end
+		CP:Update()
+		check("DK rune animation driver sleeps (0 CPU) once all 6 runes are ready",
+			tostring(CP.bar.Text._text) == "6" and not CP.runeDriver:IsShown())
+		UnitClass = oldUC
+		_G.UnitPower, _G.UnitPowerMax = oldUP, oldUPM
+		rawset(_G, "GetRuneCooldown", oldRC)
+		ns.db.classPower.enabled = oldCPEn
+		ns.db.classPower.dkShowRunicPower = oldDKRP
+		CP:UpdateResource()
+		check("Non-DK classes keep Runic Power bar hidden", not CP.rpBar:IsShown())
+	end)();
 
 	-- 4. Boss Frames: raid icon, debuff/buff aura containers, right-click focus attribute
 	local BF = ns.BossFrames
@@ -13178,10 +13206,13 @@ do
 			-- Pick up Alliance flag and drop it mid-field -> disappears -> RETURNED banner for 5s
 			MOCK.flags[1].x, MOCK.flags[1].y = 0.50, 0.50
 			MOCK.Advance(0.3)
-			MOCK.Advance(2.0) -- stationary -> dropped
+			MOCK.Advance(2.0) -- stationary with no carrier -> dropped
 			local sawDrop = false
 			for _, o in ipairs(MOCK.frames) do
-				if o._kind == "FontString" and type(o._text) == "string" and o._text:find("^DROPPED %d+s$") then sawDrop = true end
+				if o._kind == "FontString" and type(o._text) == "string"
+					and (o._text:find("^DROPPED %d+s$") or o._text:find("^DROP %d+s$")) then
+					sawDrop = true
+				end
 			end
 			check("FlagCap shows DROPPED countdown timer when flag is on ground", sawDrop)
 			MOCK.flags[1].x, MOCK.flags[1].y = nil, nil -- returned to base
@@ -13192,17 +13223,55 @@ do
 			MOCK.Advance(5.5)
 			check("FlagCap RETURNED banner clears after 5 seconds", not (FC.recent and FC.recent.Alliance))
 
-			-- Pick up Alliance flag, carry to Horde cap spot, then disappear -> CAPPED! banner for 5s
+			-- Disappearing near cap spot WITHOUT a score increase must NOT falsely report CAPPED!
+			local origWM = rawget(_G, "C_UIWidgetManager")
+			local scoreA, scoreH = 0, 0
+			rawset(_G, "C_UIWidgetManager", {
+				GetTopCenterWidgetSetID = function() return 99 end,
+				GetAllWidgetsBySetID = function() return { { widgetID = 1, widgetType = Enum.UIWidgetVisualizationType.DoubleStatusBar, orderIndex = 1 } } end,
+				GetDoubleStatusBarWidgetVisualizationInfo = function() return { leftBarValue = scoreA, rightBarValue = scoreH, leftBarMax = 3 } end,
+			})
+			MOCK.flags[1].x, MOCK.flags[1].y = 0.530, 0.930 -- right on Horde cap spot
+			MOCK.Advance(0.3)
+			MOCK.flags[1].x, MOCK.flags[1].y = nil, nil -- returned on cap (score stays 0-0)
+			MOCK.Advance(0.3)
+			check("FlagCap does NOT falsely say CAPPED! when flag vanishes near cap without score increase",
+				FC.recent and FC.recent.Alliance and FC.recent.Alliance.status == "RETURNED")
+			MOCK.Advance(5.5)
+
+			-- Confirmed score increase (Horde caps Alliance flag: scoreH 0 -> 1) triggers 5s CAPPED! banner
 			MOCK.flags[1].x, MOCK.flags[1].y = 0.50, 0.20
 			MOCK.Advance(0.3)
 			MOCK.flags[1].x, MOCK.flags[1].y = 0.530, 0.930
 			MOCK.Advance(0.3)
+			scoreH = 1
 			MOCK.flags[1].x, MOCK.flags[1].y = nil, nil
 			MOCK.Advance(0.3)
-			check("FlagCap records 5s CAPPED banner when carried flag disappears at cap spot",
+			check("FlagCap records 5s CAPPED banner when carrying team score actually increases",
 				FC.recent and FC.recent.Alliance and FC.recent.Alliance.status == "CAPPED" and FC.holder:IsShown())
 			MOCK.Advance(5.5)
 			check("FlagCap CAPPED banner clears after 5 seconds", not (FC.recent and FC.recent.Alliance))
+
+			-- Blitz cross-faction carrier scan: mercenary Horde player (Alliance race) still resolves
+			-- Horde team, splits ally vs enemy arena1/arena2 carriers, and class-colors enemy FC
+			local origUFG, origGBAF, origUE, origUIF, origUN, origUC, origUPC = _G.UnitFactionGroup, _G.GetBattlefieldArenaFaction,
+				_G.UnitExists, _G.UnitIsFriend, _G.UnitName, _G.UnitClass, _G.UnitPvpClassification
+			_G.UnitFactionGroup = function() return "Alliance" end
+			_G.GetBattlefieldArenaFaction = function() return 0 end -- Horde team in Blitz
+			_G.UnitExists = function(u) return u == "arena1" or u == "arena2" end
+			_G.UnitIsFriend = function(_, u) return u == "arena1" end -- arena1 = ally FC, arena2 = enemy FC
+			_G.UnitPvpClassification = function() return nil end
+			_G.UnitName = function(u) if u == "arena1" then return "AllyMonk" elseif u == "arena2" then return "EnemyMonk" end end
+			_G.UnitClass = function(u) if u == "arena1" or u == "arena2" then return "Monk", "MONK", 10 end end
+			FC.myFaction = "Alliance" -- stale race faction from load screen
+			FC.ScanCarriers()
+			check("Blitz ScanCarriers resolves mercenary Horde team, assigns ally/enemy arena carriers, and keeps enemy class",
+				FC.myFaction == "Horde"
+				and FC.carriers.Alliance and FC.carriers.Alliance.name == "AllyMonk" and FC.carriers.Alliance.class == "MONK"
+				and FC.carriers.Horde and FC.carriers.Horde.name == "EnemyMonk" and FC.carriers.Horde.class == "MONK")
+			_G.UnitFactionGroup, _G.GetBattlefieldArenaFaction, _G.UnitExists, _G.UnitIsFriend, _G.UnitName, _G.UnitClass, _G.UnitPvpClassification =
+				origUFG, origGBAF, origUE, origUIF, origUN, origUC, origUPC
+			rawset(_G, "C_UIWidgetManager", origWM)
 			_G.GetInstanceInfo = oldInstFC
 			_G.IsInInstance = oldIsInFC
 		end
@@ -13635,6 +13704,18 @@ do
 				tallLoot:GetHeight() == 58 and ns.Skins.otherToastCards[tallLoot]:GetHeight() == 54
 				and tallLoot.lootItem:GetWidth() == 40 and tallLoot.lootItem:GetHeight() == 40
 				and liPt == "LEFT" and nameTopRel == tallLoot.Label)
+
+			-- Masked icon textures (e.g. NewRecipeLearnedAlertFrame.Icon) must not error on ZoomIcon/SetTexCoord
+			local recipeToast = MOCK.NewObj("Frame", nil, UIParent)
+			recipeToast:SetSize(280, 68)
+			recipeToast.Icon = recipeToast:CreateTexture(nil, "ARTWORK")
+			recipeToast.Icon.GetNumMaskTextures = function() return 1 end
+			recipeToast.Icon.SetTexCoord = function() error("Texture:SetTexCoord(): Cannot set tex coords when texture has mask.") end
+			recipeToast.Title = recipeToast:CreateFontString(nil, "OVERLAY")
+			recipeToast.Name = recipeToast:CreateFontString(nil, "OVERLAY")
+			ns.Skins.SkinOtherToast(recipeToast, { 0.64, 0.21, 0.93 }, true)
+			check("NewRecipeLearned toast with masked icon renders card cleanly without SetTexCoord error",
+				ns.Skins.otherToastCards[recipeToast] ~= nil and ns.Skins.otherToastCards[recipeToast]:IsShown())
 			local lp = ns.Skins.PreviewToast("loot")
 			check("Loot preview toast uses compact 54px height at default 1.0 scale",
 				lp and lp:GetHeight() == 54 and ns.defaults.skins.minorToastScale == 1.00)
@@ -13896,10 +13977,335 @@ do
 				REM.HasPvPTrinket() == true and requestedID == 999888)
 			_G.GetInventoryItemID, C_Item.GetItemInfo, C_Item.GetItemSpell, C_Item.RequestLoadItemDataByID = origGIID, origGII_item, origGIS, origReq
 		end
+
+		-- 9. MatchRecorder: PvP recap backfill when C_DamageMeter was secret at PVP_MATCH_COMPLETE
+		--    and becomes readable after zoning out (PLAYER_ENTERING_WORLD)
+		if D then
+			local savedA = D.Archive()
+			D.SetArchive({ version = 1, dict = {}, records = {}, meta = {}, recaps = {} })
+			local origDM, origICL = rawget(_G, "C_DamageMeter"), _G.InCombatLockdown
+			local dmSecret = true
+			rawset(_G, "C_DamageMeter", {
+				GetAvailableCombatSessions = function() return { { sessionID = 77 } } end,
+				GetCombatSessionSourceFromID = function()
+					if dmSecret then return { combatSpells = { { spellID = { __secret = true }, totalAmount = { __secret = true } } } } end
+					return { combatSpells = { { spellID = 105174, name = "Unstable Affliction", totalAmount = 22000000 } } }
+				end,
+				GetCombatSessionSourceFromType = function()
+					if dmSecret then return nil end
+					return { combatSpells = { { spellID = 105174, name = "Unstable Affliction", totalAmount = 22000000 } } }
+				end,
+			})
+			_G.InCombatLockdown = function() return false end
+			local blitzM = {
+				t = 2000000099, char = "Stinkie-Realm", bracket = "blitz", map = "Silvershard Mines",
+				dur = 688, result = "W", spec = 265, me = 1, team = 0, winner = 0,
+				players = { { name = "Stinkie-Realm", class = 9, spec = 265, team = 0, dmg = 56600000, heal = 15700000 } },
+			}
+			R.state.matchDmBefore = {}
+			R.Finish(blitzM) -- saves with nil recap while dmSecret == true -> queues pendingRecap
+			check("Blitz match saved while DamageMeter is secret has no recap yet", D.GetRecap(blitzM) == nil)
+			dmSecret = false -- after leaving BG to city, DamageMeter is readable again
+			local okBackfill = R.TryBackfillRecap()
+			local rec = D.GetRecap(blitzM)
+			check("TryBackfillRecap populates Blitz spell recap once DamageMeter becomes readable out of PvP",
+				okBackfill == true and rec and rec.d and rec.d[1] and rec.d[1].n == "Unstable Affliction")
+			rawset(_G, "C_DamageMeter", origDM)
+			_G.InCombatLockdown = origICL
+			D.SetArchive(savedA)
+		end
+
+		-- 10. Fonts: CombatTextFont, CombatTextFontOutline, and pooled CombatText1..20 get Stinkie font
+		--     immediately when Blizzard_CombatText loads (even if globalFont is off and combatTextFont is on)
+		do
+			local origCTF, origCTFO, origCT1 = rawget(_G, "CombatTextFont"), rawget(_G, "CombatTextFontOutline"), rawget(_G, "CombatText1")
+			local fakeCTF = MOCK.NewObj("FontString", "CombatTextFont", UIParent)
+			fakeCTF:SetFont("Fonts\\FRIZQT__.TTF", 25, "OUTLINE")
+			local fakeCTFO = MOCK.NewObj("FontString", "CombatTextFontOutline", UIParent)
+			fakeCTFO:SetFont("Fonts\\FRIZQT__.TTF", 25, "OUTLINE")
+			local fakeCT1 = MOCK.NewObj("FontString", "CombatText1", UIParent)
+			fakeCT1:SetFont("Fonts\\FRIZQT__.TTF", 25, "OUTLINE")
+			rawset(_G, "CombatTextFont", fakeCTF)
+			rawset(_G, "CombatTextFontOutline", fakeCTFO)
+			rawset(_G, "CombatText1", fakeCT1)
+			local origGF, origCTFont = ns.db.globalFont, ns.db.combatTextFont
+			ns.db.globalFont, ns.db.combatTextFont = false, true
+			MOCK.Fire("ADDON_LOADED", "Blizzard_CombatText")
+			check("Blizzard_CombatText load applies Stinkie font to CombatTextFont, CombatTextFontOutline, and CombatText1",
+				fakeCTF:GetFont() == ns.GetFontPath() and fakeCTFO:GetFont() == ns.GetFontPath() and fakeCT1:GetFont() == ns.GetFontPath())
+			ns.db.globalFont, ns.db.combatTextFont = origGF, origCTFont
+			rawset(_G, "CombatTextFont", origCTF)
+			rawset(_G, "CombatTextFontOutline", origCTFO)
+			rawset(_G, "CombatText1", origCT1)
+		end
 	end)();
 
 	flushErrors("Audit fixes, DK runes, and new PvE features")
 end
+
+-- Focused Blitz & Flag Cap audit regression tests
+(function()
+	-- 1. FlagCap: secret UnitName doesn't abort ScanCarriers or FillBanner; BGEnemies fallback reads row.entry;
+	--    dead arena units skipped; noCarrierSince resets on movement; scoreUp 1 tick before GONE -> CAPPED!;
+	--    (0,0) ignored; ParseFlagScoreNum rejects timers; two-pass texture matching; disabling mid-match clears state.
+	do
+		local FC = ns.FlagCap
+		local L = FC.Logic
+		-- ParseFlagScoreNum rejects timers like "9:45" but accepts "2" and "2/3"
+		check("FlagCap.ParseFlagScoreNum accepts plain and fraction scores, rejects timers",
+			FC.ParseFlagScoreNum("2") == 2 and FC.ParseFlagScoreNum("1/3") == 1
+			and FC.ParseFlagScoreNum("9:45") == nil and FC.ParseFlagScoreNum("Time: 4:10") == nil)
+
+		-- Moving carrier with unknown carrier unit resets noCarrierSince so drop countdown starts fresh
+		local fl = L.NewFlag("Alliance")
+		L.Step(fl, 0, nil)
+		L.Step(fl, 10, 0.50, 0.20, 1000, 600, false) -- pickup at t=10
+		for t = 11, 25 do
+			L.Step(fl, t, 0.50, 0.20 + (t - 10) * 0.02, 1000, 600, false) -- moving for 15s
+		end
+		L.Step(fl, 25.2, 0.50, 0.50, 1000, 600, false) -- stops at t=25.2
+		L.Step(fl, 26.5, 0.50, 0.50, 1000, 600, false) -- 1.5s stationary -> DROPPED
+		check("FlagCap long carry followed by drop has fresh noCarrierSince (not pickup time)",
+			not fl.carried and fl.noCarrierSince == 25 and (26.5 - fl.noCarrierSince) < 2)
+
+		-- Secret UnitName + BGEnemies fallback + dead arena unit skipping + ResolveMyFaction reading bg.allies.team
+		local origSec = ns.issecret
+		local secretTag = "__SECRET_CARRIER__"
+		local origUE, origUD, origUN, origUC, origUIF, origUPC, origGBAF = _G.UnitExists, _G.UnitIsDeadOrGhost,
+			_G.UnitName, _G.UnitClass, _G.UnitIsFriend, _G.UnitPvpClassification, _G.GetBattlefieldArenaFaction
+		local origBG = ns.BGEnemies
+		local secretErr = false
+		-- Simulate Midnight secret string via ns.issecret
+		local fakeAllies = { team = 0, rowByUnit = {}, rows = {} }
+		local fakeEnemies = {
+			team = 1,
+			rowByUnit = { arena1 = { entry = { classToken = "MONK", baseName = "EnemyMonk", fullName = "EnemyMonk-TestRealm" } } },
+			rows = {},
+		}
+		ns.BGEnemies = { allies = fakeAllies, enemies = fakeEnemies, sides = { fakeEnemies, fakeAllies } }
+		_G.GetBattlefieldArenaFaction = function() return nil end
+		_G.UnitExists = function(u) return u == "arena1" or u == "arena2" end
+		_G.UnitIsDeadOrGhost = function(u) return u == "arena2" end -- dead unit must be skipped
+		_G.UnitIsFriend = function(_, u) return false end
+		_G.UnitPvpClassification = function() return nil end
+		_G.UnitName = function(u) if u == "arena1" then return secretTag end end
+		_G.UnitClass = function() return nil, nil end
+		ns.issecret = function(v) return v == secretTag or (origSec and origSec(v)) end
+		-- Update FlagCap's cached local issecret? No, test via ScanCarriers with mock secret (issecretvalue)
+		local origISV = rawget(_G, "issecretvalue")
+		local okScan, errScan = pcall(FC.ScanCarriers)
+		check("FlagCap ResolveMyFaction reads ns.BGEnemies.allies.team (not nonexistent bg.sides.allies)",
+			okScan and FC.myFaction == "Horde")
+		check("FlagCap ScanCarriers skips dead arena2 and falls back to BGEnemies.enemies.rowByUnit entry.classToken",
+			FC.carriers.Horde and FC.carriers.Horde.class == "MONK" and not FC.carriers.Alliance)
+		ns.issecret = origSec
+		ns.BGEnemies = origBG
+		_G.UnitExists, _G.UnitIsDeadOrGhost, _G.UnitName, _G.UnitClass, _G.UnitIsFriend, _G.UnitPvpClassification, _G.GetBattlefieldArenaFaction =
+			origUE, origUD, origUN, origUC, origUIF, origUPC, origGBAF
+		rawset(_G, "issecretvalue", origISV)
+
+		-- Score-up arriving 1 tick BEFORE flag disappears still records CAPPED! (not RETURNED) + (0,0) ignored
+		local origInst, origIsIn, origWM = _G.GetInstanceInfo, _G.IsInInstance, rawget(_G, "C_UIWidgetManager")
+		_G.IsInInstance = function() return true, "pvp" end
+		_G.GetInstanceInfo = function() return "Warsong Gulch", "pvp", 0, "", 10, 0, false, 2106 end
+		MOCK.mapID = 1339
+		local sA, sH = 0, 0
+		rawset(_G, "C_UIWidgetManager", {
+			GetTopCenterWidgetSetID = function() return 99 end,
+			GetAllWidgetsBySetID = function() return { { widgetID = 1, widgetType = Enum.UIWidgetVisualizationType.DoubleStatusBar, orderIndex = 1 } } end,
+			GetDoubleStatusBarWidgetVisualizationInfo = function() return { leftBarValue = sA, rightBarValue = sH, leftBarMax = 3, shownState = 1 } end,
+		})
+		MOCK.flags = { { tex = 137200 }, { tex = 137218 } }
+		MOCK.Fire("PLAYER_ENTERING_WORLD", false, false)
+		MOCK.Advance(1.2)
+		-- (0, 0) flag position must be treated as absent
+		MOCK.flags[1].x, MOCK.flags[1].y = 0, 0
+		MOCK.Advance(0.3)
+		check("FlagCap ignores (0, 0) flag coordinates", not FC.holder:IsShown())
+		-- Pick up Alliance flag, carry to Horde cap, score increases on tick T while flag is still present,
+		-- then flag vanishes on tick T+1 -> must record CAPPED! (not RETURNED)
+		MOCK.flags[1].x, MOCK.flags[1].y = 0.530, 0.930
+		MOCK.Advance(0.3)
+		sH = 1 -- score ticks up BEFORE flag disappears
+		MOCK.Advance(0.3)
+		MOCK.flags[1].x, MOCK.flags[1].y = nil, nil -- flag disappears next tick
+		MOCK.Advance(0.3)
+		check("FlagCap records CAPPED! even when score ticks up 1 poll before flag disappears",
+			FC.recent and FC.recent.Alliance and FC.recent.Alliance.status == "CAPPED")
+		-- Disabling flagCap mid-match wipes stale state
+		ns.db.flagCap.enabled = false
+		FC:Refresh()
+		check("FlagCap:Refresh clears stale recent/flagMap state when disabled mid-match",
+			not FC.flagMap and not (FC.recent and FC.recent.Alliance))
+		ns.db.flagCap.enabled = true
+		FC:Refresh()
+		_G.GetInstanceInfo, _G.IsInInstance = origInst, origIsIn
+		rawset(_G, "C_UIWidgetManager", origWM)
+	end
+
+	-- 2. BGWidgets: SkinBar unskins when texture switches to blizzard or leaving BG; HideRaidNow sets raidHidden;
+	--    bgCapture restores origPoint on unpin.
+	do
+		local W = ns.BGWidgets
+		local origIsIn = _G.IsInInstance
+		local origTop = rawget(_G, "UIWidgetTopCenterContainerFrame")
+		local origTex = ns.db.bgWidgets.texture
+		local fakeBar = CreateFrame("StatusBar", nil, UIParent)
+		fakeBar.BG = fakeBar:CreateTexture(nil, "BACKGROUND")
+		fakeBar.BG:SetAlpha(1)
+		local fakeContainer = CreateFrame("Frame", "UIWidgetTopCenterContainerFrame", UIParent)
+		fakeContainer.widgetFrames = { [1] = { LeftBar = fakeBar, RightBar = CreateFrame("StatusBar", nil, UIParent) } }
+		rawset(_G, "UIWidgetTopCenterContainerFrame", fakeContainer)
+		_G.IsInInstance = function() return true, "pvp" end
+		ns.db.bgWidgets.texture = "flat"
+		W:SkinScore()
+		check("BGWidgets SkinBar hides Blizzard bar art in BG when flat texture is on", fakeBar.BG:GetAlpha() == 0)
+		_G.IsInInstance = function() return false, "none" end
+		W:SkinScore()
+		check("BGWidgets SkinScore unskins pooled bar when leaving BG", fakeBar.BG:GetAlpha() == 1)
+		ns.db.bgWidgets.texture = origTex
+		rawset(_G, "UIWidgetTopCenterContainerFrame", origTop)
+		_G.IsInInstance = origIsIn
+	end
+
+	-- 3. BlitzMap: empty atlasName "" falls back to textureIndex; Refresh updates frame scale
+	do
+		local BM = ns.BlitzMap
+		local origPOI = rawget(_G, "C_AreaPoiInfo")
+		rawset(_G, "C_AreaPoiInfo", {
+			GetAreaPOIForMap = function() return { 42 } end,
+			GetAreaPOIInfo = function()
+				return { name = "Blacksmith", atlasName = "", textureIndex = 26, position = { x = 0.5, y = 0.5 } }
+			end,
+		})
+		local objs = BM.ReadObjectives(1366)
+		check("BlitzMap ReadObjectives ignores empty atlasName and preserves poiIndex",
+			objs[1] and objs[1].atlas == nil and objs[1].poiIndex == 26)
+		rawset(_G, "C_AreaPoiInfo", origPOI)
+		local origScale = ns.db.scale
+		ns.db.scale = 1.25
+		BM:Refresh()
+		check("BlitzMap:Refresh applies ns.db.scale to BM.frame", BM.frame and math.abs(BM.frame:GetScale() - 1.25) < 1e-6)
+		ns.db.scale = origScale
+		BM:Refresh()
+	end
+
+	-- 4. BGTimers: "The Battle for Gilneas" resolves 60s in regular BG and 30s in Blitz
+	do
+		local BT = ns.BGTimers
+		local origInst = _G.GetInstanceInfo
+		local origMT = ns.CombatLog and ns.CombatLog.MatchType
+		_G.GetInstanceInfo = function() return "The Battle for Gilneas", "pvp", 0, "", 10, 0, false, 761 end
+		check("BGTimers MapDuration matches 'The Battle for Gilneas' against 'Battle for Gilneas = 60'",
+			BT.MapDuration() == 60)
+		if ns.CombatLog then
+			ns.CombatLog.MatchType = function() return "blitz" end
+			check("BGTimers EffectiveDuration halves non-cycle base timer to 30s in Blitz",
+				BT.EffectiveDuration(false) == 30)
+			ns.CombatLog.MatchType = function() return "bg" end
+			check("BGTimers EffectiveDuration keeps 60s in normal BG",
+				BT.EffectiveDuration(false) == 60)
+			ns.CombatLog.MatchType = origMT
+		end
+		_G.GetInstanceInfo = origInst
+	end
+
+	-- 5. BGEnemies: mouseover/target never overwrites active nameplate binding; single-faction scoreboard filter preserves other side
+	do
+		local BG = ns.BGEnemies
+		local E = BG.enemies
+		if E and E.rows and E.rows[1] then
+			local origUE, origUIP, origUIE, origUN = _G.UnitExists, _G.UnitIsPlayer, _G.UnitIsEnemy, _G.UnitName
+			local r1 = E.rows[1]
+			local oldEntry, oldUnit = r1.entry, r1.unit
+			local oldRBN = E.rowByName["TestEnemy-TestRealm"]
+			r1.entry = { fullName = "TestEnemy-TestRealm", baseName = "TestEnemy", classToken = "MAGE", race = "Human" }
+			E.rowByName["TestEnemy-TestRealm"] = r1
+			_G.UnitExists = function(u) return u == "nameplate1" or u == "mouseover" or u == "target" end
+			_G.UnitIsPlayer = function() return true end
+			_G.UnitIsEnemy = function() return true end
+			_G.UnitName = function() return "TestEnemy", "TestRealm" end
+			E:Unbind(r1)
+			E:TryBind("nameplate1")
+			E:TryBind("mouseover")
+			E:TryBind("target")
+			check("BGEnemies does not downgrade nameplate1 binding to transient mouseover/target",
+				r1.unit == "nameplate1" and E.rowByUnit["nameplate1"] == r1)
+			E:Unbind(r1)
+			r1.entry, r1.unit = oldEntry, oldUnit
+			E.rowByName["TestEnemy-TestRealm"] = oldRBN
+			_G.UnitExists, _G.UnitIsPlayer, _G.UnitIsEnemy, _G.UnitName = origUE, origUIP, origUIE, origUN
+		end
+		-- Single-faction scoreboard tab preserves enemy roster instead of wiping it
+		if E then
+			local origScores, origGetScore, origBAF = _G.GetNumBattlefieldScores, C_PvP.GetScoreInfo, _G.GetBattlefieldArenaFaction
+			_G.GetBattlefieldArenaFaction = function() return 0 end -- Horde
+			E.roster = { { fullName = "KeepEnemy-TestRealm", baseName = "KeepEnemy", classToken = "WARRIOR" } }
+			_G.GetNumBattlefieldScores = function() return 1 end
+			C_PvP.GetScoreInfo = function() return { name = "OnlyAlly-TestRealm", faction = 0, classToken = "PRIEST" } end
+			E:ReadRoster()
+			check("BGEnemies preserves enemy roster when Blizzard scoreboard is filtered to ally faction tab",
+				#E.roster == 1 and E.roster[1].fullName == "KeepEnemy-TestRealm")
+			_G.GetNumBattlefieldScores, C_PvP.GetScoreInfo, _G.GetBattlefieldArenaFaction = origScores, origGetScore, origBAF
+		end
+	end
+
+	-- 6. MatchRecorder: cross-realm namesake with different GUID doesn't hijack me; ReadScore skips shownState == 0
+	do
+		local R = ns.MatchRecorder
+		local origWM = rawget(_G, "C_UIWidgetManager")
+		rawset(_G, "C_UIWidgetManager", {
+			GetTopCenterWidgetSetID = function() return 99 end,
+			GetAllWidgetsBySetID = function()
+				return {
+					{ widgetID = 1, widgetType = Enum.UIWidgetVisualizationType.DoubleStatusBar, orderIndex = 1 },
+					{ widgetID = 2, widgetType = Enum.UIWidgetVisualizationType.DoubleStatusBar, orderIndex = 2 },
+				}
+			end,
+			GetDoubleStatusBarWidgetVisualizationInfo = function(id)
+				if id == 1 then return { leftBarValue = 999, rightBarValue = 999, shownState = 0 } end
+				return { leftBarValue = 1500, rightBarValue = 1200, shownState = 1 }
+			end,
+		})
+		local aS, hS = R.ReadScore()
+		check("MatchRecorder.ReadScore skips hidden shownState == 0 DoubleStatusBar widgets",
+			aS == 1500 and hS == 1200)
+		rawset(_G, "C_UIWidgetManager", origWM)
+
+		local origBr, origNum, origGet, origGUID, origUN, origRN, origWinner, origBAF =
+			R.Bracket, _G.GetNumBattlefieldScores, C_PvP.GetScoreInfo, _G.UnitGUID, _G.UnitName,
+			_G.GetNormalizedRealmName, C_PvP.GetActiveMatchWinner, _G.GetBattlefieldArenaFaction
+		R.Bracket = function() return "blitz" end
+		_G.UnitGUID = function() return "Player-1-ME" end
+		_G.UnitName = function() return "Stinkie" end
+		_G.GetNormalizedRealmName = function() return "HomeRealm" end
+		_G.GetBattlefieldArenaFaction = function() return 0 end
+		C_PvP.GetActiveMatchWinner = function() return 0 end
+		_G.GetNumBattlefieldScores = function() return 2 end
+		C_PvP.GetScoreInfo = function(i)
+			if i == 1 then
+				return { name = "Stinkie-OtherRealm", guid = "Player-2-OTHER", faction = 1, classToken = "MAGE", damageDone = 100 }
+			end
+			return { name = "Stinkie-HomeRealm", guid = "Player-1-ME", faction = 0, classToken = "WARLOCK", damageDone = 500 }
+		end
+		local m = R.Read({}, {})
+		check("MatchRecorder.Read does not let cross-realm namesake hijack me when GUIDs are readable",
+			m and m.me == 2 and m.players[m.me].name == "Stinkie-HomeRealm")
+		-- Single-faction filtered BG scoreboard returns retryable error instead of recording broken half-match
+		_G.GetNumBattlefieldScores = function() return 1 end
+		C_PvP.GetScoreInfo = function()
+			return { name = "Stinkie-HomeRealm", guid = "Player-1-ME", faction = 0, classToken = "WARLOCK", damageDone = 500 }
+		end
+		local mHalf, whyHalf = R.Read({}, {})
+		check("MatchRecorder.Read rejects single-faction filtered BG scoreboard so TryRecord retries",
+			mHalf == nil and whyHalf == "scoreboard filtered to one team")
+		R.Bracket, _G.GetNumBattlefieldScores, C_PvP.GetScoreInfo, _G.UnitGUID, _G.UnitName,
+			_G.GetNormalizedRealmName, C_PvP.GetActiveMatchWinner, _G.GetBattlefieldArenaFaction =
+			origBr, origNum, origGet, origGUID, origUN, origRN, origWinner, origBAF
+	end
+
+	flushErrors("Blitz & Flag Cap audit regression tests")
+end)();
 
 -- calls to names the mock doesn't know: any that match one of our own local functions means a
 -- function used before (or outside) its definition, which is a real error in the game

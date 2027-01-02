@@ -22,7 +22,18 @@ W.InArena = InArena
 ---------------------------------------------------------------------------
 -- Pinning a Blizzard frame to one of our movers
 ---------------------------------------------------------------------------
-local pins = {} -- key -> { frame, anchor, active, busy }
+local issecret = ns.issecret
+local function readable(v) return not issecret(v) and v ~= nil end
+
+local pins = {} -- key -> { frame, anchor, active, busy, origPoint }
+
+local function SnapshotPoint(p)
+	if p.origPoint or not (p.frame and p.frame.GetPoint) then return end
+	local ok, pt, rel, rpt, x, y = pcall(p.frame.GetPoint, p.frame, 1)
+	if ok and readable(pt) and readable(rpt) and readable(x) and readable(y) and not issecret(rel) then
+		p.origPoint = { pt, rel, rpt, x, y }
+	end
+end
 
 local function Pin(p)
 	if not (p.active and p.frame) or p.busy then return end
@@ -30,11 +41,15 @@ local function Pin(p)
 		ns:RunOOC("bgWidgetPin_" .. (p.frameName or "widget"), function() Pin(p) end)
 		return
 	end
+	SnapshotPoint(p)
 	p.busy = true
-	p.frame:ClearAllPoints()
-	-- dx: the arena info's centering nudge (see W:CenterArena)
-	p.frame:SetPoint("TOP", p.use or p.anchor, "TOP", p.use and (p.dx or 0) or 0, 0)
+	local ok, err = pcall(function()
+		p.frame:ClearAllPoints()
+		-- dx: the arena info's centering nudge (see W:CenterArena)
+		p.frame:SetPoint("TOP", p.use or p.anchor, "TOP", p.use and (p.dx or 0) or 0, 0)
+	end)
 	p.busy = false
+	if not ok then ns.Error(err) end
 end
 
 local function MakePin(key, label, frameName, pointKey)
@@ -68,28 +83,44 @@ local function TexturePath()
 end
 
 local skinned = setmetatable({}, { __mode = "k" })
+local BAR_ART_KEYS = { "BorderLeft", "BorderRight", "BorderCenter", "BG", "Spark" }
+
+local function UnskinBar(bar)
+	local rec = skinned[bar]
+	if not rec then return end
+	if rec.bg then rec.bg:Hide() end
+	if rec.border then rec.border:Hide() end
+	for _, key in ipairs(BAR_ART_KEYS) do
+		if bar[key] then bar[key]:SetAlpha(1) end
+	end
+end
 
 local function SkinBar(bar, color)
 	local path = TexturePath()
-	if not path or not bar.SetStatusBarTexture then return end
+	if not path or not bar.SetStatusBarTexture then
+		UnskinBar(bar)
+		return
+	end
 	bar:SetStatusBarTexture(path)
 	local tex = bar:GetStatusBarTexture()
 	if tex then
 		tex:SetHorizTile(false)
 		tex:SetVertexColor(color[1], color[2], color[3], 1)
 	end
-	for _, key in ipairs({ "BorderLeft", "BorderRight", "BorderCenter", "BG", "Spark" }) do
+	for _, key in ipairs(BAR_ART_KEYS) do
 		if bar[key] then bar[key]:SetAlpha(0) end
 	end
-	local bg = skinned[bar]
-	if not bg then
-		bg = bar:CreateTexture(nil, "BACKGROUND", nil, -8)
+	local rec = skinned[bar]
+	if not rec then
+		local bg = bar:CreateTexture(nil, "BACKGROUND", nil, -8)
 		bg:SetAllPoints()
 		bg:SetColorTexture(0, 0, 0, 0.6)
-		skinned[bar] = bg
-		ns.IconBorder(bar)
+		local border = ns.IconBorder(bar)
+		rec = { bg = bg, border = border }
+		skinned[bar] = rec
 	end
-	bg:Show()
+	rec.bg:Show()
+	if rec.border then rec.border:Show() end
 end
 
 -- every text in a widget (and its child frames, one level down) in the Stinkie UI font
@@ -121,8 +152,6 @@ end
 -- slots it sized for them, so they spill to one side. Measure where the text really is and
 -- nudge the whole block so it sits centered under our anchor.
 ---------------------------------------------------------------------------
-local issecret = ns.issecret
-
 -- small textures (icons such as the ready check mark) count as content; big ones are backgrounds
 local ICON_MAX = 48
 
@@ -138,8 +167,10 @@ local function TextBounds(frame, b, depth, icons)
 				and type(l) == "number" and type(rt) == "number" and not issecret(l) and not issecret(rt)
 				and rt > l and rt - l <= ICON_MAX then
 				local s = r:GetEffectiveScale()
-				b.l = math.min(b.l or math.huge, l * s)
-				b.r = math.max(b.r or -math.huge, rt * s)
+				if type(s) == "number" and not issecret(s) and s > 0 then
+					b.l = math.min(b.l or math.huge, l * s)
+					b.r = math.max(b.r or -math.huge, rt * s)
+				end
 			end
 		elseif r:IsObjectType("FontString") and r:IsVisible() then
 			local text = r:GetText()
@@ -155,8 +186,10 @@ local function TextBounds(frame, b, depth, icons)
 					else local mid = (l + rt) / 2; l, rt = mid - w / 2, mid + w / 2 end
 				end
 				local s = r:GetEffectiveScale()
-				b.l = math.min(b.l or math.huge, l * s)
-				b.r = math.max(b.r or -math.huge, rt * s)
+				if type(s) == "number" and not issecret(s) and s > 0 then
+					b.l = math.min(b.l or math.huge, l * s)
+					b.r = math.max(b.r or -math.huge, rt * s)
+				end
 			end
 		end
 	end
@@ -210,7 +243,7 @@ local function CenterWidget(widget, targetCenterScreen, parentShift)
 	if InCombatLockdown and InCombatLockdown() and widget.IsProtected and widget:IsProtected() then return 0 end
 	if not (widget.GetNumPoints and widget:GetNumPoints() == 1 and widget.GetPoint) then return 0 end
 	local pt, rel, rpt, x, y = widget:GetPoint(1)
-	if issecret(pt) or issecret(x) or issecret(y) then return 0 end
+	if issecret(pt) or issecret(rpt) or issecret(x) or issecret(y) then return 0 end
 	if not (pt and CENTER_POINTS[pt] and rel and type(x) == "number" and type(y) == "number") then return 0 end
 	local b = {}
 	TextBounds(widget, b, 0, true)
@@ -284,17 +317,23 @@ end
 function W:SkinScore()
 	W:UpdateFlagRow()
 	local c = cfg()
-	if not c.enabled then return end
 	local inBG, inArena = InBattleground(), InArena()
-	if not (inBG or inArena) then return end
 	local container = _G.UIWidgetTopCenterContainerFrame
 	if not (container and type(container.widgetFrames) == "table") then return end
+	if not c.enabled or not (inBG or inArena) then
+		for _, widget in pairs(container.widgetFrames) do
+			if widget.LeftBar then UnskinBar(widget.LeftBar) end
+			if widget.RightBar then UnskinBar(widget.RightBar) end
+			if widget.Bar then UnskinBar(widget.Bar) end
+		end
+		return
+	end
 	for _, widget in pairs(container.widgetFrames) do
 		if widget.LeftBar and widget.RightBar then
 			SkinBar(widget.LeftBar, c.leftColor)
 			SkinBar(widget.RightBar, c.rightColor)
-		elseif widget.Bar and inArena then
-			SkinBar(widget.Bar, ns.ACCENT)
+		elseif widget.Bar then
+			if inArena then SkinBar(widget.Bar, ns.ACCENT) else UnskinBar(widget.Bar) end
 		end
 		-- arena and Solo Shuffle: match timer, "Round 3 of 6" and the rest in our font and size
 		if inArena and c.arenaText then pcall(RestyleText, widget, c.arenaTextSize or 16, 0) end
@@ -430,21 +469,25 @@ function W:Apply()
 					p.frame:SetScale((arena and c[k.arena.scale]) or c[k.scale] or 1)
 					Pin(p)
 				elseif p.active then
-					-- hand it back: Blizzard re-anchors it on its next layout
+					-- hand it back: restore the pre-pin point (or Blizzard default) safely
 					p.active = false
 					p.frame:SetScale(1)
-					if key == "bgScore" then
-						p.busy = true
-						p.frame:ClearAllPoints()
-						p.frame:SetPoint("TOP", UIParent, "TOP", 0, -15)
-						p.busy = false
-					elseif key == "bgGhost" then
-						local top = _G.UIWidgetTopCenterContainerFrame
-						p.busy = true
-						p.frame:ClearAllPoints()
-						if top then p.frame:SetPoint("TOP", top, "BOTTOM", 0, -4) else p.frame:SetPoint("TOP", UIParent, "TOP", 0, -60) end
-						p.busy = false
-					end
+					p.busy = true
+					local ok, err = pcall(function()
+						if p.origPoint then
+							p.frame:ClearAllPoints()
+							p.frame:SetPoint(p.origPoint[1], p.origPoint[2], p.origPoint[3], p.origPoint[4], p.origPoint[5])
+						elseif key == "bgScore" then
+							p.frame:ClearAllPoints()
+							p.frame:SetPoint("TOP", UIParent, "TOP", 0, -15)
+						elseif key == "bgGhost" then
+							local top = _G.UIWidgetTopCenterContainerFrame
+							p.frame:ClearAllPoints()
+							if top then p.frame:SetPoint("TOP", top, "BOTTOM", 0, -4) else p.frame:SetPoint("TOP", UIParent, "TOP", 0, -60) end
+						end
+					end)
+					p.busy = false
+					if not ok then ns.Error(err) end
 				end
 			end
 			if InCombatLockdown() and p.frame.IsProtected and p.frame:IsProtected() then
@@ -473,8 +516,12 @@ end
 local function HideRaidNow()
 	local container = _G.CompactRaidFrameContainer
 	if container and container:IsShown() and WantRaidHidden() then
+		raidHidden = true
 		ns:RunOOC("bgHideRaid", function()
-			if WantRaidHidden() then container:Hide() end
+			if WantRaidHidden() then
+				raidHidden = true
+				container:Hide()
+			end
 		end)
 	end
 end

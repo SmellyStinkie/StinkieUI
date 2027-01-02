@@ -951,21 +951,36 @@ local function IsBlitzMatch()
 	return P and ((P.IsRatedSoloRBG and P.IsRatedSoloRBG()) or (P.IsSoloRBG and P.IsSoloRBG())) or false
 end
 
+local function IsBlitzRaidLeader()
+	local inRaid
+	if LE_PARTY_CATEGORY_INSTANCE then
+		inRaid = IsInRaid and IsInRaid(LE_PARTY_CATEGORY_INSTANCE)
+	else
+		inRaid = IsInRaid and IsInRaid()
+	end
+	if ns.issecret(inRaid) or not inRaid then return false end
+	local isLeader
+	if LE_PARTY_CATEGORY_INSTANCE then
+		isLeader = UnitIsGroupLeader("player", LE_PARTY_CATEGORY_INSTANCE)
+	else
+		isLeader = UnitIsGroupLeader("player")
+	end
+	return (not ns.issecret(isLeader)) and isLeader and true or false
+end
+
 function MISC.ApplyBlitzAssist()
 	if not IsBlitzMatch() then
 		MISC.blitzAssistDone = nil
 		return
 	end
 	if not acfg().blitzAssist or MISC.blitzAssistDone then return end
-	local isLeader = (LE_PARTY_CATEGORY_INSTANCE and UnitIsGroupLeader("player", LE_PARTY_CATEGORY_INSTANCE))
-		or UnitIsGroupLeader("player")
-	if ns.issecret(isLeader) or not isLeader then return end
+	if not IsBlitzRaidLeader() then return end
 	if IsEveryoneAssistant and IsEveryoneAssistant() then
 		MISC.blitzAssistDone = true
 		return
 	end
 	ns:RunOOC(function()
-		if not (acfg().blitzAssist and IsBlitzMatch()) or MISC.blitzAssistDone then return end
+		if not (acfg().blitzAssist and IsBlitzMatch() and IsBlitzRaidLeader()) or MISC.blitzAssistDone then return end
 		local setAll = (C_PartyInfo and C_PartyInfo.SetEveryoneIsAssistant) or SetEveryoneIsAssistant
 		if not setAll then return end
 		local ok, updated = pcall(setAll, true)

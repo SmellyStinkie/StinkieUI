@@ -889,6 +889,8 @@ ns.defaults = {
 		useCustomColor = false,
 		color = { 0.64, 0.36, 0.98 },
 		catResource = "combo", -- Druids in Cat Form: combo | energy
+		dkShowRunicPower = true, -- Death Knights: show Runic Power bar under Runes
+		dkRunicPowerHeight = 12,
 		textStyle = text(12),
 		point = { "BOTTOM", 0, 270 },
 	},
@@ -3530,6 +3532,8 @@ SlashCmdList.STINKIEUI = function(msg)
 		if ns.BGTimers then ns.BGTimers.Debug() end
 	elseif msg == "score" then
 		if ns.MatchRecorder and ns.MatchRecorder.DebugScore then ns.MatchRecorder.DebugScore() end
+	elseif msg == "recap" then
+		if ns.MatchRecorder and ns.MatchRecorder.DebugRecap then ns.MatchRecorder.DebugRecap() end
 	elseif msg == "history" or msg == "mh" or msg == "m" then
 		if ns.MatchRecorder then ns.MatchRecorder.Open() end
 	elseif msg == "reset" then

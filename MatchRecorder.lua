@@ -326,11 +326,16 @@ function R.ReadScore()
 	for _, w in ipairs(widgets) do
 		if w.widgetType == T.DoubleStatusBar and W.GetDoubleStatusBarWidgetVisualizationInfo then
 			local i = W.GetDoubleStatusBarWidgetVisualizationInfo(w.widgetID)
-			if i and readable(i.leftBarValue) and readable(i.rightBarValue) then return i.leftBarValue, i.rightBarValue end
+			if i and (not readable(i.shownState) or i.shownState ~= 0)
+				and readable(i.leftBarValue) and readable(i.rightBarValue) then
+				return i.leftBarValue, i.rightBarValue
+			end
 		elseif T.DoubleIconAndText and w.widgetType == T.DoubleIconAndText and W.GetDoubleIconAndTextWidgetVisualizationInfo then
 			local i = W.GetDoubleIconAndTextWidgetVisualizationInfo(w.widgetID)
-			local a, h = i and Num(i.leftText), i and Num(i.rightText)
-			if a and h then return a, h end
+			if i and (not readable(i.shownState) or i.shownState ~= 0) then
+				local a, h = Num(i.leftText), Num(i.rightText)
+				if a and h then return a, h end
+			end
 		elseif w.widgetType == T.IconAndText and W.GetIconAndTextWidgetVisualizationInfo then
 			local i = W.GetIconAndTextWidgetVisualizationInfo(w.widgetID)
 			local n = i and readable(i.shownState) and i.shownState ~= 0 and Num(i.text)
@@ -366,7 +371,9 @@ function R.Read(statNames, heroNames)
 	if n == 0 then return nil, "no scores yet" end
 	local myGUID = UnitGUID("player")
 	local myName = MyName()
+	local myFull = myName and (myName .. "-" .. MyRealm()) or nil
 	local players, me, guidToIdx = {}, nil, {}
+	local seenTeam0, seenTeam1 = false, false
 	for i = 1, n do
 		local s = C_PvP.GetScoreInfo(i)
 		if s then
@@ -393,11 +400,21 @@ function R.Read(statNames, heroNames)
 				stats = StatsString(s.stats, statNames),
 			}
 			players[#players + 1] = p
+			if p.team == 0 then seenTeam0 = true elseif p.team == 1 then seenTeam1 = true end
 			if readable(s.guid) then guidToIdx[s.guid] = #players end
-			local isMe = (readable(s.guid) and readable(myGUID) and s.guid == myGUID)
-				or (readable(s.name) and s.name:match("^([^-]+)") == myName)
+			local isMe
+			if readable(s.guid) and readable(myGUID) then
+				isMe = (s.guid == myGUID)
+			else
+				isMe = (readable(full) and myFull and full == myFull)
+			end
 			if isMe and not me then me = #players end
 		end
+	end
+	local isBG = bracket == "blitz" or bracket == "rbg" or bracket == "bg" or bracket == "epic"
+	if isBG and n > 0 and ((seenTeam0 and not seenTeam1) or (seenTeam1 and not seenTeam0)) then
+		if SetBattlefieldScoreFaction then pcall(SetBattlefieldScoreFaction, nil) end
+		return nil, "scoreboard filtered to one team"
 	end
 	-- names and GUIDs on the scoreboard can be hidden: ask for your own line and find it by its numbers
 	if not me and C_PvP.GetScoreInfoByPlayerGuid and readable(myGUID) then
@@ -412,7 +429,10 @@ function R.Read(statNames, heroNames)
 			if #hits == 1 then me = hits[1] end
 		end
 	end
-	if not me then return nil, "you aren't on the scoreboard yet" end
+	if not me then
+		if isBG and SetBattlefieldScoreFaction then pcall(SetBattlefieldScoreFaction, nil) end
+		return nil, "you aren't on the scoreboard yet"
+	end
 	if not MyName() then return nil, "your name is hidden" end
 	local mine = players[me]
 	local rawTeam = GetBattlefieldArenaFaction and GetBattlefieldArenaFaction()
@@ -643,8 +663,12 @@ function R.SnapshotScore()
 				dmg = dmg, heal = heal, kb = kb, deaths = deaths, wins = wins }
 			totalDmg = totalDmg + dmg
 			totalDeaths = totalDeaths + deaths
-			local isMe = (guid and readable(myGUID) and guid == myGUID)
-				or (readable(s.name) and myName and s.name:match("^([^-]+)") == myName)
+			local isMe
+			if guid and readable(myGUID) then
+				isMe = (guid == myGUID)
+			else
+				isMe = (readable(full) and myName and full == (myName .. "-" .. MyRealm()))
+			end
 			if isMe and not myKey then
 				myKey, myTeam, myWins = key, team, wins
 			end
@@ -1166,6 +1190,10 @@ function R.CapturePersonalRecap(dmBefore, fallbackType)
 		else
 			for _, sid in ipairs(sids) do
 				local ok, src = pcall(dm.GetCombatSessionSourceFromID, sid, metric, myGUID)
+				if ok then ingest(src) end
+			end
+			if total <= 0 and dm.GetCombatSessionSourceFromType and sessType ~= nil then
+				local ok, src = pcall(dm.GetCombatSessionSourceFromType, sessType, metric, myGUID)
 				if ok then ingest(src) end
 			end
 		end
@@ -2060,12 +2088,61 @@ end
 local state = { done = false, tries = 0 }
 R.state = state
 R.MAX_TRIES = 45
+local pendingRecap -- { key, dmBefore } when C_DamageMeter was secret at PVP_MATCH_COMPLETE
+
+function R.TryBackfillRecap()
+	local pr = pendingRecap
+	if not pr then return false end
+	if InCombatLockdown and InCombatLockdown() then return false end
+	local ST = Enum and Enum.DamageMeterSessionType
+	local ok, rec = pcall(R.CapturePersonalRecap, pr.dmBefore, ST and ST.Current)
+	if not (ok and rec) then return false end
+	pendingRecap = nil
+	if StinkieUI_History and StinkieUI_History.Data and StinkieUI_History.Data.SetRecap then
+		StinkieUI_History.Data.SetRecap(pr.key, rec)
+		if StinkieUI_History.Refresh then StinkieUI_History.Refresh() end
+	else
+		local box = Inbox()
+		box.recaps = box.recaps or {}
+		box.recaps[pr.key] = rec
+	end
+	return true
+end
+
+function R.DebugRecap()
+	local dm = C_DamageMeter
+	local T = Enum and Enum.DamageMeterType
+	local ST = Enum and Enum.DamageMeterSessionType
+	if not dm then ns:Print("Recap debug: C_DamageMeter unavailable."); return end
+	local avail = dm.GetAvailableCombatSessions and select(2, pcall(dm.GetAvailableCombatSessions))
+	local nSess = (type(avail) == "table") and #avail or 0
+	local myGUID = UnitGUID and UnitGUID("player")
+	ns:Print(string.format("Recap debug: sessions=%d inCombat=%s guid=%s pending=%s",
+		nSess, tostring(InCombatLockdown and InCombatLockdown()),
+		readable(myGUID) and "ok" or "<secret>", tostring(pendingRecap ~= nil)))
+	if T and ST and dm.GetCombatSessionSourceFromType and readable(myGUID) then
+		for _, pair in ipairs({ { "Current", ST.Current }, { "Overall", ST.Overall } }) do
+			local ok, src = pcall(dm.GetCombatSessionSourceFromType, pair[2], T.DamageDone, myGUID)
+			local list = ok and ns.istable(src) and (ns.istable(src.combatSpells) and src.combatSpells or (ns.istable(src.spells) and src.spells)) or nil
+			local cnt = list and #list or 0
+			local firstInfo = ""
+			if list and list[1] and ns.istable(list[1]) then
+				firstInfo = string.format(" first=(id=%s amt=%s)",
+					readable(list[1].spellID) and tostring(list[1].spellID) or "<secret>",
+					readable(list[1].totalAmount) and tostring(list[1].totalAmount) or "<secret>")
+			end
+			ns:Print(string.format("  %s DamageDone: ok=%s src=%s spells=%d%s",
+				pair[1], tostring(ok), tostring(type(src)), cnt, firstInfo))
+		end
+	end
+end
 
 local function Reset()
 	state.done, state.pending, state.tries, state.candidate, state.startedAt, state.timerPending = false, false, 0, nil, nil, nil
 end
 
 local function Finish(m)
+	local dmBeforeSnap = state.matchDmBefore
 	state.done, state.pending, state.candidate, state.matchDmBefore, state.startedAt, state.timerPending = true, false, nil, nil, nil, nil
 	R.ResetShuffle()
 	local key = R.BRACKET_SETTING[m.bracket]
@@ -2073,6 +2150,13 @@ local function Finish(m)
 	local queued = ns.QueueInfo and ns.QueueInfo.TakeQueue and ns.QueueInfo.TakeQueue(m.bracket)
 	if key and cfg()[key] == false then R.Note("bracket off", m) return end
 	if queued and not m.queue then m.queue = queued end
+	-- If C_DamageMeter was still secret inside the PvP instance at match end, retry on combat
+	-- drop and right after zoning back out to open world / city.
+	if not m._recap and cfg().enabled then
+		pendingRecap = { key = R.MatchKey(m), dmBefore = dmBeforeSnap }
+	else
+		pendingRecap = nil
+	end
 	R.Note("saved", m)
 	R.Save(m)
 end
@@ -2151,6 +2235,11 @@ function R:Init()
 	ns:On("ARENA_PREP_OPPONENT_SPECIALIZATIONS", function()
 		if IsShuffleMatch() then R.OnShuffleState(); CaptureRoundRoster() end
 	end)
+	ns:On("PLAYER_REGEN_ENABLED", function()
+		if pendingRecap then
+			C_Timer.After(0.5, function() pcall(R.TryBackfillRecap) end)
+		end
+	end)
 	ns:On("PLAYER_ENTERING_WORLD", function()
 		MyName(); MyRealm()
 		if C_PvP.IsMatchComplete and C_PvP.IsMatchComplete() then return end
@@ -2162,7 +2251,13 @@ function R:Init()
 			R.Note("left before the scoreboard could be read", nil, R.lastFailure)
 		end
 		Reset()
-		state.matchDmBefore = R.Bracket() and DamageMeterSessionSet() or nil
+		local inBracket = R.Bracket()
+		if pendingRecap and not inBracket then
+			C_Timer.After(1.2, function() pcall(R.TryBackfillRecap) end)
+		elseif inBracket then
+			pendingRecap = nil
+		end
+		state.matchDmBefore = inBracket and DamageMeterSessionSet() or nil
 		if not IsShuffleMatch() then R.ResetShuffle() else R.OnShuffleState() end
 		pve.raid = nil
 		if C_ChallengeMode and C_ChallengeMode.IsChallengeModeActive and C_ChallengeMode.IsChallengeModeActive() then

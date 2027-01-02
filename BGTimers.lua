@@ -276,11 +276,15 @@ function T:Layout()
 	end
 end
 
+local KIND_ORDER = { win = 1, node = 2, res = 3 }
 local function Render(now, list)
 	local items = list or active
 	table.sort(items, function(x, y)
-		if x.kind ~= y.kind then return x.kind == "win" end -- the prediction on top
-		return (x.endTime or 0) < (y.endTime or 0)
+		local kx, ky = KIND_ORDER[x.kind] or 9, KIND_ORDER[y.kind] or 9
+		if kx ~= ky then return kx < ky end -- prediction on top, then base timers, then res wave
+		local ex, ey = x.endTime or 0, y.endTime or 0
+		if ex ~= ey then return ex < ey end
+		return (x.key or "") < (y.key or "")
 	end)
 	for i, t in ipairs(items) do
 		local b = bars[i]
@@ -329,14 +333,39 @@ local function IsIgnoredPOI(name)
 	return n:find("graveyard") ~= nil
 end
 
+local function MatchDuration(list, rawName)
+	if not readable(rawName) or rawName == "" then return nil end
+	local n = rawName:lower()
+	if list[n] then return list[n] end
+	local stripped = n:gsub("^the%s+", "")
+	if list[stripped] then return list[stripped] end
+	for k, v in pairs(list) do
+		local ks = k:gsub("^the%s+", "")
+		if stripped == ks or n:find(k, 1, true) or k:find(stripped, 1, true) then return v end
+	end
+	return nil
+end
+
 local function MapDuration()
 	local list = L.ParseDurations(cfg().durations)
 	local instName = GetInstanceInfo()
-	if readable(instName) and list[instName:lower()] then return list[instName:lower()] end
+	local d = MatchDuration(list, instName)
+	if d then return d end
 	local info = mapID and C_Map.GetMapInfo(mapID)
-	if info and readable(info.name) and list[info.name:lower()] then return list[info.name:lower()] end
-	return nil
+	return info and MatchDuration(list, info.name) or nil
 end
+T.MapDuration = MapDuration
+
+-- Effective base capture duration: Blitz halves non-cycle base capture time (e.g. Gilneas 60s -> 30s)
+local function EffectiveDuration(cycle)
+	local base = duration or MapDuration()
+	if not (base and base > 0) then return nil end
+	if not cycle and ns.CombatLog and ns.CombatLog.MatchType and ns.CombatLog.MatchType() == "blitz" then
+		return math.max(1, math.floor(base / 2))
+	end
+	return base
+end
+T.EffectiveDuration = EffectiveDuration
 
 -- Blitz can take a moment after loading in to report itself, so this is asked each time
 function T.UsesCycle()
@@ -361,7 +390,8 @@ function T:ScanNodes(first)
 		if mapID then duration = MapDuration() end
 	end
 	local cycle = T.UsesCycle()
-	if not (cfg().nodes and mapID and (cycle or (duration and duration > 0))) then return end
+	local effDur = EffectiveDuration(cycle)
+	if not (cfg().nodes and mapID and (cycle or (effDur and effDur > 0))) then return end
 	local ids = C_AreaPoiInfo.GetAreaPOIForMap(mapID) or {}
 	local now = GetTime()
 	local seen = {}
@@ -381,9 +411,9 @@ function T:ScanNodes(first)
 				if state == "CONTESTED" and not first then
 					if cycle then
 						if L.OnCycleChange(node, now, atlas) then SyncCycleTimer(id, node) end
-					elseif duration and duration > 0 then
-						node.timerEnd, node.team = now + duration, team
-						SetTimer("node" .. id, "node", node.name, node.timerEnd, duration, node.team)
+					elseif effDur and effDur > 0 then
+						node.timerEnd, node.team = now + effDur, team
+						SetTimer("node" .. id, "node", node.name, node.timerEnd, effDur, node.team)
 					end
 				end
 			elseif node.sig ~= sig and cycle then
@@ -391,9 +421,9 @@ function T:ScanNodes(first)
 				if L.OnCycleChange(node, now, atlas) then SyncCycleTimer(id, node) end
 			elseif node.sig ~= sig then
 				node.sig = sig
-				local result = L.OnNodeChange(node, now, duration, atlas)
+				local result = L.OnNodeChange(node, now, effDur, atlas)
 				if result == "START" then
-					SetTimer("node" .. id, "node", node.name, node.timerEnd, duration, node.team)
+					SetTimer("node" .. id, "node", node.name, node.timerEnd, effDur, node.team)
 				elseif result == "STOP" then
 					ClearTimer("node" .. id)
 				end
@@ -437,8 +467,9 @@ local function ReadScore()
 	for _, w in ipairs(W.GetAllWidgetsBySetID(setID) or {}) do
 		if w.widgetType == DOUBLE then
 			local info = W.GetDoubleStatusBarWidgetVisualizationInfo(w.widgetID)
-			-- Resource score bars have large point caps (1500+); skip small flag-count bars (e.g. 3)
-			if info and readable(info.leftBarValue) and readable(info.rightBarValue) and readable(info.leftBarMax) and readable(info.rightBarMax)
+			-- Resource score bars have large point caps (1500+); skip hidden widgets and small flag-count bars (e.g. 3)
+			if info and (not readable(info.shownState) or info.shownState ~= 0)
+				and readable(info.leftBarValue) and readable(info.rightBarValue) and readable(info.leftBarMax) and readable(info.rightBarMax)
 				and info.leftBarMax >= 100 and info.leftBarMax == info.rightBarMax then
 				return info.leftBarValue, info.rightBarValue, info.leftBarMax
 			end

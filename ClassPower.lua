@@ -1,5 +1,5 @@
--- StinkieUI: class resource bar (soul shards, combo points, holy power, chi, arcane charges, essence, bear rage, DK runes).
--- One flat bar with 1px separators between segments. Destruction shows partial shards; Death Knights get 6 live rune bars.
+-- StinkieUI: class resource bar (soul shards, combo points, holy power, chi, arcane charges, essence, bear rage, DK runes + runic power).
+-- One flat bar with 1px separators between segments. Destruction shows partial shards; Death Knights get 6 live rune bars plus Runic Power underneath.
 -- Primary power (like Bear Rage) can be secret in combat on Midnight, so secret values go straight
 -- to StatusBar:SetMinMaxValues / SetValue and FontString:SetText without math or comparisons.
 local _, ns = ...
@@ -30,6 +30,7 @@ local resourceColors = {
 	[PT.Rage] = { 0.85, 0.18, 0.18 },
 	[PT.Energy] = { 1.00, 0.90, 0.20 },
 	[PT.Maelstrom] = { 0.00, 0.50, 1.00 },
+	[PT.RunicPower] = { 0.00, 0.82, 1.00 },
 	MAELSTROM_WEAPON = { 0.00, 0.50, 1.00 },
 	RUNES = { 0.77, 0.12, 0.23 },
 }
@@ -133,6 +134,41 @@ local function HideRunes(bar)
 		for i = 1, #bar.runes do bar.runes[i]:Hide() end
 	end
 	if CP.runeDriver then CP.runeDriver:Hide() end
+	if CP.rpBar then CP.rpBar:Hide() end
+end
+
+local function WantsRunicPower()
+	local cfg = ns.db.classPower
+	return cfg.enabled and CP.powerType == "RUNES" and cfg.dkShowRunicPower ~= false
+end
+
+local function UpdateRunicPower()
+	local rpBar = CP.rpBar
+	if not rpBar then return end
+	if not WantsRunicPower() then
+		rpBar:Hide()
+		return
+	end
+	local cfg = ns.db.classPower
+	local pt = PT.RunicPower or 6
+	local max = UnitPowerMax("player", pt)
+	local secretMax = issecret(max)
+	if not secretMax and (not max or max <= 0) then
+		rpBar:Hide()
+		return
+	end
+	local cur = UnitPower("player", pt)
+	local col = resourceColors[PT.RunicPower] or { 0.00, 0.82, 1.00 }
+	rpBar:SetStatusBarColor(col[1], col[2], col[3], 1)
+	rpBar:SetMinMaxValues(0, max)
+	rpBar:SetValue(cur)
+	if issecret(cur) then
+		rpBar.Text:SetText(cur)
+	else
+		rpBar.Text:SetText(cur and math.floor(cur + 0.001) or 0)
+	end
+	rpBar.Text:SetShown(cfg.showText)
+	rpBar:Show()
 end
 
 local function SortRunes(a, b)
@@ -212,6 +248,7 @@ function CP:Update()
 	local pt = CP.powerType
 	if pt == "RUNES" then
 		UpdateRunes(bar)
+		UpdateRunicPower()
 		return
 	end
 	HideRunes(bar)
@@ -291,6 +328,7 @@ function CP:UpdateResource()
 		else
 			CP.bar:UnregisterEvent("RUNE_POWER_UPDATE")
 		end
+		if CP.LayoutBars then CP.LayoutBars() end
 	end
 	CP:Update()
 end
@@ -317,6 +355,19 @@ function CP:Init()
 	end)
 	bar:Hide()
 	CP.bar = bar
+
+	-- Death Knight Runic Power bar stacked directly under the Runes bar (moves with it)
+	local rpBar = CreateFrame("StatusBar", "StinkieUI_ClassRunicPower", bar)
+	rpBar:SetStatusBarTexture(ns.TEXTURE)
+	rpBar:SetFrameStrata("MEDIUM")
+	ns.CreateBackdrop(rpBar)
+	rpBar.textLayer = CreateFrame("Frame", nil, rpBar)
+	rpBar.textLayer:SetAllPoints()
+	rpBar.textLayer:SetFrameLevel(rpBar:GetFrameLevel() + 2)
+	rpBar.Text = ns.CreateText(rpBar.textLayer, 12, "CENTER")
+	rpBar.Text:SetPoint("CENTER")
+	rpBar:Hide()
+	CP.rpBar = rpBar
 
 	-- Animates recharging DK runes smoothly (~25 Hz); sleeps (hidden, 0 CPU) whenever all 6 runes are ready.
 	local runeDriver = CreateFrame("Frame")
@@ -373,6 +424,15 @@ function CP:Init()
 			bar.max = nil
 			bar.Text:SetText(2)
 			bar:Show()
+			if CP.rpBar and WantsRunicPower() then
+				local col = resourceColors[PT.RunicPower] or { 0.00, 0.82, 1.00 }
+				CP.rpBar:SetStatusBarColor(col[1], col[2], col[3], 1)
+				CP.rpBar:SetMinMaxValues(0, 100)
+				CP.rpBar:SetValue(65)
+				CP.rpBar.Text:SetText(65)
+				CP.rpBar.Text:SetShown(ns.db.classPower.showText)
+				CP.rpBar:Show()
+			end
 		else
 			CP:Update()
 		end
@@ -381,18 +441,21 @@ function CP:Init()
 	if not cfg.enabled then bar:Hide() end
 end
 
-function CP:Refresh()
+function CP.LayoutBars()
 	local bar = CP.bar
 	if not bar then return end
 	local cfg = ns.db.classPower
 	local playerFrame = ns.UF and ns.UF.frames.player
+	local rpH = cfg.dkRunicPowerHeight or cfg.height or 12
+	local showRP = WantsRunicPower()
 	bar:ClearAllPoints()
 	if cfg.attached and playerFrame then
 		local px = ns.Pixel(playerFrame)
+		local lift = showRP and (rpH + px * 3) or 0
 		bar:SetScale(1)
 		bar:SetParent(playerFrame)
-		bar:SetPoint("BOTTOMLEFT", playerFrame, "TOPLEFT", 0, px * 3)
-		bar:SetPoint("BOTTOMRIGHT", playerFrame, "TOPRIGHT", 0, px * 3)
+		bar:SetPoint("BOTTOMLEFT", playerFrame, "TOPLEFT", 0, px * 3 + lift)
+		bar:SetPoint("BOTTOMRIGHT", playerFrame, "TOPRIGHT", 0, px * 3 + lift)
 		bar:SetHeight(cfg.height)
 		bar.SUIActive = false
 	else
@@ -402,8 +465,26 @@ function CP:Refresh()
 		ns:ApplyPoint(bar, cfg.point)
 		bar.SUIActive = cfg.enabled
 	end
+	if CP.rpBar then
+		local px = ns.Pixel(bar)
+		CP.rpBar:ClearAllPoints()
+		CP.rpBar:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, -px * 3)
+		CP.rpBar:SetPoint("TOPRIGHT", bar, "BOTTOMRIGHT", 0, -px * 3)
+		CP.rpBar:SetHeight(rpH)
+	end
+end
+
+function CP:Refresh()
+	local bar = CP.bar
+	if not bar then return end
+	local cfg = ns.db.classPower
+	CP.LayoutBars()
 	ns.UpdateBackdrop(bar)
 	ns.ApplyText(bar.Text, cfg.textStyle)
+	if CP.rpBar then
+		ns.UpdateBackdrop(CP.rpBar)
+		ns.ApplyText(CP.rpBar.Text, cfg.textStyle)
+	end
 	bar.lastWidth = nil
 	if CP.SyncEvents then CP.SyncEvents(cfg.enabled) end
 	CP:UpdateResource()
